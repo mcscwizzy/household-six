@@ -237,7 +237,7 @@ function render(){if(!me){renderAuth();return}
   :screen==='recipe-form'?recipeForm(domainDraft):screen==='announcements'?announcementsView(announcementData,me.role,showExpired,members)
   :screen==='announcement-form'?announcementForm(domainDraft,members)
   :screen==='habits'?habitsView(habitsData)
-  :screen==='habit-form'?habitForm(domainDraft, members, canCreateKind('reward'), me.id)
+  :screen==='habit-form'?habitForm(domainDraft, members, canCreateKind('reward'), me.id, habitsData?.date)
   :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward')):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role))
   :screen==='budget'?budgetView(budgetData)
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
@@ -1137,18 +1137,25 @@ app.addEventListener('submit', event => {
   }
   const id = domainDraft?.id;
   const weekdays = new FormData(form).getAll('weekdays').map(Number);
+  const fields = { ...data, weekdays, memberId: domainDraft?.member_id || data.memberId || me.id,
+    expectedVersion: domainDraft?.version };
+  if (data.intervalDays) fields.intervalDays = Number(data.intervalDays);
   void saveDomain(id ? `/api/habits/${encodeURIComponent(id)}` : '/api/habits', id ? 'PUT' : 'POST',
-    { ...data, weekdays, memberId: domainDraft?.member_id || data.memberId || me.id, expectedVersion: domainDraft?.version },
+    fields,
     'Habit saved.', 'habits');
 });
 
 app.addEventListener('change', event => {
   if (!event.target.matches('#habit-form [name="frequency"]')) return;
   const weekdays = document.querySelector('#habit-form .weekday-picks');
-  if (!weekdays) return;
+  const interval = document.querySelector('#habit-form .habit-interval-fields');
+  if (!weekdays || !interval) return;
   const weekly = event.target.value === 'weekly';
+  const custom = event.target.value === 'interval';
   weekdays.hidden = !weekly;
   weekdays.disabled = !weekly;
+  interval.hidden = !custom;
+  interval.disabled = !custom;
 });
 
 async function saveShopping(path, method, fields) {

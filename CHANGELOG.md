@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 030 for custom habit intervals. Members can schedule a habit every 2–52 days from a household-local start date; check-ins, scheduled streaks and source-linked 9 a.m. reminders follow the fixed anchor, and schedule edits/archive reconcile the reminder.
 - Added migration 029 for durable, bounded login and invitation throttling. Existing per-username, per-address and per-code thresholds remain; bucket keys are SHA-256 hashed before persistence, concurrent increments use SQLite write transactions, and unseen keys fail closed when the 10,000 active-bucket limit is reached.
 - New household-wide or targeted announcements enqueue a persistent in-app alert for their active non-display audience. The notification uses generic text, so it does not copy announcement details into the inbox; archiving cancels delivery that has not happened yet.
 - Child submissions on chores that require adult review now enqueue a generic adult-only approval alert. Approving or declining cancels any delivery still pending.

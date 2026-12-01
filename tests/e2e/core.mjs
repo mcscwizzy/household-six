@@ -505,6 +505,16 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Save habit' }).click();
   const weeklyHabit = page.locator('article').filter({ hasText: weeklyHabitName });
   await weeklyHabit.getByText('Weekly ·', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'New habit' }).click();
+  const intervalHabitName = `Stretch ${engine.name()}`;
+  await page.getByLabel('Habit name').fill(intervalHabitName);
+  await page.getByLabel('Frequency').selectOption('interval');
+  await page.locator('#habit-form input[name=intervalDays]').fill('3');
+  await page.getByRole('button', { name: 'Save habit' }).click();
+  const intervalHabit = page.locator('article').filter({ hasText: intervalHabitName });
+  await intervalHabit.getByText('Every 3 days', { exact: false }).waitFor();
+  await intervalHabit.getByRole('button', { name: 'Check in today' }).click();
+  await intervalHabit.getByText('1 scheduled check-in streak').waitFor();
 
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=allowance]:visible').click();

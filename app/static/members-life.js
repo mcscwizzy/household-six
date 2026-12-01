@@ -9,7 +9,9 @@ export function habitsView(data) {
     <div class="list">${data?.habits.length ? data.habits.map(habit => `<article class="card domain-row">
       <div class="actions"><strong class="item-title">${h(habit.title)}</strong><span class="badge">${habit.streak} ${habit.frequency === 'daily' ? 'day' : 'scheduled check-in'} streak</span></div>
       <p class="item-detail">${h([habit.display_name, habit.details,
-        habit.frequency === 'daily' ? 'Every day' : `Weekly · ${habit.weekdays.map(day => ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][day]).join(', ')}`].filter(Boolean).join(' · '))}</p>
+        habit.frequency === 'daily' ? 'Every day' : habit.frequency === 'weekly'
+          ? `Weekly · ${habit.weekdays.map(day => ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][day]).join(', ')}`
+          : `Every ${habit.intervalDays} days · from ${habit.startDate}`].filter(Boolean).join(' · '))}</p>
       ${habit.nextMilestone ? `<p class="item-detail">Next milestone: ${habit.nextMilestone} consecutive check-ins</p>` : ''}
       ${habit.achievements.length ? `<div class="habit-achievements" aria-label="Habit achievements">${habit.achievements.map(item => `<span class="badge">★ ${item.milestone} check-ins</span>`).join('')}</div>` : ''}
       <div class="actions">
@@ -21,19 +23,27 @@ export function habitsView(data) {
     </article>`).join('') : '<p class="empty">No habits to track yet.</p>'}</div>`;
 }
 
-export function habitForm(habit, members, adult, actor) {
+export function habitForm(habit, members, adult, actor, today) {
   const chosen = new Set(habit?.weekdays || [0, 1, 2, 3, 4, 5, 6]);
   const weekdays = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+  const frequency = habit?.frequency || 'daily';
+  const startDate = habit?.startDate || today || new Date().toISOString().slice(0, 10);
   return `<header class="greeting"><h1>${habit ? 'Edit habit' : 'New habit'}</h1></header>
     <form id="habit-form" class="card form form-card">
       <label class="field">Habit name<input name="title" maxlength="120" value="${h(habit?.title)}" required></label>
       <label class="field">Notes<textarea name="details" maxlength="1000">${h(habit?.details)}</textarea></label>
       <label class="field">Frequency<select name="frequency">
-        <option value="daily" ${!habit || habit.frequency === 'daily' ? 'selected' : ''}>Every day</option>
-        <option value="weekly" ${habit?.frequency === 'weekly' ? 'selected' : ''}>Selected weekdays</option>
+        <option value="daily" ${frequency === 'daily' ? 'selected' : ''}>Every day</option>
+        <option value="weekly" ${frequency === 'weekly' ? 'selected' : ''}>Selected weekdays</option>
+        <option value="interval" ${frequency === 'interval' ? 'selected' : ''}>Every N days</option>
       </select></label>
-      <fieldset class="weekday-picks" ${!habit || habit.frequency === 'daily' ? 'hidden disabled' : ''}>
+      <fieldset class="weekday-picks" ${frequency !== 'weekly' ? 'hidden disabled' : ''}>
         <legend>Check-in days</legend>${weekdays.map((day, index) => `<label><input type="checkbox" name="weekdays" value="${index}" ${chosen.has(index) ? 'checked' : ''}>${day}</label>`).join('')}
+      </fieldset>
+      <fieldset class="habit-interval-fields" ${frequency !== 'interval' ? 'hidden disabled' : ''}>
+        <legend>Custom schedule</legend>
+        <label class="field">Repeat every <input name="intervalDays" type="number" min="2" max="52" step="1" value="${h(habit?.intervalDays || 7)}" required> days</label>
+        <label class="field">Start date<input name="startDate" type="date" value="${h(startDate)}" required></label>
       </fieldset>
       ${adult && !habit ? `<label class="field">Member<select name="memberId">${members.filter(member => member.role !== 'display').map(member =>
         `<option value="${h(member.id)}" ${member.id === actor ? 'selected' : ''}>${h(member.display_name)}</option>`).join('')}</select></label>` : ''}

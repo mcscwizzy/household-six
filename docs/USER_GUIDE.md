@@ -6,8 +6,8 @@
 4. An owner or admin can add member profiles under More → Members. Child profiles do not need an email. An adult profile needs a password to sign in.
 5. Mark a task or list entry complete with its check button. A task with points assigned to a member adds those points exactly once.
 6. Adults can schedule chores from Tasks → New chore. Add optional checklist steps one per line; an assigned member checks each step before checking off the chore. Adults can edit the schedule, while a checklist already started for an occurrence keeps its original steps.
-7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** to choose the days that count toward its streak. A check-in is available only on a scheduled day, and rest days do not break the streak. Consecutive streaks unlock badges at 7, 30 and 100 scheduled check-ins.
-7. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
+7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** or **Every N days** to set a schedule. Interval habits repeat from their selected household-local start date. A check-in is available only on a scheduled day, and rest days do not break the streak. Consecutive streaks unlock badges at 7, 30 and 100 scheduled check-ins.
+8. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
 ## Announcements
 
@@ -15,7 +15,7 @@ An announcement is household-wide by default. When publishing or editing one, ad
 
 ## Reminders and notifications
 
-Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Scheduled chores, habit check-ins and planned meals also produce persistent 9 a.m. household-local alerts on their due dates. Chore or reward requests that need adult review alert active adults. Choose the date and time in the device's local timezone for manual reminders. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.
+Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Scheduled chores, daily/weekday/interval habit check-ins and planned meals also produce persistent 9 a.m. household-local alerts on their due dates. Chore or reward requests that need adult review alert active adults. Choose the date and time in the device's local timezone for manual reminders. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.
 
 Calendar events also create a persistent in-app reminder for their next valid occurrence: timed events alert 15 minutes before start, and all-day events alert at 9 a.m. household-local time. An assigned event alerts its assignee; an unassigned event alerts active non-display members. Event edits, deletions, imports and recurrence exceptions update the reminder automatically.
 

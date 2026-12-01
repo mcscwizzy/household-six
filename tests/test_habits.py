@@ -4,6 +4,7 @@ import importlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app import database
 
@@ -42,6 +43,14 @@ class HabitScheduleTest(unittest.TestCase):
         return self.habits.write(self.engine, self.actor(), "habit.create", None, self.mutation(
             suffix, title=f"Read {suffix}", details="", frequency=frequency,
             weekdays=list(weekdays if weekdays is not None else range(7))))[1]
+
+    def create_interval_habit(self, suffix=60, interval=3, start_date="2026-01-01"):
+        try:
+            return self.habits.write(self.engine, self.actor(), "habit.create", None, self.mutation(
+                suffix, title=f"Read {suffix}", details="", frequency="interval",
+                intervalDays=interval, startDate=start_date))[1]
+        except self.habits.DomainError as error:
+            self.fail(f"the habit service rejected a valid interval schedule: {error.public_message}")
 
     def test_daily_habit_still_allows_check_in_today(self):
         today = date.today().isoformat()
@@ -124,6 +133,73 @@ class HabitScheduleTest(unittest.TestCase):
             self.habits.write(self.engine, self.actor(), "habit.create", None, self.mutation(
                 9, title="Read", details="", frequency="monthly", weekdays=[0]))
         self.assertEqual(invalid.exception.status, 422)
+
+    def test_interval_schedule_uses_anchored_household_local_dates(self):
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 7)):
+            habit = self.create_interval_habit()
+        self.assertEqual((habit["frequency"], habit["intervalDays"], habit["startDate"], habit["dueToday"]),
+                         ("interval", 3, "2026-01-01", True))
+
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 9)):
+            habit = self.habits.load(self.engine, self.actor())["habits"][0]
+        self.assertFalse(habit["dueToday"])
+
+    def test_interval_checkins_require_due_dates_and_streak_counts_scheduled_cycles(self):
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 1)):
+            habit = self.create_interval_habit(suffix=61)
+            _, first, _ = self.habits.write(self.engine, self.actor(), "habit.check", habit["id"], self.mutation(
+                62, expectedVersion=habit["version"], date="2026-01-01"))
+        self.assertEqual(first["streak"], 1)
+
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 4)):
+            _, second, _ = self.habits.write(self.engine, self.actor(), "habit.check", habit["id"], self.mutation(
+                63, expectedVersion=habit["version"], date="2026-01-04"))
+        self.assertEqual(second["streak"], 2)
+
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 5)):
+            with self.assertRaises(self.habits.DomainError) as not_due:
+                self.habits.write(self.engine, self.actor(), "habit.check", habit["id"], self.mutation(
+                    64, expectedVersion=habit["version"], date="2026-01-05"))
+        self.assertEqual(not_due.exception.status, 409)
+
+    def test_interval_reminder_is_anchored_and_updates_then_cancels(self):
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 6)):
+            habit = self.create_interval_habit(suffix=65, interval=4)
+        prefix = f"habit.due:{habit['id']}:"
+        with self.engine.connect() as con:
+            job = con.exec_driver_sql("SELECT id,due_at,recurrence,interval_count,state FROM scheduled_reminders WHERE source_key=?",
+                                      (prefix + "interval",)).mappings().one()
+        self.assertEqual((job["due_at"], job["recurrence"], job["interval_count"], job["state"]),
+                         ("2026-01-09T09:00:00+00:00", "daily", 4, "active"))
+
+        with patch.object(self.habits, "local_today", return_value=date(2026, 1, 6)):
+            _, updated, _ = self.habits.write(self.engine, self.actor(), "habit.update", habit["id"], self.mutation(
+                66, expectedVersion=habit["version"], title=habit["title"], details="", memberId="child",
+                frequency="interval", intervalDays=5, startDate="2026-01-02"))
+        with self.engine.connect() as con:
+            updated_job = con.exec_driver_sql("SELECT id,due_at,interval_count,state FROM scheduled_reminders WHERE source_key=?",
+                                              (prefix + "interval",)).mappings().one()
+        self.assertEqual(updated_job["id"], job["id"])
+        self.assertEqual((updated_job["due_at"], updated_job["interval_count"], updated_job["state"]),
+                         ("2026-01-07T09:00:00+00:00", 5, "active"))
+
+        self.habits.write(self.engine, self.actor(), "habit.archive", habit["id"], self.mutation(
+            67, expectedVersion=updated["version"]))
+        with self.engine.connect() as con:
+            state = con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?", (job["id"],)).scalar_one()
+        self.assertEqual(state, "cancelled")
+
+    def test_interval_schedule_rejects_out_of_range_and_invalid_start_dates(self):
+        for suffix, interval, start_date in (
+            (68, 1, "2026-01-01"), (69, 53, "2026-01-01"), (70, True, "2026-01-01"),
+            (71, 3, "2026-02-30"),
+        ):
+            with self.subTest(interval=interval, start_date=start_date):
+                with self.assertRaises(self.habits.DomainError) as invalid:
+                    self.habits.write(self.engine, self.actor(), "habit.create", None, self.mutation(
+                        suffix, title="Read", details="", frequency="interval",
+                        intervalDays=interval, startDate=start_date))
+                self.assertEqual(invalid.exception.status, 422)
 
     def test_daily_habit_reminder_skips_a_checkin_and_recovers_next_day(self):
         today = self.habits.local_today(self.actor()).isoformat()
