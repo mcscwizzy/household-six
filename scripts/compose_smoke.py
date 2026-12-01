@@ -17,6 +17,11 @@ RUN_ID = os.environ["CI_RUN_ID"]
 USERNAME = f"ci-{RUN_ID[:24]}"
 PASSWORD = f"CI-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID).hex}-Safe-Passphrase"
 TITLE = f"compose-persistence-{RUN_ID}"
+DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
+DOCUMENT_CONTENT = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
+    "000000494441540000000049454e44ae426082"
+)
 SESSION_PATH = Path(os.environ.get("CI_SESSION_FILE", Path(tempfile.gettempdir()) /
                          f"household-six-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID)}.cookies"))
 JAR = http.cookiejar.LWPCookieJar(SESSION_PATH)
@@ -30,6 +35,22 @@ def request(path: str, method="GET", body=None):
     with CLIENT.open(req, timeout=8) as response:
         raw = response.read()
         return response.status, json.loads(raw) if raw else None
+
+
+def upload_document(csrf: str):
+    metadata = json.dumps({
+        "title": DOCUMENT_TITLE, "description": "Disposable Compose persistence check",
+        "category": "other", "accessScope": "adults", "originalName": "compose-check.png",
+        "contentType": "image/png",
+    }).encode("utf-8")
+    req = urllib.request.Request(BASE + "/api/documents", data=metadata + b"\n" + DOCUMENT_CONTENT,
+        headers={"Content-Type": "application/octet-stream", "X-CSRF-Token": csrf,
+                 "X-Mutation-Id": str(uuid.uuid4())}, method="POST")
+    with CLIENT.open(req, timeout=8) as response:
+        result = json.loads(response.read())
+        if response.status != 201:
+            raise AssertionError("document upload failed in Compose persistence check")
+        return result
 
 
 def sign_in():
@@ -47,11 +68,14 @@ def create_and_complete():
     _, completed = request(f"/api/items/{item['id']}/complete", "POST", {
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
     })
+    document = upload_document(csrf)
     os.umask(0o077)
     JAR.save(ignore_discard=True)
     if completed["completed"] != 1:
         raise AssertionError("task completion was not persisted")
-    print(f"Created and completed disposable task {TITLE}")
+    if document["title"] != DOCUMENT_TITLE:
+        raise AssertionError("document metadata was not saved")
+    print(f"Created disposable task and document: {TITLE}")
 
 
 def verify_persisted():
@@ -63,10 +87,17 @@ def verify_persisted():
     found = next((item for item in response["items"] if item["title"] == TITLE), None)
     if not found or found["completed"] != 1:
         raise AssertionError("task was not preserved after container restart")
+    _, documents = request("/api/documents")
+    stored = next((document for document in documents["documents"] if document["title"] == DOCUMENT_TITLE), None)
+    if not stored:
+        raise AssertionError("document metadata was not preserved after container restart")
+    with CLIENT.open(BASE + stored["downloadUrl"], timeout=8) as response:
+        if response.read() != DOCUMENT_CONTENT:
+            raise AssertionError("document file did not survive container restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated data after restart: {TITLE}")
+    print(f"Verified authenticated task and document file after restart: {TITLE}")
 
 
 if __name__ == "__main__":

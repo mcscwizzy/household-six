@@ -32,6 +32,7 @@ ROLE_PERMISSIONS = MappingProxyType({
     "adult": frozenset(_ADULT_READ | _ADULT_WRITE | {"assistant.use"}),
     "child": frozenset(_ALL_READ | {
         "shopping.write", "task.create.self", "chore.complete.assigned", "reward.request", "habit.check.self", "habit.manage.self", "allowance.read",
+        "documents.read",
         "devotional.private.read", "devotional.note.self", "reading.progress.self",
         "prayer.create.self", "prayer.manage.self",
     }),

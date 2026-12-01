@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { deflateSync } from 'node:zlib';
 import { chromium, webkit } from 'playwright';
 
 const baseURL = process.env.HOUSEHOLD_SIX_URL || 'http://127.0.0.1:3000';
@@ -7,6 +8,47 @@ const artifactDir = process.env.PLAYWRIGHT_OUTPUT_DIR || 'artifacts/e2e';
 const username = `browser-${Date.now()}`;
 const password = `Browser-${crypto.randomUUID()}-Test-Password`;
 const screenshots = [];
+
+function pngChunk(name, content) {
+  const type = Buffer.from(name, 'ascii');
+  const input = Buffer.concat([type, content]);
+  let crc = 0xffffffff;
+  for (const byte of input) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(content.length);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+  return Buffer.concat([length, type, content, checksum]);
+}
+
+function householdPreviewPng() {
+  const width = 240;
+  const height = 120;
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const scanlines = Buffer.alloc(height * (1 + width * 4));
+  for (let y = 0; y < height; y++) {
+    const row = y * (1 + width * 4);
+    scanlines[row] = 0;
+    for (let x = 0; x < width; x++) {
+      const offset = row + 1 + x * 4;
+      const color = x < width / 2 ? [35, 60, 50] : [120, 147, 125];
+      scanlines.set([...color, 255], offset);
+    }
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(scanlines)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 
 async function initializeHousehold() {
   const response = await fetch(`${baseURL}/api/setup`, {
@@ -518,6 +560,83 @@ for (const engine of [chromium, webkit]) {
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-emergency.png`, fullPage: true });
   screenshots.push(`${engine.name()}-emergency.png`);
 
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=documents]:visible').click();
+  await page.getByRole('heading', { name: 'Documents', exact: true }).waitFor();
+  const documentTitle = `School form ${engine.name()}`;
+  const png = householdPreviewPng();
+  await page.locator('#document-upload input[name=file]').setInputFiles({
+    name: `school-${engine.name()}.png`, mimeType: 'image/png', buffer: png,
+  });
+  await page.locator('#document-upload input[name=title]').fill(documentTitle);
+  await page.locator('#document-upload select[name=category]').selectOption('school');
+  await page.locator('#document-upload select[name=attachment]').selectOption({ label: `Event: ${eventTitle}` });
+  await page.getByRole('button', { name: 'Upload document' }).click();
+  await page.getByText('Document uploaded.').waitFor();
+  const familyDocument = page.locator('article.document-card').filter({ hasText: documentTitle });
+  await familyDocument.getByText(`Event: ${eventTitle}`, { exact: false }).waitFor();
+  const previewImage = familyDocument.locator('img.document-preview');
+  await previewImage.waitFor();
+  await previewImage.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => {
+    const image = document.querySelector('article.document-card img.document-preview');
+    return image?.complete && image.naturalWidth >= 100 && image.naturalHeight >= 50;
+  });
+  const medicalDocumentTitle = `Adult medical note ${engine.name()}`;
+  await page.locator('#document-upload input[name=file]').setInputFiles({
+    name: `medical-${engine.name()}.png`, mimeType: 'image/png', buffer: png,
+  });
+  await page.locator('#document-upload input[name=title]').fill(medicalDocumentTitle);
+  await page.locator('#document-upload select[name=category]').selectOption('medical');
+  await page.getByRole('button', { name: 'Upload document' }).click();
+  await page.getByText('Document uploaded.').waitFor();
+  await page.locator('article.document-card').filter({ hasText: medicalDocumentTitle }).waitFor();
+  await page.locator('#document-search input[name=q]').fill('school form');
+  const filteredDocuments = page.waitForResponse(response => response.url().endsWith('/api/documents/search')
+    && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Search documents' }).click();
+  assert.equal((await filteredDocuments).status(), 200);
+  await familyDocument.getByText(documentTitle, { exact: true }).waitFor();
+  await page.locator('article.document-card').filter({ hasText: medicalDocumentTitle }).waitFor({ state: 'detached' });
+  assert.equal(await page.getByText(medicalDocumentTitle, { exact: true }).count(), 0,
+    `${engine.name()} document search should filter unrelated records`);
+  await page.locator('#document-search input[name=q]').fill('');
+  const restoredDocuments = page.waitForResponse(response => response.url().endsWith('/api/documents/search')
+    && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Search documents' }).click();
+  assert.equal((await restoredDocuments).status(), 200);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} documents overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-documents.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-documents.png`);
+
+  const documentChildContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const documentChildPage = await documentChildContext.newPage();
+  await documentChildPage.goto(baseURL);
+  await documentChildPage.getByLabel('Username').fill(memberUsername);
+  await documentChildPage.getByLabel('Password').fill(memberResetPassword);
+  await documentChildPage.getByRole('button', { name: 'Sign in' }).click();
+  await documentChildPage.locator('.shell').waitFor();
+  await documentChildPage.locator('button[data-nav=more]:visible').click();
+  await documentChildPage.locator('button[data-nav=documents]:visible').click();
+  await documentChildPage.getByText(documentTitle, { exact: true }).waitFor();
+  assert.equal(await documentChildPage.getByText(medicalDocumentTitle, { exact: true }).count(), 0,
+    `${engine.name()} child must not see adult-only documents`);
+  assert.equal(await documentChildPage.locator('#document-upload').count(), 0,
+    `${engine.name()} child must not receive the upload form`);
+  const familyDownload = await documentChildPage.request.get(`${baseURL}${await familyDocument.locator('a').getAttribute('href')}`);
+  assert.equal(familyDownload.status(), 200, `${engine.name()} child can read a household document`);
+  assert.equal((await documentChildPage.request.get(`${baseURL}/api/documents/targets`)).status(), 403,
+    `${engine.name()} child cannot enumerate linkable records`);
+  const medicalDocumentCard = page.locator('article.document-card').filter({ hasText: medicalDocumentTitle });
+  const medicalDownloadPath = await medicalDocumentCard.locator('a').getAttribute('href');
+  assert.equal((await documentChildPage.request.get(`${baseURL}${medicalDownloadPath}`)).status(), 404,
+    `${engine.name()} child cannot directly download adult-only documents`);
+  await documentChildContext.close();
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=shopping]:visible').click();
   await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();

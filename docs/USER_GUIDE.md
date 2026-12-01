@@ -7,4 +7,10 @@
 5. Mark a task or list entry complete with its check button. A task with points assigned to a member adds those points exactly once.
 6. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
-The calendar, recipes, inventory and rewards are simple shared records in this alpha; they do not yet provide the advanced workflows listed in the full project request.
+## Documents and emergency information
+
+Adults can open More → Documents and upload a PDF, PNG, JPEG or WebP file up to 10 MB. Choose whether the file is visible to household members or adults only, then optionally attach it to an event, maintenance schedule or vehicle. Medical-category files are always adults-only. Children can read only household-scoped documents; read-only display profiles cannot access documents. Images have a protected in-app preview. PDFs download as attachments for viewing in a trusted local app.
+
+Files are stored on the household server, outside the public static site. Keep the data volume and backups private. More → Emergency information is adult-only and holds household-entered emergency contacts, trusted contacts, shutoff instructions, procedures and allergy/medical notes. Neither module appears on the wall display or the offline cache.
+
+The calendar, recipes, inventory and rewards still have gaps against the full Operation Homefront requirements. See [feature parity](FEATURE_PARITY.md) and [known limitations](KNOWN_LIMITATIONS.md).

@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -61,7 +62,7 @@ class RuntimeTest(unittest.TestCase):
             response = error
         with response:
             self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
-            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertIn("no-store", response.headers["Cache-Control"])
             raw = response.read()
             return response.status, json.loads(raw) if raw else None
 
@@ -188,7 +189,7 @@ class RuntimeTest(unittest.TestCase):
 
         with owner.open(self.base + path + "/export", timeout=5) as response:
             self.assertEqual(response.headers["Content-Type"], "text/calendar; charset=utf-8")
-            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertIn("no-store", response.headers["Cache-Control"])
             exported = response.read().decode()
         self.assertIn("SUMMARY:Swim team", exported)
         self.assertIn("RRULE:FREQ=WEEKLY", exported)
@@ -691,3 +692,81 @@ class RuntimeTest(unittest.TestCase):
             "category": "medical", "title": "Allergy information", "details": "Updated household-provided notes.",
         }, method="PUT")
         self.assertEqual((status, changed["version"]), (200, 2))
+
+    def test_document_upload_visibility_preview_download_and_attachment_routes(self):
+        owner, child, display = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        for name, role in (("child", "child"), ("display", "display")):
+            self.assertEqual(self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": name.title(), "username": name, "role": role,
+                "password": password,
+            })[0], 201)
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        self.request(display, "/api/login", {"username": "display", "password": password})
+        image = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
+                 + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+        event_status, event = self.request(owner, "/api/calendar", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "School visit",
+            "start": "2026-12-10T15:00", "end": "2026-12-10T16:00",
+        })
+        self.assertEqual(event_status, 201)
+
+        def upload(client, auth, *, title, scope, name, category="school", content=image, content_type="image/png", target=None):
+            metadata = {"title": title, "description": "Household file", "category": category,
+                        "accessScope": scope, "originalName": name, "contentType": content_type}
+            if target:
+                metadata.update({"targetType": target[0], "targetId": target[1]})
+            body = json.dumps(metadata).encode() + b"\n" + content
+            req = urllib.request.Request(self.base + "/api/documents", body,
+                {"Content-Type": "application/octet-stream", "X-CSRF-Token": auth["csrf"], "X-Mutation-Id": str(uuid.uuid4())},
+                method="POST")
+            try:
+                response = client.open(req, timeout=5)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                self.assertIn("no-store", response.headers["Cache-Control"])
+                raw = response.read()
+                return response.status, json.loads(raw) if raw else None
+
+        status, family = upload(owner, owner_auth, title="School letter", scope="household", name="../../school.png",
+                                target=("event", event["id"]))
+        self.assertEqual(status, 201, f"document upload failed: {family}")
+        self.assertEqual((status, family["originalName"], family["attachments"]),
+                         (201, "school.png", [{"type": "event", "targetId": event["id"], "targetTitle": "School visit"}]))
+        status, medical = upload(owner, owner_auth, title="Medical information", scope="adults", category="medical",
+                                 name="medical.png")
+        self.assertEqual(status, 201)
+        owner_docs = self.request(owner, "/api/documents")[1]["documents"]
+        self.assertEqual({doc["id"] for doc in owner_docs}, {medical["id"], family["id"]})
+        child_docs = self.request(child, "/api/documents")[1]["documents"]
+        self.assertEqual([doc["id"] for doc in child_docs], [family["id"]])
+        search_status, filtered = self.request(owner, "/api/documents/search", {
+            "q": "School letter", "category": "school",
+        }, headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")
+        self.assertEqual((search_status, [doc["id"] for doc in filtered["documents"]]), (200, [family["id"]]))
+        self.assertEqual(self.request(owner, "/api/documents/search", {
+            "q": "School letter",
+        }, headers={"X-CSRF-Token": "invalid"}, method="POST")[0], 403)
+        self.assertEqual(self.request(display, "/api/documents")[0], 403)
+        self.assertEqual(self.request(child, f"/api/documents/{medical['id']}/download")[0], 404)
+        with child.open(self.base + f"/api/documents/{family['id']}/preview", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Content-Type"], "image/png")
+        self.assertEqual(self.request(child, "/api/documents/targets")[0], 403)
+        self.assertEqual(self.request(child, "/api/documents", {
+            "csrf": child_auth["csrf"], "title": "No upload",
+        })[0], 403)
+
+        with owner.open(self.base + f"/api/documents/{family['id']}/download", timeout=5) as response:
+            self.assertIn("attachment", response.headers["Content-Disposition"])
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertEqual(response.read(), image)
+        with owner.open(self.base + f"/api/documents/{family['id']}/preview", timeout=5) as response:
+            self.assertIn("inline", response.headers["Content-Disposition"])
+            self.assertIn("sandbox", response.headers["Content-Security-Policy"])
+        bad = upload(owner, owner_auth, title="Bad content", scope="household", name="bad.png",
+                     content=b"not a PNG", content_type="image/png")
+        self.assertEqual(bad[0], 422)

@@ -1,6 +1,6 @@
 # Household API
 
-All routes are same-origin JSON. Except setup/login/health, routes require the HTTP-only session cookie. Every mutation requires an Origin matching the request host and a CSRF token in the JSON body. Request bodies are limited to 32 KiB. Errors use a short `{ "error": "…" }` message; unexpected failures receive an opaque request ID.
+JSON routes are same-origin. Except setup/login/health, routes require the HTTP-only session cookie. Mutations validate Origin and a session-bound CSRF token. Most JSON bodies are limited to 32 KiB. The document upload route accepts a bounded raw file body with a JSON metadata prefix; document search is POSTed in the body so private search terms are not exposed in request URLs. Errors use a short `{ "error": "…" }` message; unexpected failures receive an opaque request ID.
 
 | Method and path | Behavior |
 |---|---|
@@ -36,5 +36,7 @@ Authenticated reads use `GET`. Writes use a session, CSRF token and a canonical 
 | Inventory and announcements | `GET/POST /api/inventory`, `PUT/DELETE /api/inventory/{id}`, `POST /api/inventory/{id}/stock`, `GET/POST /api/announcements`, `PUT/DELETE /api/announcements/{id}`, `POST /api/announcements/{id}/ack` |
 | Habits and allowance | `GET/POST /api/habits`, `PUT/DELETE /api/habits/{id}`, `POST /api/habits/{id}/check`, `GET/POST /api/allowance` |
 | Six | `GET/POST /api/six`, `POST /api/six/{id}/decision` |
+| Documents | `GET /api/documents`, `POST /api/documents/search`, `GET /api/documents/targets`, `POST /api/documents`, `PUT/DELETE /api/documents/{id}`, `GET /api/documents/{id}/preview`, `GET /api/documents/{id}/download` |
+| Emergency | `GET/POST /api/emergency`, `PUT/DELETE /api/emergency/{id}` |
 
-The original `/api/items` endpoints are retained for compatible alpha clients. The browser uses the domain-specific routes for new workflows.
+Document reads and file delivery authorize each record against the active household and access scope. Upload metadata is supplied in the bounded request body rather than query parameters; the file bytes are not multipart parsed or processed by a document renderer. Image preview is authenticated and sandboxed; PDF responses are attachments. The original `/api/items` endpoints are retained for compatible alpha clients. This is not a stable third-party integration contract.

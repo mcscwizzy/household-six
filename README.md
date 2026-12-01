@@ -2,7 +2,7 @@
 
 **Your household. Your hardware. Your data.**
 
-Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chore and reward approvals, meal planning, shared shopping and pantry inventory, announcements, habits, allowance, a read-only display, household member administration, home maintenance, vehicle service records and an adult-only manual budget. Six and private MCP are optional.
+Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chore and reward approvals, meal planning, shared shopping and pantry inventory, announcements, habits, allowance, a read-only display, household member administration, home maintenance, vehicle service records, adult-only emergency information, private household documents and an adult-only manual budget. Six and private MCP are optional.
 
 See [implementation status](IMPLEMENTATION_STATUS.md) and the [feature matrix](docs/FEATURE_PARITY.md) for tested workflows and the remaining product backlog.
 
@@ -41,7 +41,7 @@ The app is not published directly on the public internet. Change the host port i
 
 ## Backup
 
-Stop the app for the simplest recovery process. The backup script also uses SQLite's online backup API for a consistent snapshot:
+Stop the app for the simplest recovery process. The backup script coordinates a SQLite snapshot with the private document directory and creates a non-secret, allowlisted configuration snapshot:
 
 ```sh
 docker compose run --rm household-six python3 /app/scripts/backup.py
@@ -56,7 +56,7 @@ docker compose stop household-six
 DATA_PATH=household-six-restore-data docker compose run --rm household-six python3 /app/scripts/restore.py /app/backups/household-six-<timestamp>.tar.gz
 ```
 
-After validating the restored volume, set `DATA_PATH=household-six-restore-data` in `.env` and start the app again. Backups contain household records and password hashes. Keep them private and encrypt them at rest using the NAS's protected backup target. See [backup and restore](docs/BACKUP_AND_RESTORE.md).
+After validating the restored volume, review `configuration.json`, manually reapply the required settings in `.env`, then set `DATA_PATH=household-six-restore-data` and start the app. Restore validates archive paths, database integrity, document file hashes and target paths; it refuses to overwrite existing data. Backups contain household records, password hashes and uploaded documents. Keep them private and encrypt them at rest using the NAS's protected backup target. The app does not load the configuration snapshot. See [backup and restore](docs/BACKUP_AND_RESTORE.md).
 
 ## Development checks
 
@@ -81,7 +81,7 @@ APP_URL=http://127.0.0.1:3000 DATA_DIR=/tmp/household-six-e2e \
 npm run test:e2e
 ```
 
-The checked-in Compose smoke script creates synthetic data, then verifies session and database persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
+The checked-in Compose smoke script creates synthetic data and a document, then verifies session, database and file persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
 
 ## Architecture note
 
@@ -89,6 +89,6 @@ Uvicorn serves the FastAPI application. SQLAlchemy configures local SQLite conne
 
 `requirements.lock` pins and hashes the runtime dependency tree for Python 3.12. `requirements-optional.lock` also includes the MCP SDK. Browser test dependencies are installed with `npm ci`. Set `HOUSEHOLD_SIX_LIVE=1` when running the test suite on a machine that can bind a loopback socket.
 
-The v1.0 release candidate has not been prepared. Invitations, parent PIN/shared-device switching, secure household document storage, photo albums, a durable general reminder scheduler, expanded offline viewing and several planner/calendar integrations remain incomplete. Adult-only emergency records are available for household-entered contacts, procedures, utility instructions and medical notes. Devotional and prayer basics are available for household-entered content; scheduled reminders and editing existing reading plans are still missing. The budget is a manual adult-only module and has no institution integrations. Physical NAS and iPhone acceptance have not been performed. Do not treat the current branch as a production release.
+The v1.0 release candidate has not been prepared. Invitations, parent PIN/shared-device switching, photo albums, a durable general reminder scheduler, expanded offline viewing and several planner/calendar integrations remain incomplete. Documents support adult uploads of PDF and common image files, household/adult visibility, metadata search, sandboxed image previews, downloads and links to events, maintenance and vehicles. Medical documents are restricted to adults; PDF inline preview and thumbnail generation are not provided. Emergency records are separate adult-only household records. Devotional and prayer basics support household-entered content; scheduled reminders and editing existing reading plans are still missing. The budget is a manual adult-only module and has no institution integrations. Physical NAS and iPhone acceptance have not been performed. Do not treat the current branch as a production release.
 
 See [implementation status](IMPLEMENTATION_STATUS.md), [known limitations](docs/KNOWN_LIMITATIONS.md), [architecture](docs/ARCHITECTURE.md), and [ADR 0001](docs/adr/0001-approved-runtime-and-data-store.md).

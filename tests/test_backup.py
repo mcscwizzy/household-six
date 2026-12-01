@@ -1,8 +1,12 @@
 import os
+import json
+import hashlib
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
+from io import BytesIO
 import unittest
 from pathlib import Path
 
@@ -13,15 +17,106 @@ class BackupRestoreTest(unittest.TestCase):
     def test_backup_and_restore_preserve_database(self):
         with tempfile.TemporaryDirectory(prefix="hs-backup-test-") as temp:
             data=Path(temp)/"data"; backup=Path(temp)/"backups"; restored=Path(temp)/"restored"
-            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup))
-            subprocess.run([sys.executable,"-c","from app.server import migrate,connect;migrate();c=connect();c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");c.commit();c.close()"],cwd=ROOT,env=env,check=True)
+            documents=data/"documents"; documents.mkdir(parents=True)
+            content=b"opaque private image test bytes"
+            storage_key="a"*32+".png"
+            (documents/storage_key).write_bytes(content)
+            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents),
+                     HOUSEHOLD_TIMEZONE="America/Chicago",AI_ENABLED="false",HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
+            command = (
+                "from app.server import migrate,connect;migrate();c=connect();"
+                "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
+                "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
+                f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
+                "c.commit();c.close()"
+            )
+            subprocess.run([sys.executable,"-c",command],cwd=ROOT,env=env,check=True)
             subprocess.run([sys.executable,"scripts/backup.py"],cwd=ROOT,env=env,check=True,capture_output=True,text=True)
             archive=next(backup.glob("*.tar.gz"))
-            restore_env=dict(os.environ,DATA_DIR=str(restored))
+            restore_env=dict(os.environ,DATA_DIR=str(restored),DOCUMENTS_DIR=str(restored/"documents"))
             subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,env=restore_env,check=True,capture_output=True,text=True)
             with sqlite3.connect(restored/"household.sqlite3") as con:
                 self.assertEqual(con.execute("SELECT name FROM households WHERE id='home'").fetchone()[0],"Home")
                 self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+                self.assertEqual(con.execute("SELECT title FROM documents WHERE id='doc'").fetchone()[0], "Proof")
+            self.assertEqual((restored/"documents"/storage_key).read_bytes(), content)
+            config=json.loads((restored/"configuration.json").read_text())
+            self.assertEqual(config["environment"]["HOUSEHOLD_TIMEZONE"], "America/Chicago")
+            self.assertNotIn("HOUSEHOLD_SECRET_FOR_TEST", config["environment"])
+            self.assertNotEqual((restored/"documents"/storage_key).stat().st_mode & 0o777, 0o644)
+
+    def test_backup_rejects_files_that_do_not_match_document_metadata(self):
+        with tempfile.TemporaryDirectory(prefix="hs-backup-mismatch-") as temp:
+            data=Path(temp)/"data"; backup=Path(temp)/"backups"; documents=data/"documents"
+            documents.mkdir(parents=True)
+            content=b"metadata says this was the original"
+            storage_key="b"*32+".png"
+            (documents/storage_key).write_bytes(b"changed after the record was written")
+            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents))
+            command = (
+                "from app.server import migrate,connect;migrate();c=connect();"
+                "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
+                "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
+                f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
+                "c.commit();c.close()"
+            )
+            subprocess.run([sys.executable,"-c",command],cwd=ROOT,env=env,check=True)
+            result=subprocess.run([sys.executable,"scripts/backup.py"],cwd=ROOT,env=env,capture_output=True,text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(backup.iterdir()), [])
+
+    def test_restore_rejects_archive_path_traversal(self):
+        with tempfile.TemporaryDirectory(prefix="hs-backup-path-test-") as temp:
+            root=Path(temp); archive=root/"unsafe.tar.gz"; data=root/"restored"
+            with tarfile.open(archive,"w:gz") as tar:
+                info=tarfile.TarInfo("documents/../../outside.txt")
+                payload=b"not a document"
+                info.size=len(payload)
+                tar.addfile(info,BytesIO(payload))
+            result=subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,
+                env=dict(os.environ,DATA_DIR=str(data)),capture_output=True,text=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse(data.exists())
+
+    def test_restore_refuses_document_storage_symlink_destination(self):
+        with tempfile.TemporaryDirectory(prefix="hs-restore-symlink-") as temp:
+            root=Path(temp); archive=root/"valid.tar.gz"; data=root/"restored"; outside=root/"outside"
+            outside.mkdir()
+            db=root/"household.sqlite3"
+            with sqlite3.connect(db):
+                pass
+            with tarfile.open(archive,"w:gz") as tar:
+                tar.add(db,arcname="household.sqlite3")
+            data.mkdir()
+            (data/"documents").symlink_to(outside, target_is_directory=True)
+            result=subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,
+                env=dict(os.environ,DATA_DIR=str(data)),capture_output=True,text=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse((data/"household.sqlite3").exists())
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_restore_refuses_broken_database_and_configuration_symlinks(self):
+        with tempfile.TemporaryDirectory(prefix="hs-restore-broken-link-") as temp:
+            root=Path(temp); archive=root/"valid.tar.gz"; outside=root/"outside"
+            outside.mkdir()
+            db=root/"household.sqlite3"
+            with sqlite3.connect(db):
+                pass
+            configuration=root/"configuration.json"
+            configuration.write_text(json.dumps({"format": 1, "environment": {"APP_URL": "https://example.test"}}))
+            with tarfile.open(archive,"w:gz") as tar:
+                tar.add(db,arcname="household.sqlite3")
+                tar.add(configuration,arcname="configuration.json")
+            for target_name in ("household.sqlite3", "configuration.json"):
+                with self.subTest(target=target_name):
+                    data=root/target_name.replace(".", "-")
+                    data.mkdir()
+                    (data/target_name).symlink_to(outside/f"{target_name}-missing")
+                    result=subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,
+                        env=dict(os.environ,DATA_DIR=str(data)),capture_output=True,text=True)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertFalse((outside/f"{target_name}-missing").exists())
+                    self.assertFalse((data/"household.sqlite3").exists())
 
 
 if __name__ == "__main__":

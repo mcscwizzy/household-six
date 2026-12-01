@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, emergency, habits, inventory, meals, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, permissions, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -662,10 +662,10 @@ async def security_headers(request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Content-Security-Policy"] = (
+    response.headers.setdefault("Content-Security-Policy", (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
         "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-    )
+    ))
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     return response
 
@@ -726,6 +726,8 @@ def write_permission(operation, role):
         return "devotional.note.self"
     if operation.startswith("emergency."):
         return "emergency.manage"
+    if operation.startswith("document."):
+        return "documents.manage"
     if operation.startswith("devotional.plan.") or operation in {"devotional.create", "devotional.update", "devotional.archive"}:
         return "devotional.manage"
     if operation == "prayer.create":
@@ -1051,6 +1053,123 @@ for path, method, operation in (
     app.add_api_route("/api/emergency" + path, emergency_write, methods=[method], name=operation)
 
 
+DOCUMENTS_DIR = Path(os.environ.get("DOCUMENTS_DIR", DATA_DIR / "documents"))
+
+
+@app.get("/api/documents/targets")
+def document_targets_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "documents.manage")
+    return {"targets": documents.targets(database.engine(DB_PATH), user)}
+
+
+@app.get("/api/documents")
+def documents_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "documents.read")
+    return documents.load(database.engine(DB_PATH), user)
+
+
+@app.post("/api/documents/search")
+async def documents_search(request: Request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    user = authorized(context)
+    require_permission(user, "documents.read")
+    if not context.csrf_ok(request.headers.get("x-csrf-token", "")):
+        raise DomainError(403, "Refresh the page and try again.")
+    data = await context.body(limit=4096)
+    if set(data) - {"q", "category"}:
+        raise DomainError(422, "Choose valid document search filters.")
+    return documents.load(database.engine(DB_PATH), user, data.get("q", ""), data.get("category", ""))
+
+
+async def document_upload(request: Request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    user = authorized(context)
+    require_permission(user, "documents.manage")
+    csrf = request.headers.get("x-csrf-token", "")
+    if not context.csrf_ok(csrf):
+        raise DomainError(403, "Refresh the page and try again.")
+    length = request.headers.get("content-length", "")
+    max_request = documents.MAX_SIZE + 16 * 1024
+    if length:
+        try:
+            if int(length) > max_request:
+                raise DomainError(413, "The uploaded file exceeds the 10 MB limit.")
+        except ValueError:
+            raise DomainError(400, "The upload request was not valid.") from None
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_request:
+            raise DomainError(413, "The uploaded file exceeds the 10 MB limit.")
+        chunks.append(chunk)
+    payload = b"".join(chunks)
+    separator = payload.find(b"\n", 0, 16 * 1024)
+    if separator < 2:
+        raise DomainError(400, "The upload request was not valid.")
+    try:
+        metadata = json.loads(payload[:separator])
+    except (ValueError, RecursionError):
+        raise DomainError(400, "The upload request was not valid.") from None
+    if not isinstance(metadata, dict) or set(metadata) - {
+        "title", "description", "category", "accessScope", "originalName", "contentType", "targetType", "targetId",
+    }:
+        raise DomainError(400, "The upload request was not valid.")
+    file_bytes = payload[separator + 1:]
+    if len(file_bytes) > documents.MAX_SIZE:
+        raise DomainError(413, "The uploaded file exceeds the 10 MB limit.")
+    data = {
+        "csrf": csrf,
+        "mutationId": request.headers.get("x-mutation-id", ""),
+        **metadata,
+        "contentType": metadata.get("contentType", "").lower() if isinstance(metadata.get("contentType"), str) else "",
+        "fileSize": len(file_bytes),
+    }
+    status, result, entity = await run_in_threadpool(
+        documents.write, database.engine(DB_PATH), user, "document.create", None, data,
+        file_bytes=file_bytes, file_root=DOCUMENTS_DIR)
+    if entity:
+        EVENTS.publish(user["household_id"], {"kind": "document", "id": entity, "action": "document.create"})
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store, private"})
+
+
+async def document_write(request: Request):
+    return await domain_write(request, documents, "document")
+
+
+app.add_api_route("/api/documents", document_upload, methods=["POST"], name="document.create")
+app.add_api_route("/api/documents/{target}", document_write, methods=["PUT"], name="document.update")
+app.add_api_route("/api/documents/{target}", document_write, methods=["DELETE"], name="document.archive")
+
+
+@app.get("/api/documents/{target}/preview")
+def document_preview(request: Request, target: str):
+    user = authorized(RequestContext(request))
+    require_permission(user, "documents.read")
+    record = documents.read_file(database.engine(DB_PATH), user, target, DOCUMENTS_DIR, preview=True)
+    extension = record["extension"]
+    return FileResponse(record["path"], media_type=record["contentType"],
+        headers={"Content-Disposition": f'inline; filename="preview{extension}"',
+                 "Cache-Control": "no-store, private", "Content-Security-Policy": "default-src 'none'; sandbox",
+                 "X-Frame-Options": "DENY"})
+
+
+@app.get("/api/documents/{target}/download")
+def document_download(request: Request, target: str):
+    user = authorized(RequestContext(request))
+    require_permission(user, "documents.read")
+    record = documents.read_file(database.engine(DB_PATH), user, target, DOCUMENTS_DIR, preview=False)
+    extension = record["extension"]
+    return FileResponse(record["path"], media_type=record["contentType"],
+        headers={"Content-Disposition": f'attachment; filename="household-document{extension}"',
+                 "Cache-Control": "no-store, private", "X-Frame-Options": "DENY"})
+
+
 async def property_care_write(request: Request):
     return await domain_write(request, property_care, "property-care")
 
@@ -1135,7 +1254,7 @@ app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="all
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",
