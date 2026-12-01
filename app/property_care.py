@@ -1,9 +1,10 @@
 """Household-scoped home maintenance and vehicle service records."""
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import re
 import uuid
 
+from app import notifications
 from app.calendar_service import parse_date
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
@@ -149,6 +150,72 @@ def _vehicle(connection, household, vehicle_id):
     if not record:
         raise DomainError(404, "This vehicle was not found.")
     return record
+
+
+def _sync_maintenance_reminder(connection, user, schedule_id):
+    record = row(connection, """SELECT s.id,s.title,s.due_on,s.active,a.archived_at
+        FROM maintenance_schedules s JOIN maintenance_assets a
+          ON a.id=s.asset_id AND a.household_id=s.household_id
+        WHERE s.id=:id AND s.household_id=:household""",
+        id=schedule_id, household=user["household_id"])
+    active = bool(record and record["active"] and record["archived_at"] is None)
+    due_on = record["due_on"] if active else None
+    title = record["title"] if record else "Home maintenance"
+    notifications.sync_date_reminder(
+        connection, user, key=f"maintenance:{schedule_id}", category="maintenance",
+        title=f"Home maintenance due: {title}", local_date=due_on,
+        body=f"Due {due_on}." if due_on else "", recipient_roles=ADULT_ROLES,
+    )
+
+
+def _sync_vehicle_reminders(connection, user, vehicle_id):
+    household = user["household_id"]
+    vehicle = row(connection, """SELECT id,make,model,nickname,odometer,registration_due,archived_at
+        FROM vehicles WHERE id=:id AND household_id=:household""", id=vehicle_id, household=household)
+    active = bool(vehicle and vehicle["archived_at"] is None)
+    display_name = (vehicle["nickname"] or f"{vehicle['make']} {vehicle['model']}") if vehicle else "Vehicle"
+    registration_due = vehicle["registration_due"] if active else None
+    notifications.sync_date_reminder(
+        connection, user, key=f"vehicle.registration:{vehicle_id}", category="vehicle",
+        title=f"Registration renewal: {display_name}", local_date=registration_due,
+        body=f"Due {registration_due}." if registration_due else "", recipient_roles=ADULT_ROLES,
+    )
+    services = statement(connection, """SELECT id,service_type,performed_on,due_on,due_odometer
+        FROM vehicle_services WHERE household_id=:household AND vehicle_id=:vehicle
+        ORDER BY performed_on DESC,created_at DESC,rowid DESC""",
+        household=household, vehicle=vehicle_id).mappings().all()
+    latest_by_type = {}
+    for service in services:
+        normalized_type = service["service_type"].strip().casefold()
+        latest_by_type.setdefault(normalized_type, service["id"])
+    for service in services:
+        service_id = service["id"]
+        is_current = active and latest_by_type.get(service["service_type"].strip().casefold()) == service_id
+        service_title = f"{display_name}: {service['service_type']}"
+        date_key = f"vehicle.service.date:{service_id}"
+        date_signature = f"date:{service['due_on']}" if service["due_on"] else None
+        date_record = row(connection, """SELECT state,source_signature FROM scheduled_reminders
+            WHERE household_id=:household AND source_key=:key""", household=household, key=date_key)
+        date_already_delivered = bool(date_signature and date_record and date_record["state"] == "complete"
+                                      and date_record["source_signature"] == date_signature)
+        due_odometer = service["due_odometer"]
+        mileage_reached = bool(is_current and due_odometer is not None
+                               and vehicle["odometer"] >= due_odometer)
+        date_due = service["due_on"] if is_current and not mileage_reached else None
+        notifications.sync_date_reminder(
+            connection, user, key=date_key, category="vehicle", title=f"Service due: {service_title}",
+            local_date=date_due, body=f"Due {date_due}." if date_due else "", recipient_roles=ADULT_ROLES,
+        )
+        mileage_signature = (f"mileage:{due_odometer}"
+                             if mileage_reached and not date_already_delivered else None)
+        mileage_due = (datetime.now(timezone.utc).isoformat(timespec="microseconds")
+                       if mileage_signature else None)
+        notifications.sync_source_reminder(
+            connection, user, key=f"vehicle.service.mileage:{service_id}", category="vehicle",
+            signature=mileage_signature, title=f"Mileage service due: {service_title}",
+            body=(f"The recorded odometer has reached {due_odometer}." if mileage_signature else ""),
+            due_at=mileage_due, recipient_roles=ADULT_ROLES, preserve_due_when_same=True,
+        )
 
 
 def _maintenance_save(connection, user, operation, target, data):
@@ -297,6 +364,7 @@ def write(database, user, operation, target, data):
                     entity, version = target, current["version"] + 1
                 else:
                     entity, version = _maintenance_save(connection, user, operation, target, data)
+                _sync_maintenance_reminder(connection, user, entity)
             else:
                 if operation == "vehicle.archive":
                     current = _vehicle(connection, user["household_id"], target)
@@ -307,6 +375,8 @@ def write(database, user, operation, target, data):
                     entity, version = target, current["version"] + 1
                 else:
                     entity, version = _vehicle_save(connection, user, operation, target, data)
+                vehicle_id = data.get("vehicleId") if operation == "vehicle.service.create" else entity
+                _sync_vehicle_reminders(connection, user, vehicle_id)
             mutation.finish(entity, version)
             connection.commit()
         if operation == "maintenance.archive" or operation == "vehicle.archive":

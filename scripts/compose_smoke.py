@@ -23,6 +23,8 @@ TITLE = f"compose-persistence-{RUN_ID}"
 CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
+MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
+VEHICLE_NICKNAME = f"compose-vehicle-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
@@ -114,6 +116,22 @@ def create_and_complete():
         "location": "pantry", "quantity": "1", "unit": "cans", "threshold": "1",
         "expiresOn": expiry_date, "barcode": INVENTORY_BARCODE,
     })
+    _, maintenance = request("/api/maintenance", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": MAINTENANCE_TITLE,
+        "assetTitle": "Disposable smoke test equipment", "category": "hvac",
+        "dueOn": expiry_date, "frequency": "once", "intervalCount": 1,
+        "assignedTo": setup["user"]["id"], "estimatedCostCents": 0,
+    })
+    _, vehicle = request("/api/vehicles", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "make": "Test Motors",
+        "model": "Household Six", "year": 2022, "fuel": "hybrid",
+        "nickname": VEHICLE_NICKNAME, "odometer": 10000, "registrationDue": expiry_date,
+    })
+    _, service = request("/api/vehicles/services", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "vehicleId": vehicle["id"],
+        "serviceType": "Oil change", "performedOn": today, "odometer": 10000,
+        "dueOn": expiry_date, "dueOdometer": 15000, "costCents": 0,
+    })
     _, chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
         "start": today, "repeat": "once", "routine": "anytime", "points": 0,
@@ -164,7 +182,11 @@ def create_and_complete():
         raise AssertionError("inventory barcode was not saved")
     if not inventory["low"]:
         raise AssertionError("inventory low-stock state was not saved")
-    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, low-stock inventory item, document and reminder: {TITLE}")
+    if maintenance["title"] != MAINTENANCE_TITLE or vehicle["nickname"] != VEHICLE_NICKNAME:
+        raise AssertionError("maintenance or vehicle profile was not saved")
+    if service["serviceType"] != "Oil change":
+        raise AssertionError("vehicle service schedule was not saved")
+    print(f"Created disposable planner records, low-stock inventory item, maintenance and vehicle schedules, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -222,12 +244,30 @@ def verify_persisted():
         raise AssertionError("inventory barcode did not survive container restart")
     if not inventory["low"]:
         raise AssertionError("inventory stock level did not survive container restart")
+    _, maintenance_state = request("/api/maintenance")
+    if not any(schedule["title"] == MAINTENANCE_TITLE for schedule in maintenance_state["schedules"]):
+        raise AssertionError("maintenance schedule did not survive container restart")
+    _, vehicle_state = request("/api/vehicles")
+    vehicle = next((item for item in vehicle_state["vehicles"] if item["nickname"] == VEHICLE_NICKNAME), None)
+    if not vehicle or not any(service["vehicleId"] == vehicle["id"] and service["serviceType"] == "Oil change"
+                              for service in vehicle_state["services"]):
+        raise AssertionError("vehicle profile or service history did not survive container restart")
     _, reminder_state = request("/api/notifications")
     expiry_reminder = next((reminder for reminder in reminder_state["reminders"]
                             if reminder["category"] == "inventory.expiration"
                             and reminder["title"] == f"Inventory expires today: {INVENTORY_TITLE}"), None)
     if not expiry_reminder:
         raise AssertionError("inventory expiration job did not survive container restart")
+    property_reminders = [
+        ("maintenance", f"Home maintenance due: {MAINTENANCE_TITLE}"),
+        ("vehicle", f"Registration renewal: {VEHICLE_NICKNAME}"),
+        ("vehicle", f"Service due: {VEHICLE_NICKNAME}: Oil change"),
+    ]
+    for category, title in property_reminders:
+        reminder = next((item for item in reminder_state["reminders"]
+                         if item["category"] == category and item["title"] == title), None)
+        if not reminder or reminder["memberIds"] != [me["user"]["id"]]:
+            raise AssertionError("adult maintenance/vehicle reminder did not survive restart with adult-only scope")
     deadline = time.monotonic() + 12
     low_stock_notice = None
     while time.monotonic() < deadline:

@@ -149,10 +149,28 @@ def _serialize_notification(record):
             "createdAt": record["created_at"], "readAt": record["read_at"]}
 
 
-def _sync_inventory_source(connection, actor, *, key, category, signature, title, body, due_at):
+def sync_source_reminder(connection, actor, *, key, category, signature, title, body, due_at,
+                         recipient_roles=None, preserve_due_when_same=False):
     household = actor["household_id"]
     existing = row(connection, """SELECT * FROM scheduled_reminders
         WHERE household_id=:household AND source_key=:key""", household=household, key=key)
+    recipients = []
+    if signature is not None:
+        params = {"household": household}
+        if recipient_roles is None:
+            role_clause = "role!='display'"
+        else:
+            roles = sorted(set(recipient_roles))
+            if roles:
+                params.update({f"role_{index}": role for index, role in enumerate(roles)})
+                role_clause = "role IN (" + ",".join(f":role_{index}" for index in range(len(roles))) + ")"
+            else:
+                role_clause = "0"
+        recipients = [member[0] for member in statement(connection, f"""SELECT id FROM users
+            WHERE household_id=:household AND disabled_at IS NULL AND {role_clause} ORDER BY id""",
+            **params).all()]
+        if not recipients:
+            signature = None
     if signature is None:
         if existing and existing["source_signature"] is not None:
             state = "cancelled" if existing["state"] == "active" else existing["state"]
@@ -160,10 +178,6 @@ def _sync_inventory_source(connection, actor, *, key, category, signature, title
                 retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
                 state=state, id=existing["id"])
         return
-
-    recipients = [member[0] for member in statement(connection, """SELECT id FROM users
-        WHERE household_id=:household AND disabled_at IS NULL AND role!='display' ORDER BY id""",
-        household=household).all()]
     members_json = json.dumps(recipients, separators=(",", ":"))
     if not existing:
         statement(connection, """INSERT INTO scheduled_reminders
@@ -177,7 +191,7 @@ def _sync_inventory_source(connection, actor, *, key, category, signature, title
         return
 
     if existing["source_signature"] == signature:
-        keep_due = existing["due_at"] if category == "inventory.low_stock" else due_at
+        keep_due = existing["due_at"] if preserve_due_when_same else due_at
         if existing["state"] == "active" and (
             existing["title"] != title or existing["body"] != body
             or existing["member_ids"] != members_json or existing["due_at"] != keep_due
@@ -195,6 +209,24 @@ def _sync_inventory_source(connection, actor, *, key, category, signature, title
         members=members_json, signature=signature, id=existing["id"])
 
 
+def sync_date_reminder(connection, actor, *, key, category, title, local_date, body="",
+                       recipient_roles=None):
+    """Create or update a one-time reminder for 9 a.m. in the household timezone."""
+    if not local_date:
+        signature = None
+        due_at = None
+    else:
+        try:
+            parsed_date = datetime.strptime(str(local_date)[:10], "%Y-%m-%d").date()
+            zone = _zone(actor["timezone"])
+        except (ValueError, TypeError):
+            raise DomainError(422, "Choose a supported household reminder date.") from None
+        signature = f"date:{parsed_date.isoformat()}"
+        due_at = _iso(datetime.combine(parsed_date, datetime_time(9, 0), tzinfo=zone))
+    sync_source_reminder(connection, actor, key=key, category=category, signature=signature,
+                         title=title, body=body, due_at=due_at, recipient_roles=recipient_roles)
+
+
 def sync_inventory_reminders(connection, actor, item, *, archived=False):
     """Synchronize local expiry/low-stock jobs in the caller's inventory transaction."""
     item_id = item["id"]
@@ -202,27 +234,19 @@ def sync_inventory_reminders(connection, actor, item, *, archived=False):
     expiry = item.get("expires_on")
     if archived or not expiry:
         expiry_signature = None
-        expiry_due = None
     else:
-        try:
-            local_date = datetime.strptime(str(expiry)[:10], "%Y-%m-%d").date()
-            zone = _zone(actor["timezone"])
-        except (ValueError, TypeError):
-            raise DomainError(422, "Choose a supported inventory expiration date.") from None
-        expiry_signature = f"expiry:{local_date.isoformat()}"
-        expiry_due = _iso(datetime.combine(local_date, datetime_time(9, 0), tzinfo=zone))
-    _sync_inventory_source(connection, actor, key=f"inventory.expiration:{item_id}",
-                           category="inventory.expiration", signature=expiry_signature,
-                           title=f"Inventory expires today: {title}",
-                           body="Check this item’s date and stock.", due_at=expiry_due)
+        expiry_signature = str(expiry)[:10]
+    sync_date_reminder(connection, actor, key=f"inventory.expiration:{item_id}",
+                       category="inventory.expiration", title=f"Inventory expires today: {title}",
+                       local_date=expiry_signature, body="Check this item’s date and stock.")
 
     low = bool(item.get("low")) and not archived
     low_signature = "low" if low else None
     low_due = datetime.now(timezone.utc).isoformat(timespec="microseconds") if low else None
-    _sync_inventory_source(connection, actor, key=f"inventory.low_stock:{item_id}",
-                           category="inventory.low_stock", signature=low_signature,
-                           title=f"Low stock: {title}", body="This item is at or below its stock threshold.",
-                           due_at=low_due)
+    sync_source_reminder(connection, actor, key=f"inventory.low_stock:{item_id}",
+                         category="inventory.low_stock", signature=low_signature,
+                         title=f"Low stock: {title}", body="This item is at or below its stock threshold.",
+                         due_at=low_due, preserve_due_when_same=True)
 
 
 def preferences(database, actor):

@@ -30,9 +30,8 @@ class PropertyCareTest(unittest.TestCase):
 
     def actor(self, member="owner"):
         with self.engine.connect() as con:
-            return dict(con.exec_driver_sql(
-                "SELECT id,household_id,role FROM users WHERE id=?", (member,),
-            ).mappings().one())
+            return dict(con.exec_driver_sql("""SELECT u.id,u.household_id,u.role,h.timezone
+                FROM users u JOIN households h ON h.id=u.household_id WHERE u.id=?""", (member,)).mappings().one())
 
     def mutation(self, suffix, **fields):
         return {"mutationId": f"123e4567-e89b-42d3-a456-{suffix:012d}", **fields}
@@ -91,6 +90,92 @@ class PropertyCareTest(unittest.TestCase):
         self.assertEqual(first[1], replay[1])
         self.assertFalse(first[1]["active"])
         self.assertEqual(self.care.load(self.engine, self.actor())["schedules"], [])
+
+    def test_maintenance_reminder_tracks_due_date_completion_and_archive(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
+        schedule = self.care.write(self.engine, self.actor(), "maintenance.create", None,
+            self.mutation(10, title="HVAC filter", category="hvac", dueOn="2026-12-15",
+                          frequency="monthly", intervalCount=1, assignedTo="child"))[1]
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT id,due_at,member_ids FROM scheduled_reminders
+                WHERE household_id='home' AND category='maintenance'""").mappings().one()
+        self.assertEqual(reminder["due_at"], "2026-12-15T15:00:00+00:00")
+        self.assertEqual(reminder["member_ids"], '["owner"]', "property reminders stay within adult access")
+
+        self.care.write(self.engine, self.actor(), "maintenance.complete", schedule["id"],
+            self.mutation(11, expectedVersion=1, performedOn="2026-12-01", costCents=0))
+        with self.engine.connect() as con:
+            advanced = con.exec_driver_sql("SELECT due_at,state FROM scheduled_reminders WHERE id=?",
+                                           (reminder["id"],)).mappings().one()
+        self.assertEqual(advanced["due_at"], "2027-01-01T15:00:00+00:00")
+        self.assertEqual(advanced["state"], "active")
+
+        self.care.write(self.engine, self.actor(), "maintenance.archive", schedule["id"],
+                        self.mutation(12, expectedVersion=2))
+        with self.engine.connect() as con:
+            state = con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                        (reminder["id"],)).scalar_one()
+        self.assertEqual(state, "cancelled")
+
+    def test_vehicle_registration_date_and_mileage_sources_follow_latest_service(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
+        vehicle = self.care.write(self.engine, self.actor(), "vehicle.create", None,
+            self.mutation(13, make="Toyota", model="Prius", year=2022, fuel="hybrid",
+                          odometer=28000, nickname="Blue car", registrationDue="2027-04-30"))[1]
+        first_service = self.care.write(self.engine, self.actor(), "vehicle.service.create", None,
+            self.mutation(14, vehicleId=vehicle["id"], serviceType="Oil change", performedOn="2026-12-01",
+                          odometer=28000, dueOn="2027-05-10", dueOdometer=33000))[1]
+        service_reminder_key = f"vehicle.service.date:{first_service['id']}"
+        with self.engine.connect() as con:
+            registration = con.exec_driver_sql("""SELECT id,due_at FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"vehicle.registration:{vehicle['id']}",)).mappings().one()
+            date_reminder = con.exec_driver_sql("""SELECT id,due_at FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (service_reminder_key,)).mappings().one()
+            mileage_before = con.exec_driver_sql("""SELECT 1 FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""",
+                (f"vehicle.service.mileage:{first_service['id']}",)).fetchone()
+        self.assertEqual(registration["due_at"], "2027-04-30T14:00:00+00:00")
+        self.assertEqual(date_reminder["due_at"], "2027-05-10T14:00:00+00:00")
+        self.assertIsNone(mileage_before, "mileage alert waits until the recorded odometer reaches its target")
+
+        current_vehicle = self.care.load(self.engine, self.actor())["vehicles"][0]
+        updated = self.care.write(self.engine, self.actor(), "vehicle.update", vehicle["id"],
+            self.mutation(15, expectedVersion=current_vehicle["version"], make="Toyota", model="Prius",
+                          year=2022, fuel="hybrid", odometer=33000, nickname="Blue car",
+                          registrationDue="2027-04-30"))[1]
+        self.assertEqual(updated["odometer"], 33000)
+        with self.engine.connect() as con:
+            mileage = con.exec_driver_sql("""SELECT id,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""",
+                (f"vehicle.service.mileage:{first_service['id']}",)).mappings().one()
+        self.assertEqual(mileage["state"], "active")
+
+        second_service = self.care.write(self.engine, self.actor(), "vehicle.service.create", None,
+            self.mutation(16, vehicleId=vehicle["id"], serviceType="Oil change", performedOn="2027-01-01",
+                          odometer=33000, dueOn="2027-09-01", dueOdometer=38000))[1]
+        with self.engine.connect() as con:
+            self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                                 (date_reminder["id"],)).scalar_one(), "cancelled")
+            self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                                 (mileage["id"],)).scalar_one(), "cancelled")
+            self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                                 (registration["id"],)).scalar_one(), "active")
+            next_service = con.exec_driver_sql("""SELECT state,due_at FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""",
+                (f"vehicle.service.date:{second_service['id']}",)).mappings().one()
+        self.assertEqual(next_service["state"], "active")
+        self.assertEqual(next_service["due_at"], "2027-09-01T14:00:00+00:00")
+
+        latest_vehicle = self.care.load(self.engine, self.actor())["vehicles"][0]
+        self.care.write(self.engine, self.actor(), "vehicle.archive", vehicle["id"],
+                        self.mutation(17, expectedVersion=latest_vehicle["version"]))
+        with self.engine.connect() as con:
+            active = con.exec_driver_sql("""SELECT count(*) FROM scheduled_reminders
+                WHERE household_id='home' AND state='active' AND source_key LIKE ?""",
+                (f"vehicle.%:{vehicle['id']}%",)).scalar_one()
+        self.assertEqual(active, 0)
 
 
 if __name__ == "__main__":
