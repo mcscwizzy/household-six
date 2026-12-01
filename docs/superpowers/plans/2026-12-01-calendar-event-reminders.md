@@ -23,7 +23,7 @@
 - An assigned event must notify only that active household member; an unassigned event must omit display and disabled profiles.
 - Editing, importing, or deleting an event must reconcile or cancel its source job.
 - A recurring occurrence excluded by an exception must not notify, and a later occurrence must retain its local wall time across DST.
-- Late scheduler execution must advance beyond the occurrence already delivered without duplicating it.
+- Late scheduler execution must skip expired timed occurrences and advance beyond the occurrence already handled without duplicating it.
 - Identical event IDs in another household must never affect the source job.
 
 ### Task 1: Event Reminder Reconciliation

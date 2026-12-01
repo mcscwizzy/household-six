@@ -6,7 +6,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, time as datetime_time, timedelta, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
@@ -494,6 +494,9 @@ def process_due(database, *, now=None, limit=100):
             try:
                 with connection.begin_nested():
                     recipients = json.loads(job["member_ids"])
+                    if job["source_key"] and job["source_key"].startswith("calendar.event:") \
+                            and _calendar_occurrence_expired(job, now_dt):
+                        recipients = []
                     for recipient in recipients:
                         if _source_occurrence_completed(connection, job, recipient, occurrence):
                             continue
@@ -592,6 +595,19 @@ def _source_occurrence_completed(connection, job, recipient, occurrence):
               AND a.member_id=:recipient LIMIT 1""", household=job["household_id"],
             habit=parts[1], due_date=due_date, recipient=recipient) is not None
     return False
+
+
+def _calendar_occurrence_expired(job, now):
+    signature = job["source_signature"]
+    if not isinstance(signature, str):
+        raise ValueError("invalid_calendar_occurrence")
+    if signature.startswith("all-day:"):
+        event_day = date.fromisoformat(signature.removeprefix("all-day:"))
+        return now.astimezone(_zone(job["household_timezone"])).date() > event_day
+    event_start = datetime.fromisoformat(signature)
+    if event_start.tzinfo is None or event_start.utcoffset() is None:
+        raise ValueError("invalid_calendar_occurrence")
+    return event_start.astimezone(timezone.utc) <= now
 
 
 def start_worker(database, poll_seconds=None, on_delivery=None):

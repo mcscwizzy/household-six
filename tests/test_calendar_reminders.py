@@ -129,6 +129,24 @@ class CalendarEventRemindersTest(unittest.TestCase):
         job = self.source_job(event["id"])
         self.assertEqual(job["body"], "Household calendar reminder.")
 
+    def test_late_worker_skips_timed_occurrences_that_have_already_started(self):
+        event_start = datetime(2026, 3, 1, 9, 0)
+        event = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            10, title="Sunday practice", start=event_start.isoformat(timespec="minutes"),
+            end=(event_start + timedelta(hours=1)).isoformat(timespec="minutes"), timezone="America/Chicago",
+            rule="FREQ=WEEKLY;COUNT=2"))[1]
+        with self.engine.begin() as connection:
+            self.calendar.sync_event_reminder(
+                connection, self.actor(), event["id"],
+                now=datetime(2026, 3, 1, 7, 0, tzinfo=ZoneInfo("America/Chicago")),
+            )
+        job = self.source_job(event["id"])
+        self.assertEqual(job["due_at"], "2026-03-01T14:45:00+00:00")
+
+        result = self.notifications.process_due(self.engine, now="2026-03-01T15:01:00+00:00")
+        self.assertEqual(result["notificationsCreated"], 0)
+        self.assertEqual(self.source_job(event["id"])["due_at"], "2026-03-08T13:45:00+00:00")
+
     def test_recurring_event_skips_exception_and_preserves_local_time_across_dst(self):
         event_start = datetime(2026, 3, 1, 9, 0)
         event = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
