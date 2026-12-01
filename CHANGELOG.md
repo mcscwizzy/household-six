@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a member-scoped review panel for queued completion intents. Authenticated members can cancel a queued completion before replay; an intent already being sent is marked as syncing and cannot be canceled locally. The offline queue continues to store only the operation key, member/item IDs, expected version, mutation ID and bounded retry state. Settings now wait for fresh server preferences before showing versioned controls and hide edits if loading fails.
+
 - Added migration 037 with durable, household-scoped revision counters updated inside SQLite write transactions. SSE events carry revision IDs, reconnects replay a safe sync signal when the client is behind, and periodic checks recover missed fanout events after process restarts.
 
 - Added migration 036 for adult-managed household-local morning, anytime and bedtime chore reminder times. Defaults are 08:00, 09:00 and 19:00; time changes reconcile active chore jobs in the same transaction. Spring DST-gap times move forward to the first valid minute for new and recurring schedules. Child and display roles cannot change the settings; a daily recurrence regression test covers the spring transition.

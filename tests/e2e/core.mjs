@@ -1109,6 +1109,14 @@ for (const engine of [chromium, webkit]) {
   await context.setOffline(true);
   await page.getByRole('button', { name: 'Complete Rolled oats' }).click();
   await page.getByText(/Completion is queued/).waitFor();
+  await page.getByRole('button', { name: 'Review pending changes' }).click();
+  const pendingQueue = page.locator('.offline-queue-panel');
+  await pendingQueue.getByText('Rolled oats', { exact: true }).waitFor();
+  await pendingQueue.getByRole('button', { name: 'Cancel queued completion' }).click();
+  await page.getByText('Queued completion cancelled.').waitFor();
+  await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();
+  await page.getByRole('button', { name: 'Complete Rolled oats' }).click();
+  await page.getByText(/Completion is queued/).waitFor();
   await context.setOffline(false);
   await page.waitForFunction(async () => {
     const id = document.querySelector('#shopping-list')?.value;
