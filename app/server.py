@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,8 +34,6 @@ SESSION_DAYS = max(1, min(90, int(os.environ.get("SESSION_DAYS", "14"))))
 KINDS = {"event", "task", "shopping", "meal", "inventory", "recipe", "announcement", "reward"}
 PRIVILEGED = {"owner", "admin", "adult"}
 COLORS = {"#233C32", "#78937D", "#C69A5D", "#54768C", "#9B6B72", "#7B6C9B"}
-FAILED_LOGINS = {}
-LOGIN_LOCK = 10 * 60
 
 
 class EventHub:
@@ -114,28 +112,15 @@ def valid_mutation_id(value):
 
 
 def rate_limited(key):
-    now = time.time()
-    count, window_start, blocked_until = FAILED_LOGINS.get(key, (0, now, 0))
-    if now - window_start >= LOGIN_LOCK:
-        FAILED_LOGINS[key] = (0, now, 0)
-        return False
-    return blocked_until > now
+    return auth_limits.rate_limited(DB_PATH, key)
 
 
 def record_login_failure(keys):
-    now = time.time()
-    for key, threshold in keys:
-        count, window_start, blocked_until = FAILED_LOGINS.get(key, (0, now, 0))
-        if now - window_start >= LOGIN_LOCK:
-            count, window_start = 0, now
-        count += 1
-        FAILED_LOGINS[key] = (count, window_start, now + LOGIN_LOCK if count >= threshold else 0)
-    if len(FAILED_LOGINS) > 10_000:
-        for key, (_, started, blocked) in list(FAILED_LOGINS.items()):
-            if time.time() - started >= LOGIN_LOCK and blocked <= time.time():
-                FAILED_LOGINS.pop(key, None)
-        while len(FAILED_LOGINS) > 10_000:
-            FAILED_LOGINS.pop(next(iter(FAILED_LOGINS)))
+    auth_limits.record_failures(DB_PATH, keys)
+
+
+def clear_rate_limit(key):
+    auth_limits.clear(DB_PATH, key)
 
 
 def connect():
@@ -541,7 +526,7 @@ class RequestContext:
             record_login_failure([(ip_key, 24),(throttle_key, 8)])
             time.sleep(.15)
             return self.json(401, {"error": "Username or password did not match."})
-        FAILED_LOGINS.pop(throttle_key, None)
+        clear_rate_limit(throttle_key)
         return self.open_session(row["id"])
 
     def open_session(self, uid):
