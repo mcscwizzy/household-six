@@ -871,6 +871,59 @@ class RuntimeTest(unittest.TestCase):
             "expectedVersion": 0, "visibleSections": ["chores"],
         }, method="PUT")[0], 409)
 
+    def test_wall_display_preferences_are_shared_and_role_protected(self):
+        owner, child, display, adult = self.client(), self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        child_member = None
+        for name, role in (("child", "child"), ("display", "display"), ("adult", "adult")):
+            status, member = self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": name.title(), "username": name,
+                "role": role, "password": password,
+            })
+            self.assertEqual(status, 201)
+            if name == "child":
+                child_member = member
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
+        _, adult_auth = self.request(adult, "/api/login", {"username": "adult", "password": password})
+        _, point_task = self.request(owner, "/api/items", {
+            "csrf": owner_auth["csrf"], "kind": "task", "title": "Display privacy check",
+            "assignedTo": child_member["id"], "points": 8,
+        })
+        self.assertEqual(self.request(owner, f"/api/items/{point_task['id']}/complete", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": point_task["version"],
+        })[0], 200)
+        defaults_status, defaults = self.request(display, "/api/dashboard/display-preferences")
+        self.assertEqual(defaults_status, 200)
+        self.assertEqual(defaults["enabledWidgets"], ["appointments", "chores", "meals", "announcements"])
+        self.assertEqual(self.request(child, "/api/dashboard/display-preferences")[1], defaults)
+        payload = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+                   "enabledWidgets": ["chores"], "showClock": False, "showCalendar": True,
+                   "screensaverEnabled": True, "displayStart": "07:00", "displayEnd": "22:00",
+                   "quietStart": "22:00", "quietEnd": "06:00"}
+        status, saved = self.request(owner, "/api/dashboard/display-preferences", payload, method="PUT")
+        self.assertEqual((status, saved["version"], saved["enabledWidgets"]), (200, 1, ["chores"]))
+        self.assertEqual(self.request(adult, "/api/dashboard/display-preferences")[1], saved)
+        status, adult_saved = self.request(adult, "/api/dashboard/display-preferences", {
+            **payload, "csrf": adult_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": saved["version"], "showClock": True,
+        }, method="PUT")
+        self.assertEqual((status, adult_saved["version"], adult_saved["showClock"]), (200, 2, True))
+        self.assertEqual(self.request(display, "/api/dashboard/display-preferences")[1], adult_saved)
+        self.assertEqual(self.request(child, "/api/dashboard/display-preferences", {
+            **payload, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(display, "/api/dashboard/display-preferences", {
+            **payload, "csrf": display_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        }, method="PUT")[0], 403)
+        display_dashboard = self.request(display, "/api/dashboard")[1]
+        self.assertEqual(display_dashboard["wallPreferences"], adult_saved)
+        self.assertNotIn("balances", display_dashboard)
+        self.assertNotIn("shopping", display_dashboard)
+        self.assertEqual(self.request(display, "/api/summary")[1], {"counts": {}, "members": []})
+
     def test_property_care_http_permissions_schedules_and_vehicle_history(self):
         owner, child = self.client(), self.client()
         owner_auth = self.setup_owner(owner)

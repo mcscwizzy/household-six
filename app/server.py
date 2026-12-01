@@ -297,6 +297,8 @@ class RequestContext:
                     rows = list_items(con, user["household_id"], kind, announcements.current_day(user))
                 return self.json(200, {"items": [dict(r) for r in rows]})
             if path == "/api/summary":
+                if user["role"] == "display":
+                    return self.json(200, {"counts": {}, "members": []})
                 with connect() as con:
                     rows = con.execute("SELECT kind,COUNT(*) total,SUM(CASE WHEN completed=0 THEN 1 ELSE 0 END) open FROM items WHERE household_id=? AND deleted_at IS NULL GROUP BY kind", (user["household_id"],)).fetchall()
                     balances = con.execute("SELECT member_id,SUM(amount) balance FROM points_ledger WHERE household_id=? GROUP BY member_id", (user["household_id"],)).fetchall()
@@ -444,6 +446,11 @@ class RequestContext:
             if operation == "dashboard.preferences.update.self":
                 result = dashboard.update_preferences(database.engine(DB_PATH), user,
                     {key: value for key, value in data.items() if key != "csrf"})
+                return self.json(200, result)
+            if operation == "display.preferences.update":
+                result = dashboard.update_wall_preferences(database.engine(DB_PATH), user,
+                    {key: value for key, value in data.items() if key != "csrf"})
+                EVENTS.publish(user["household_id"], {"kind": "display", "action": "preferences.updated"})
                 return self.json(200, result)
             if operation == "notifications.read":
                 if set(data) - {"csrf"}:
@@ -987,6 +994,13 @@ def dashboard_preferences_read(request: Request):
     return dashboard.get_preferences(database.engine(DB_PATH), user)
 
 
+@app.get("/api/dashboard/display-preferences")
+def wall_display_preferences_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "display.read")
+    return dashboard.get_wall_preferences(database.engine(DB_PATH), user)
+
+
 @app.get("/api/chores")
 def chores_read(request: Request, date: str | None = None):
     user = authorized(RequestContext(request))
@@ -1394,6 +1408,8 @@ app.add_api_route("/api/allowance/schedules/{target}", allowance_write, methods=
                   name="allowance.schedule.cancel")
 app.add_api_route("/api/dashboard/preferences", write_api, methods=["PUT"],
                   name="dashboard.preferences.update.self")
+app.add_api_route("/api/dashboard/display-preferences", write_api, methods=["PUT"],
+                  name="display.preferences.update")
 
 
 STATIC_TYPES = {

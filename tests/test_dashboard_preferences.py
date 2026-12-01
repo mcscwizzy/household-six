@@ -91,3 +91,70 @@ class DashboardPreferencesTest(unittest.TestCase):
         })
         result = dashboard.load(self.engine, self.actor("child"))
         self.assertEqual(result["preferences"]["visibleSections"], ["meals"])
+
+
+    def test_defaults_are_shared_by_household_and_do_not_preinsert_rows(self):
+        preferences = dashboard.get_wall_preferences(self.engine, self.actor())
+        self.assertEqual(preferences["enabledWidgets"], dashboard.WALL_WIDGETS)
+        self.assertTrue(preferences["showClock"])
+        self.assertTrue(preferences["showCalendar"])
+        self.assertTrue(preferences["screensaverEnabled"])
+        self.assertIsNone(preferences["displayStart"])
+        self.assertIsNone(preferences["displayEnd"])
+        self.assertIsNone(preferences["quietStart"])
+        self.assertIsNone(preferences["quietEnd"])
+        self.assertEqual(preferences["version"], 0)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT count(*) FROM wall_display_preferences").scalar_one(), 0)
+
+    def test_update_is_household_scoped_versioned_and_idempotent(self):
+        request = {
+            "enabledWidgets": ["chores", "announcements"], "showClock": False,
+            "showCalendar": True, "screensaverEnabled": True,
+            "displayStart": "07:00", "displayEnd": "22:30",
+            "quietStart": "21:00", "quietEnd": "06:30",
+            "expectedVersion": 0, "mutationId": str(uuid.uuid4()),
+        }
+        saved = dashboard.update_wall_preferences(self.engine, self.actor(), request)
+        self.assertEqual(saved["enabledWidgets"], ["chores", "announcements"])
+        self.assertEqual(saved["version"], 1)
+        self.assertEqual(dashboard.get_wall_preferences(self.engine, self.actor("child")), saved)
+        self.assertNotEqual(dashboard.get_wall_preferences(self.engine, self.actor("other-owner")), saved)
+        self.assertEqual(dashboard.update_wall_preferences(self.engine, self.actor(), request), saved)
+        with self.assertRaises(DomainError) as conflict:
+            dashboard.update_wall_preferences(self.engine, self.actor(), {
+                **request, "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+            })
+        self.assertEqual(conflict.exception.status, 409)
+
+    def test_rejects_unknown_fields_widgets_bad_times_and_unpaired_windows(self):
+        base = {
+            "enabledWidgets": ["chores"], "showClock": True, "showCalendar": True,
+            "screensaverEnabled": True, "displayStart": None, "displayEnd": None,
+            "quietStart": None, "quietEnd": None, "expectedVersion": 0,
+            "mutationId": str(uuid.uuid4()),
+        }
+        invalid = (
+            {**base, "enabledWidgets": ["budgets"]},
+            {**base, "enabledWidgets": ["chores", "chores"]},
+            {**base, "showClock": 1},
+            {**base, "displayStart": "7:00", "displayEnd": "22:00"},
+            {**base, "displayStart": "08:00"},
+            {**base, "quietStart": "09:00", "quietEnd": "09:00"},
+            {**base, "extra": True},
+        )
+        for data in invalid:
+            with self.subTest(data=data), self.assertRaises(DomainError) as rejected:
+                dashboard.update_wall_preferences(self.engine, self.actor(), data)
+            self.assertEqual(rejected.exception.status, 422)
+
+    def test_children_cannot_change_household_display_preferences(self):
+        with self.assertRaises(DomainError) as denied:
+            dashboard.update_wall_preferences(self.engine, self.actor("child"), {
+                "enabledWidgets": [], "showClock": True, "showCalendar": True,
+                "screensaverEnabled": True, "displayStart": None, "displayEnd": None,
+                "quietStart": None, "quietEnd": None, "expectedVersion": 0,
+                "mutationId": str(uuid.uuid4()),
+            })
+        self.assertEqual(denied.exception.status, 403)

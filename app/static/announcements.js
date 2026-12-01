@@ -50,21 +50,58 @@ export function announcementForm(item, members = []) {
     </form>`;
 }
 
-export function wallView(dashboard, data, household, timezone) {
-  const now = new Intl.DateTimeFormat(undefined, { timeZone: timezone, hour: 'numeric', minute: '2-digit',
-    weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
+function validWindow(start, end) {
+  return start == null && end == null || typeof start === 'string' && typeof end === 'string'
+    && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(start)
+    && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(end) && start !== end;
+}
+
+function inWindow(value, start, end) {
+  if (start == null && end == null) return true;
+  if (!validWindow(start, end)) return false;
+  const current = Number(value.replace(':', ''));
+  const from = Number(start.replace(':', ''));
+  const until = Number(end.replace(':', ''));
+  return from < until ? current >= from && current < until : current >= from || current < until;
+}
+
+export function wallView(dashboard, data, household, timezone, now = new Date()) {
+  const preferences = dashboard?.wallPreferences || {
+    enabledWidgets: ['appointments', 'chores', 'meals', 'announcements'],
+    showClock: true, showCalendar: true, screensaverEnabled: true,
+  };
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit',
+    hourCycle: 'h23' }).formatToParts(now);
+  const currentTime = `${parts.find(part => part.type === 'hour')?.value || '00'}:${parts.find(part => part.type === 'minute')?.value || '00'}`;
+  const clock = new Intl.DateTimeFormat(undefined, { timeZone: timezone, hour: 'numeric', minute: '2-digit' }).format(now);
+  const calendar = new Intl.DateTimeFormat(undefined, { timeZone: timezone, weekday: 'long', month: 'long', day: 'numeric' }).format(now);
+  const displayOpen = inWindow(currentTime, preferences.displayStart, preferences.displayEnd);
+  const quietConfigured = preferences.quietStart != null || preferences.quietEnd != null;
+  const quiet = quietConfigured && (!validWindow(preferences.quietStart, preferences.quietEnd)
+    || inWindow(currentTime, preferences.quietStart, preferences.quietEnd));
+  const paused = !displayOpen || quiet;
+  const overlay = `<div class="wall-overlays">${preferences.showClock ? `<span class="wall-clock">${h(clock)}</span>` : ''}
+    ${preferences.showCalendar ? `<span class="wall-date">${h(calendar)}</span>` : ''}</div>`;
+  if (paused) {
+    if (!preferences.screensaverEnabled) return '<main class="wall wall-inactive" aria-label="Household display paused"></main>';
+    return `<main class="wall wall-screensaver" aria-label="Household display screensaver">
+      <header class="wall-head"><p class="eyebrow">${h(household)}</p>${overlay}</header></main>`;
+  }
   const section = (heading, entries) => `<section class="card wall-card"><h2>${heading}</h2>
     ${entries.length ? `<ul>${entries.map(item => `<li><strong>${h(item.title)}</strong>
       ${item.details ? `<p>${h(item.details)}</p>` : ''}</li>`).join('')}</ul>` : '<p class="subtle">Nothing scheduled</p>'}</section>`;
+  const widgets = new Set(preferences.enabledWidgets || []);
+  const chores = [...(dashboard?.scheduledChores || []).filter(item => item.status === 'open'),
+    ...(dashboard?.chores || []).filter(item => !item.completed)];
   return `<main class="wall"><header class="wall-head"><div><p class="eyebrow">${h(household)}</p>
-    <h1>${h(now)}</h1></div>
+    ${overlay}</div>
     <div class="actions"><button class="secondary" data-wall-fullscreen>Full screen</button>
     <button class="secondary" data-nav="today">Exit display</button></div></header>
     <div class="wall-grid">
-      ${section('Appointments', dashboard?.appointments || [])}
-      ${section('Chores', [...(dashboard?.scheduledChores || []).filter(item => item.status === 'open'), ...(dashboard?.chores || []).filter(item => !item.completed)])}
-      ${section('Meals', dashboard?.meals || [])}
-      ${section('Pinned announcements', data?.items.filter(item => item.pinned) || [])}
+      ${widgets.has('appointments') ? section('Appointments', dashboard?.appointments || []) : ''}
+      ${widgets.has('chores') ? section('Chores', chores) : ''}
+      ${widgets.has('meals') ? section('Meals', dashboard?.meals || []) : ''}
+      ${widgets.has('announcements') ? section('Pinned announcements', data?.items.filter(item => item.pinned) || []) : ''}
     </div>
   </main>`;
 }

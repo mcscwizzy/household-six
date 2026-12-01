@@ -243,6 +243,48 @@ for (const engine of [chromium, webkit]) {
   await secondOwnerPage.locator('#today-preferences-form [data-restore-today]').click();
   await secondOwnerPage.getByText('Today dashboard sections saved.').waitFor();
   await secondOwnerPage.getByText('This device', { exact: false }).waitFor();
+  const wallSettings = secondOwnerPage.locator('#wall-display-preferences-form');
+  await wallSettings.getByLabel('Appointments').uncheck();
+  await wallSettings.getByLabel('Meals').uncheck();
+  await wallSettings.getByLabel('Pinned announcements').uncheck();
+  await wallSettings.getByLabel('Show clock', { exact: true }).uncheck();
+  const wallSave = secondOwnerPage.waitForResponse(response => response.url().endsWith('/api/dashboard/display-preferences')
+    && response.request().method() === 'PUT');
+  await wallSettings.getByRole('button', { name: 'Save display settings' }).click();
+  assert.equal((await wallSave).status(), 200, `${engine.name()} wall display settings should persist`);
+  await secondOwnerPage.getByText('Household display settings saved.').waitFor();
+  await secondOwnerPage.locator('button[data-nav=more]:visible').click();
+  await secondOwnerPage.locator('button[data-nav=wall]:visible').click();
+  await secondOwnerPage.getByRole('heading', { name: 'Chores', exact: true }).waitFor();
+  assert.equal(await secondOwnerPage.getByRole('heading', { name: 'Appointments', exact: true }).count(), 0);
+  assert.equal(await secondOwnerPage.getByRole('heading', { name: 'Pinned announcements', exact: true }).count(), 0);
+  assert.equal(await secondOwnerPage.locator('.wall-clock').count(), 0);
+  assert.equal(await secondOwnerPage.locator('.wall-date').count(), 1);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await secondOwnerPage.setViewportSize({ width, height: width >= 1024 ? 768 : 900 });
+    const dimensions = await secondOwnerPage.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      content: document.documentElement.scrollWidth,
+    }));
+    assert.ok(dimensions.content <= dimensions.viewport,
+      `${engine.name()} wall display overflows at ${width}px: ${JSON.stringify(dimensions)}`);
+  }
+  await secondOwnerPage.setViewportSize({ width: 390, height: 844 });
+  await secondOwnerPage.screenshot({ path: `${artifactDir}/${engine.name()}-wall-configured.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-wall-configured.png`);
+  await secondOwnerPage.getByRole('button', { name: 'Exit display' }).click();
+  await secondOwnerPage.locator('button[data-nav=more]:visible').click();
+  await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
+  const restoreWall = secondOwnerPage.locator('#wall-display-preferences-form');
+  for (const name of ['Appointments', 'Meals', 'Pinned announcements']) {
+    await restoreWall.getByLabel(name).check();
+  }
+  await restoreWall.getByLabel('Show clock', { exact: true }).check();
+  const wallRestore = secondOwnerPage.waitForResponse(response => response.url().endsWith('/api/dashboard/display-preferences')
+    && response.request().method() === 'PUT');
+  await restoreWall.getByRole('button', { name: 'Save display settings' }).click();
+  assert.equal((await wallRestore).status(), 200, `${engine.name()} wall display defaults should restore`);
+  await secondOwnerPage.getByText('Household display settings saved.').waitFor();
   secondOwnerPage.once('dialog', dialog => dialog.accept());
   await secondOwnerPage.locator('article.card').filter({ hasText: 'This device' })
     .getByRole('button', { name: 'Revoke' }).click();

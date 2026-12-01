@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 034 and adult-managed shared wall-display preferences. Households can choose the existing display widgets, clock/calendar overlays, scheduled display hours, quiet hours and a clock screensaver. Preferences are versioned and shared across sessions; display sessions remain read-only. The wall response omits reward balances and shopping summaries.
 - Added migration 033 for optional daily devotional plan reminders. Reminders follow household-local time, deliver generic text through the durable SQLite scheduler, honor reading progress, stop after the final plan day, go to active non-display members for family plans, and stay with the author for private plans. Existing plans migrate with reminders off.
 - Added in-place reading-plan editing for title, start date, visibility and 1–365 reading days. Edits retain existing day IDs, private notes, progress and reminder settings; shortening a plan cannot remove a day with saved notes or progress.
 - Active budget bills now create household-local 9 a.m. due reminders for active adults only. Bill create/edit/payment/archive reconciles the source job transactionally, and startup backfills existing active bills. The generated category cannot be created as a manual reminder.

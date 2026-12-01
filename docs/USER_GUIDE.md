@@ -11,7 +11,9 @@
 
 ## Today dashboard
 
-Open More → Settings and adjust **Today dashboard sections** to hide sections you do not use. Save the selection to keep it with your signed-in profile across devices, or choose **Restore all sections** to return to the defaults. Children may change only their own dashboard. These preferences are stored on the household server and are not available offline; the separate read-only wall display is not configured here.
+Open More → Settings and adjust **Today dashboard sections** to hide sections you do not use. Save the selection to keep it with your signed-in profile across devices, or choose **Restore all sections** to return to the defaults. Children may change only their own dashboard. These preferences are stored on the household server and are not available offline.
+
+Adults can also configure **Household display** in More → Settings. Choose among the existing appointment, chore, meal and pinned-announcement widgets; toggle clock and date overlays; and set optional display and quiet-hour windows in the household timezone. Start/end windows can cross midnight. During quiet hours or outside display hours the display shows the selected overlays as a screensaver, or a blank screen if the screensaver is disabled. Photo albums and slideshows are not available yet. iOS may limit screen wake and fullscreen behavior.
 
 ## Allowance
 

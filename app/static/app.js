@@ -31,6 +31,7 @@ let loadSequence = 0;
 let calendarData = null;
 let dashboardData = null;
 let dashboardPreferences = null;
+let wallDisplayPreferences = null;
 let calendarState = { anchor: null, view: 'month', member: '' };
 let calendarDraft = null;
 let calendarOccurrence = null;
@@ -88,6 +89,7 @@ function resetPrivateViews() {
   allowanceData = null;
   sessionsData = null;
   dashboardPreferences = null;
+  wallDisplayPreferences = null;
   memberSessionsData = {};
   invitationData = [];
   invitationCode = '';
@@ -171,7 +173,7 @@ function formHasDraft(){
   if (screen === 'emergency' && document.activeElement?.closest('.emergency-form')) return true;
   if (screen === 'documents' && document.activeElement?.closest('.document-form')) return true;
   if (['members', 'settings'].includes(screen)) {
-    const accountForms = 'form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#member-form,#invitation-form,#managed-child-form,#parent-pin-form';
+    const accountForms = 'form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#member-form,#invitation-form,#managed-child-form,#parent-pin-form,#wall-display-preferences-form';
     if (document.activeElement?.closest(accountForms)) return true;
     if (Array.from(document.querySelectorAll(accountForms)).some(changedFromDefault)) return true;
   }
@@ -218,7 +220,22 @@ function memberView() {
   const addMember = admin ? `<section class="card form"><h2>Add a member with sign-in</h2><form id="member-form" class="form"><label class="field">Name<input name="displayName" required></label><label class="field">Username<input name="username" minlength="3" required></label><label class="field">Role<select name="role">${(me.role === 'owner' ? ['admin', 'adult', 'child', 'display'] : ['adult', 'child', 'display']).map(role => `<option value="${role}">${role === 'admin' ? 'Administrator' : role === 'child' ? 'Child with sign-in' : role === 'display' ? 'Read-only display' : 'Adult'}</option>`).join('')}</select></label><label class="field">Member color<select name="color"><option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option><option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option></select></label><label class="field">Password (12+ characters)<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><button class="primary">Add household member</button></form></section>` : '';
   return `<div class="greeting"><div><div class="eyebrow">Household profiles</div><h1>Members</h1><div class="subtle">Profiles stay inside this household.</div></div></div>${parentSwitch}<div class="list">${cards || '<p class="empty">No household members found.</p>'}</div>${parentPin}${managedChild}${invites}${addMember}`;
 }
-function settingsView(){const visible=new Set(dashboardPreferences?.visibleSections||TODAY_SECTIONS);return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div><form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today. This preference is saved to your profile and follows you across devices.</p><fieldset class="form">${TODAY_SECTION_OPTIONS.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore all sections</button></div></form><div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`}
+function settingsView(){
+  const visible=new Set(dashboardPreferences?.visibleSections||TODAY_SECTIONS);
+  const display=wallDisplayPreferences||{enabledWidgets:['appointments','chores','meals','announcements'],showClock:true,showCalendar:true,screensaverEnabled:true,displayStart:null,displayEnd:null,quietStart:null,quietEnd:null,version:0};
+  const displayAdmin=['owner','admin','adult'].includes(me.role);
+  const widgets=[['appointments','Appointments'],['chores','Chores'],['meals','Meals'],['announcements','Pinned announcements']];
+  const wallSettings=displayAdmin?`<form id="wall-display-preferences-form" class="card form"><h2>Household display</h2>
+    <p class="item-detail">Choose what appears on the shared display. Time ranges use ${esc(me.timezone)}. During quiet hours or outside display hours, the display shows only the selected clock and calendar overlays.</p>
+    <fieldset class="form"><legend>Dashboard widgets</legend>${widgets.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="enabledWidgets" value="${esc(id)}" ${(display.enabledWidgets||[]).includes(id)?'checked':''}> ${label}</label>`).join('')}</fieldset>
+    <label class="checkbox-field"><input type="checkbox" name="showClock" ${display.showClock?'checked':''}> Show clock</label>
+    <label class="checkbox-field"><input type="checkbox" name="showCalendar" ${display.showCalendar?'checked':''}> Show calendar date</label>
+    <label class="checkbox-field"><input type="checkbox" name="screensaverEnabled" ${display.screensaverEnabled?'checked':''}> Show clock screensaver when paused</label>
+    <fieldset class="form"><legend>Display hours</legend><div class="form-grid"><label class="field">Start<input type="time" name="displayStart" value="${esc(display.displayStart||'')}"></label><label class="field">End<input type="time" name="displayEnd" value="${esc(display.displayEnd||'')}"></label></div><p class="item-detail">Leave both blank to show the dashboard all day. Overnight ranges are supported.</p></fieldset>
+    <fieldset class="form"><legend>Quiet hours</legend><div class="form-grid"><label class="field">Start<input type="time" name="quietStart" value="${esc(display.quietStart||'')}"></label><label class="field">End<input type="time" name="quietEnd" value="${esc(display.quietEnd||'')}"></label></div><p class="item-detail">Leave both blank for no quiet hours. Quiet hours show only the screensaver.</p></fieldset>
+    <div class="actions"><button class="primary">Save display settings</button></div></form>`:'';
+  return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div><form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today. This preference is saved to your profile and follows you across devices.</p><fieldset class="form">${TODAY_SECTION_OPTIONS.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore all sections</button></div></form>${wallSettings}<div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`
+}
 function render(){if(!me){renderAuth();return}
   if (screen === 'wall') {
     renderedScreen = 'wall';
@@ -318,7 +335,7 @@ async function loadData({ background = false } = {}) {
         ...(['owner','admin','adult'].includes(me.role) ? ['/api/parent-pin/status'] : []),
       ]
     : view === 'settings' ? [...(['owner','admin','adult'].includes(me.role) ? ['/api/sessions'] : []),
-      '/api/dashboard/preferences'] : kinds.map(kind => `/api/items?kind=${kind}`))];
+      '/api/dashboard/preferences', '/api/dashboard/display-preferences'] : kinds.map(kind => `/api/items?kind=${kind}`))];
   try {
     const responses = await Promise.all(paths.map(path => typeof path === 'string' ? api(path) : api(path.path, path.options)));
     if (!current()) return;
@@ -374,6 +391,7 @@ async function loadData({ background = false } = {}) {
       sessionsData = records.find(record => Array.isArray(record.sessions))?.sessions || [];
       dashboardPreferences = records.find(record => Array.isArray(record.visibleSections))
         || { visibleSections: [...TODAY_SECTIONS], version: 0 };
+      wallDisplayPreferences = records.find(record => Array.isArray(record.enabledWidgets)) || null;
       items = [];
     } else if (view === 'members') {
       let record = 0;
@@ -1172,7 +1190,7 @@ app.addEventListener('click', event => {
 
 app.addEventListener('submit', async event => {
   const form = event.target;
-  if (!['habit-form','allowance-form','allowance-schedule-form','today-preferences-form'].includes(form.id)) return;
+  if (!['habit-form','allowance-form','allowance-schedule-form','today-preferences-form','wall-display-preferences-form'].includes(form.id)) return;
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form));
   if (form.id === 'today-preferences-form') {
@@ -1186,6 +1204,30 @@ app.addEventListener('submit', async event => {
       dashboardPreferences = result;
       message = 'Today dashboard sections saved.';
       error = '';
+      markFormClean(form);
+      document.activeElement?.blur();
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+    return;
+  }
+  if (form.id === 'wall-display-preferences-form') {
+    const payload = { csrf, mutationId: crypto.randomUUID(),
+      expectedVersion: wallDisplayPreferences?.version || 0,
+      enabledWidgets: new FormData(form).getAll('enabledWidgets'),
+      showClock: form.elements.showClock.checked,
+      showCalendar: form.elements.showCalendar.checked,
+      screensaverEnabled: form.elements.screensaverEnabled.checked,
+      displayStart: data.displayStart || null, displayEnd: data.displayEnd || null,
+      quietStart: data.quietStart || null, quietEnd: data.quietEnd || null };
+    try {
+      const response = await api('/api/dashboard/display-preferences', { method: 'PUT', body: JSON.stringify(payload) });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || 'Household display settings could not be saved.');
+      wallDisplayPreferences = result;
+      message = 'Household display settings saved.';
+      error = '';
+      markFormClean(form);
+      document.activeElement?.blur();
       await loadData();
     } catch (err) { error = err.message; render(); }
     return;

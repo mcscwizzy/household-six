@@ -39,6 +39,12 @@ DEVOTIONAL_TITLE = f"compose-reading-plan-{RUN_ID}"
 INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
 INVENTORY_BARCODE = f"COMPOSE-{RUN_ID[:20]}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
+WALL_DISPLAY_SETTINGS = {
+    "enabledWidgets": ["appointments", "chores"], "showClock": False,
+    "showCalendar": True, "screensaverEnabled": True,
+    "displayStart": "06:00", "displayEnd": "22:00",
+    "quietStart": "22:00", "quietEnd": "06:00",
+}
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
     "000000494441540000000049454e44ae426082"
@@ -92,6 +98,15 @@ def create_and_complete():
         "username": USERNAME, "password": PASSWORD,
     })
     csrf = setup["csrf"]
+    _, wall_defaults = request("/api/dashboard/display-preferences")
+    if wall_defaults["version"] != 0:
+        raise AssertionError("wall display did not start with the compatible default settings")
+    _, wall_settings = request("/api/dashboard/display-preferences", "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+        **WALL_DISPLAY_SETTINGS,
+    })
+    if wall_settings["version"] != 1 or wall_settings["enabledWidgets"] != WALL_DISPLAY_SETTINGS["enabledWidgets"]:
+        raise AssertionError("household wall display settings were not saved")
     _, child = request("/api/members", "POST", {
         "csrf": csrf, "displayName": "CI Child", "username": CHILD_USERNAME,
         "role": "child", "password": CHILD_PASSWORD,
@@ -268,6 +283,9 @@ def verify_persisted():
     _, me = request("/api/me")
     if not me["user"] or me["user"]["username"] != USERNAME or not me["csrf"]:
         raise AssertionError("authenticated session did not survive restart")
+    _, wall_settings = request("/api/dashboard/display-preferences")
+    if wall_settings != {**WALL_DISPLAY_SETTINGS, "version": 1}:
+        raise AssertionError("household wall display settings did not survive restart")
     deadline = time.monotonic() + 12
     allowance_state = None
     credits = []
@@ -435,7 +453,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, family devotional reminder, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
+    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, family devotional reminder, shared wall display settings, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
 
 
 if __name__ == "__main__":

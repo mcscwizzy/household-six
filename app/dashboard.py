@@ -1,6 +1,7 @@
 """Build the household's Today view at the server's local date boundary."""
 from datetime import datetime, timedelta
 import json
+import re
 from zoneinfo import ZoneInfo
 
 from app import calendar_service, chores as chore_service
@@ -22,6 +23,97 @@ TODAY_SECTION_OPTIONS = (
     ("rewards", "Reward balances"),
 )
 TODAY_SECTIONS = [section for section, _ in TODAY_SECTION_OPTIONS]
+WALL_WIDGETS = ["appointments", "chores", "meals", "announcements"]
+_WALL_TIME = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+def _read_wall_preferences(connection, household):
+    record = statement(connection, """SELECT enabled_widgets,show_clock,show_calendar,screensaver_enabled,
+        display_start,display_end,quiet_start,quiet_end,version FROM wall_display_preferences
+        WHERE household_id=:household""", household=household).mappings().first()
+    if not record:
+        return {"enabledWidgets": WALL_WIDGETS.copy(), "showClock": True, "showCalendar": True,
+                "screensaverEnabled": True, "displayStart": None, "displayEnd": None,
+                "quietStart": None, "quietEnd": None, "version": 0}
+    return {"enabledWidgets": json.loads(record["enabled_widgets"]),
+            "showClock": bool(record["show_clock"]), "showCalendar": bool(record["show_calendar"]),
+            "screensaverEnabled": bool(record["screensaver_enabled"]),
+            "displayStart": record["display_start"], "displayEnd": record["display_end"],
+            "quietStart": record["quiet_start"], "quietEnd": record["quiet_end"],
+            "version": record["version"]}
+
+
+def get_wall_preferences(database, user):
+    if not allowed(user["role"], "display.read"):
+        raise DomainError(403, "This account cannot access household display preferences.")
+    with database.connect() as connection:
+        return _read_wall_preferences(connection, user["household_id"])
+
+
+def _valid_time_window(start, end):
+    if (start is None) != (end is None):
+        return False
+    if start is None:
+        return True
+    if not isinstance(start, str) or not isinstance(end, str):
+        return False
+    return bool(_WALL_TIME.fullmatch(start) and _WALL_TIME.fullmatch(end) and start != end)
+
+
+def update_wall_preferences(database, user, data):
+    if not allowed(user["role"], "display.configure"):
+        raise DomainError(403, "This account cannot change household display preferences.")
+    fields = {"enabledWidgets", "showClock", "showCalendar", "screensaverEnabled", "displayStart",
+              "displayEnd", "quietStart", "quietEnd", "expectedVersion", "mutationId"}
+    if not isinstance(data, dict) or set(data) - fields:
+        raise DomainError(422, "Check the household display settings and try again.")
+    widgets = data.get("enabledWidgets")
+    expected = data.get("expectedVersion")
+    flags = (data.get("showClock"), data.get("showCalendar"), data.get("screensaverEnabled"))
+    display_start, display_end = data.get("displayStart"), data.get("displayEnd")
+    quiet_start, quiet_end = data.get("quietStart"), data.get("quietEnd")
+    if (not isinstance(widgets, list) or len(widgets) > len(WALL_WIDGETS)
+            or any(not isinstance(widget, str) or widget not in WALL_WIDGETS for widget in widgets)
+            or len(widgets) != len(set(widgets)) or any(type(flag) is not bool for flag in flags)
+            or not _valid_time_window(display_start, display_end)
+            or not _valid_time_window(quiet_start, quiet_end)):
+        raise DomainError(422, "Choose valid household display settings.")
+    if type(expected) is not int or expected < 0:
+        raise DomainError(422, "Refresh household display settings and try again.")
+    selected = [widget for widget in WALL_WIDGETS if widget in set(widgets)]
+    encoded = json.dumps(selected, separators=(",", ":"))
+    household = user["household_id"]
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        mutation = Mutation(connection, user, "display.preferences.update", data, household)
+        if mutation.replay_id:
+            result = _read_wall_preferences(connection, household)
+            connection.commit()
+            return result
+        existing = statement(connection, """SELECT version FROM wall_display_preferences
+            WHERE household_id=:household""", household=household).mappings().first()
+        current = existing["version"] if existing else 0
+        if current != expected:
+            raise DomainError(409, "Household display settings changed. Refresh and try again.")
+        values = {"household": household, "widgets": encoded, "clock": flags[0], "calendar": flags[1],
+                  "screensaver": flags[2], "display_start": display_start, "display_end": display_end,
+                  "quiet_start": quiet_start, "quiet_end": quiet_end}
+        if existing:
+            statement(connection, """UPDATE wall_display_preferences SET enabled_widgets=:widgets,
+                show_clock=:clock,show_calendar=:calendar,screensaver_enabled=:screensaver,
+                display_start=:display_start,display_end=:display_end,quiet_start=:quiet_start,
+                quiet_end=:quiet_end,version=version+1,updated_at=CURRENT_TIMESTAMP
+                WHERE household_id=:household AND version=:version""", **values, version=expected)
+        else:
+            statement(connection, """INSERT INTO wall_display_preferences
+                (household_id,enabled_widgets,show_clock,show_calendar,screensaver_enabled,
+                 display_start,display_end,quiet_start,quiet_end,version)
+                VALUES(:household,:widgets,:clock,:calendar,:screensaver,:display_start,:display_end,
+                       :quiet_start,:quiet_end,1)""", **values)
+        result = _read_wall_preferences(connection, household)
+        mutation.finish(household, result["version"])
+        connection.commit()
+    return result
 
 
 def _read_preferences(connection, household, member):
@@ -161,6 +253,10 @@ def load(database, user):
                   "scheduledOverdue": scheduled_overdue, "unscheduled": unscheduled, "meals": meals,
                   "shopping": [dict(entry) for entry in shopping],
                   "balances": [dict(entry) for entry in balances], **care}
+        result["wallPreferences"] = _read_wall_preferences(connection, household)
+        if user["role"] == "display":
+            result.pop("shopping", None)
+            result.pop("balances", None)
         if allowed(user["role"], "dashboard.preferences.read.self"):
             result["preferences"] = _read_preferences(connection, household, user["id"])
         return result

@@ -144,6 +144,14 @@ button:disabled { opacity:.65; cursor:default; }
 .wall { width:min(100%,1500px); min-height:100dvh; margin:auto; padding:clamp(14px,4vw,56px); }
 .wall-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-bottom:24px; gap:12px; }
 .wall-head h1 { font-size:clamp(1.3rem,3.5vw,3.2rem); color:var(--forest); margin:0; }
+.wall-overlays { display:flex; flex-wrap:wrap; align-items:baseline; gap:clamp(10px,2vw,24px); color:var(--forest); }
+.wall-clock { font-size:clamp(1.6rem,5vw,4.4rem); font-weight:750; line-height:1.05; font-variant-numeric:tabular-nums; }
+.wall-date { font-size:clamp(1rem,2.3vw,1.6rem); }
+.wall-screensaver { display:flex; align-items:center; justify-content:center; background:var(--cream); }
+.wall-screensaver .wall-head { min-height:68vh; width:100%; flex-direction:column; justify-content:center; gap:clamp(20px,5vh,56px); text-align:center; }
+.wall-screensaver .eyebrow { margin:0; }
+.wall-screensaver .wall-overlays { flex-direction:column; justify-content:center; gap:12px; }
+.wall-inactive { min-height:100dvh; background:var(--cream); }
 .wall-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); gap:12px; }
 .wall-card h2 { font-size:clamp(1rem,1.7vw,1.45rem); margin-top:0; }
 .wall-card ul { list-style:none; padding:0; }
