@@ -9,6 +9,10 @@
 7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** or **Every N days** to set a schedule. Interval habits repeat from their selected household-local start date. A check-in is available only on a scheduled day, and rest days do not break the streak. Consecutive streaks unlock badges at 7, 30 and 100 scheduled check-ins.
 8. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
+## Allowance
+
+Adults can create weekly or monthly allowance credits from More → Allowance by choosing a member, amount and first credit date. Scheduled credits use exact cents and appear in the existing allowance ledger. Monthly credits stay anchored to the selected day (for example, a schedule set for the 31st runs on the month's last day when needed, then returns to the 31st). Adults can cancel a schedule; it does not delete earlier ledger entries. If a beneficiary account is disabled, scheduled dates are skipped without backpay. Children can see only their own schedules and allowance balance; display profiles cannot access allowance records.
+
 ## Announcements
 
 An announcement is household-wide by default. When publishing or editing one, adults can select active member profiles; child accounts see household-wide announcements and notices addressed to them, while read-only display sessions see household-wide notices only. If an addressed account is disabled, its saved audience is retained when editing. The form offers an explicit control to remove unavailable recipients; clearing the last recipient makes that notice household-wide. Publishing queues a generic in-app notification for each active non-display audience member; it does not include the announcement text. Archiving cancels notifications that are still pending.

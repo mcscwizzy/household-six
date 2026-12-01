@@ -238,7 +238,7 @@ function render(){if(!me){renderAuth();return}
   :screen==='announcement-form'?announcementForm(domainDraft,members)
   :screen==='habits'?habitsView(habitsData)
   :screen==='habit-form'?habitForm(domainDraft, members, canCreateKind('reward'), me.id, habitsData?.date)
-  :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward')):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role))
+  :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward'), householdDate(me.timezone)):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role))
   :screen==='budget'?budgetView(budgetData)
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
   :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
@@ -593,6 +593,13 @@ app.addEventListener('click', event => {
   if (!controls || !me) return;
   const enc = encodeURIComponent;
   if (controls.domainOpen) return openDomainForm(controls.domainOpen);
+  if (controls.allowanceScheduleCancel) {
+    const schedule = allowanceData?.schedules.find(item => item.id === controls.allowanceScheduleCancel);
+    if (schedule && window.confirm('Cancel the scheduled allowance for ' + schedule.displayName + '?'))
+      void saveDomain('/api/allowance/schedules/' + enc(schedule.id), 'DELETE',
+        { expectedVersion: Number(controls.version) }, 'Scheduled allowance cancelled.', 'allowance');
+    return;
+  }
   if ('choreOrderMode' in controls) {
     routineOrderEditing = !routineOrderEditing;
     render();
@@ -1125,9 +1132,14 @@ app.addEventListener('click', event => {
 
 app.addEventListener('submit', event => {
   const form = event.target;
-  if (!['habit-form','allowance-form'].includes(form.id)) return;
+  if (!['habit-form','allowance-form','allowance-schedule-form'].includes(form.id)) return;
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form));
+  if (form.id === 'allowance-schedule-form') {
+    document.activeElement?.blur();
+    void saveDomain('/api/allowance/schedules', 'POST', data, 'Allowance schedule saved.', 'allowance');
+    return;
+  }
   if (form.id === 'allowance-form') {
     const wallet = allowanceData?.wallets.find(entry => entry.id === data.memberId);
     if (!wallet) return;

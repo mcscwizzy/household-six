@@ -519,12 +519,26 @@ for (const engine of [chromium, webkit]) {
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=allowance]:visible').click();
   await page.locator('#allowance-form select[name=memberId]').selectOption({ label: `Child ${engine.name()}` });
-  await page.getByLabel('Amount in USD').fill('5.50');
-  await page.getByLabel('Description').fill(`Weekly allowance ${engine.name()}`);
+  await page.locator('#allowance-form').getByLabel('Amount in USD').fill('5.50');
+  await page.locator('#allowance-form').getByLabel('Description').fill(`Weekly allowance ${engine.name()}`);
   await page.getByRole('button', { name: 'Record entry' }).click();
   await page.getByText(`Weekly allowance ${engine.name()}`, { exact: true }).waitFor();
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-allowance.png`, fullPage: true });
   screenshots.push(`${engine.name()}-allowance.png`);
+
+  const scheduleForm = page.locator('#allowance-schedule-form');
+  const scheduleChildName = 'Child ' + engine.name();
+  const scheduleNote = 'Scheduled allowance ' + engine.name();
+  await scheduleForm.locator('[name=memberId]').selectOption({ label: scheduleChildName });
+  await scheduleForm.locator('[name=amount]').fill('4.25');
+  await scheduleForm.locator('[name=note]').fill(scheduleNote);
+  await scheduleForm.locator('[name=recurrence]').selectOption('monthly');
+  await scheduleForm.getByRole('button', { name: 'Save schedule' }).click();
+  const savedSchedule = page.locator('article').filter({ hasText: scheduleNote });
+  await savedSchedule.getByText('monthly', { exact: false }).waitFor();
+  page.once('dialog', dialog => dialog.accept());
+  await savedSchedule.getByRole('button', { name: 'Cancel scheduled allowance for ' + scheduleChildName }).click();
+  await savedSchedule.waitFor({ state: 'detached' });
 
   const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
   await page.locator('button[data-nav=more]:visible').click();

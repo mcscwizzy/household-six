@@ -724,12 +724,15 @@ async def lifespan(_):
     stop = await run_in_threadpool(assistant.start_worker, database.engine(DB_PATH)) if assistant.enabled() else None
     reminder_stop = await run_in_threadpool(notifications.start_worker, database.engine(DB_PATH),
         on_delivery=lambda household: EVENTS.publish(household, {"kind": "notification", "action": "delivered"}))
+    allowance_stop = await run_in_threadpool(allowance.start_worker, database.engine(DB_PATH),
+        on_credit=lambda household: EVENTS.publish(household, {"kind": "allowance", "action": "credited"}))
     try:
         yield
     finally:
         if stop:
             stop.set()
         reminder_stop.set()
+        allowance_stop.set()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -1369,6 +1372,10 @@ for path, method, operation in (
 ):
     app.add_api_route("/api/habits" + path, habits_write, methods=[method], name=operation)
 app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="allowance.record")
+app.add_api_route("/api/allowance/schedules", allowance_write, methods=["POST"],
+                  name="allowance.schedule.create")
+app.add_api_route("/api/allowance/schedules/{target}", allowance_write, methods=["DELETE"],
+                  name="allowance.schedule.cancel")
 
 
 STATIC_TYPES = {

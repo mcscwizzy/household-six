@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import date
 
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_LIVE") == "1", "requires loopback sockets")
@@ -25,7 +26,7 @@ class RuntimeTest(unittest.TestCase):
         log = tempfile.TemporaryFile()
         self.addCleanup(log.close)
         process = subprocess.Popen(
-            [sys.executable, "-m", "app.server"],
+            [sys.executable, str(Path(__file__).with_name("inline_server.py"))],
             env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": self.base.rsplit(":", 1)[1],
                  "DATA_DIR": directory.name, "APP_URL": self.base, "HOUSEHOLD_TIMEZONE": "America/Chicago",
                  "REMINDER_POLL_SECONDS": "1"},
@@ -775,6 +776,59 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(len(ledger["wallets"]), 1)
         self.assertEqual(ledger["wallets"][0]["balance"], 325)
         self.assertEqual(len(ledger["entries"]), 2)
+
+    def test_scheduled_allowance_http_authorization_and_household_scope(self):
+        owner, child, display = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        _, child_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child", "role": "child",
+            "password": password,
+        })
+        _, display_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Display", "username": "display",
+            "role": "display", "password": password,
+        })
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
+        fields = {"memberId": child_member["id"], "amount": "3.25", "note": "Allowance",
+                  "recurrence": "monthly", "startDate": date.today().isoformat()}
+        status, schedule = self.request(owner, "/api/allowance/schedules",
+                                        {**fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4())})
+        self.assertEqual(status, 201, schedule)
+        self.assertEqual(schedule["amountCents"], 325)
+
+        _, adult_view = self.request(owner, "/api/allowance")
+        _, child_view = self.request(child, "/api/allowance")
+        self.assertEqual([item["id"] for item in adult_view["schedules"]], [schedule["id"]])
+        self.assertEqual([item["id"] for item in child_view["schedules"]], [schedule["id"]])
+        self.assertEqual(self.request(child, "/api/allowance/schedules", {
+            **fields, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        })[0], 403)
+        self.assertEqual(self.request(display, "/api/allowance")[0], 403)
+        self.assertEqual(self.request(display, "/api/allowance/schedules", {
+            **fields, "csrf": display_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        })[0], 403)
+
+        foreign_schedule = str(uuid.uuid4())
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("INSERT INTO households(id,name,timezone) VALUES('foreign-home','Other','UTC')")
+            connection.execute("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('foreign-owner','foreign-home','foreign-owner','unused','Foreign','owner')""")
+            connection.execute("""INSERT INTO allowance_schedules
+                (id,household_id,member_id,created_by,amount_cents,note,recurrence,anchor_date,anchor_day,next_due)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (foreign_schedule, "foreign-home", "foreign-owner", "foreign-owner", 100,
+                 "Foreign allowance", "weekly", date.today().isoformat(), date.today().day, date.today().isoformat()))
+        status, _ = self.request(owner, f"/api/allowance/schedules/{foreign_schedule}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")
+        self.assertEqual(status, 404)
+        status, cancelled = self.request(owner, f"/api/allowance/schedules/{schedule['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": schedule["version"],
+        }, method="DELETE")
+        self.assertEqual((status, cancelled["state"]), (200, "cancelled"))
 
     def test_property_care_http_permissions_schedules_and_vehicle_history(self):
         owner, child = self.client(), self.client()

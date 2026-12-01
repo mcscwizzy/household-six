@@ -52,7 +52,8 @@ export function habitForm(habit, members, adult, actor, today) {
     </form>`;
 }
 
-export function allowanceView(data, adult) {
+export function allowanceView(data, adult, today) {
+  const schedules = data?.schedules || [];
   return `<header class="greeting"><h1>Allowance</h1></header>
     <div class="list">${data?.wallets.map(wallet => `<article class="card row dashboard-shopping">
       <strong>${h(wallet.display_name)}</strong><span>${dollars(wallet.balance)} available</span></article>`).join('') || ''}</div>
@@ -63,6 +64,25 @@ export function allowanceView(data, adult) {
       <label class="field">Amount in USD<input type="number" inputmode="decimal" name="amount" min="0.01" max="99999.99" step="0.01" required></label>
       <label class="field">Description<input name="note" maxlength="200" required></label>
       <button class="primary">Record entry</button>
+    </form>` : ''}
+    <div class="section-head"><h2>Scheduled credits</h2></div>
+    <div class="list">${schedules.length ? schedules.map(schedule => `<article class="card row domain-row">
+      <div class="item-main"><strong>${h(schedule.note)}</strong>
+        <div class="item-detail">${h(schedule.displayName)} · ${dollars(schedule.amountCents)} · ${h(schedule.recurrence)}
+          · next ${h(schedule.nextDue)}</div></div>
+      ${adult ? `<button class="secondary" type="button" data-allowance-schedule-cancel="${h(schedule.id)}"
+        data-version="${schedule.version}" aria-label="Cancel scheduled allowance for ${h(schedule.displayName)}">Cancel</button>` : ''}
+    </article>`).join('') : '<p class="empty">No scheduled allowance credits.</p>'}</div>
+    ${adult && data?.wallets.length ? `<form class="card form form-card" id="allowance-schedule-form">
+      <h2>Schedule a credit</h2>
+      <label class="field">Member<select name="memberId" required>${data.wallets.map(wallet =>
+        `<option value="${h(wallet.id)}">${h(wallet.display_name)}</option>`).join('')}</select></label>
+      <label class="field">Amount in USD<input type="number" inputmode="decimal" name="amount" min="0.01" max="99999.99" step="0.01" required></label>
+      <label class="field">Description<input name="note" maxlength="200" required></label>
+      <label class="field">Repeat<select name="recurrence"><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
+      <label class="field">First credit date<input name="startDate" type="date" min="${h(today)}" value="${h(today)}" required></label>
+      <p class="item-detail">Scheduled credits post to the allowance ledger automatically. Disabled accounts skip credits while disabled.</p>
+      <button class="primary">Save schedule</button>
     </form>` : ''}
     <div class="section-head"><h2>Recent entries</h2></div>
     <div class="list">${data?.entries.length ? data.entries.map(entry => `<article class="card row dashboard-shopping">

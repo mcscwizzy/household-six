@@ -31,6 +31,7 @@ REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
 VEHICLE_NICKNAME = f"compose-vehicle-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
+ALLOWANCE_NOTE = f"compose-allowance-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
 INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
@@ -120,6 +121,10 @@ def create_and_complete():
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
     })
     today = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
+    _, allowance_schedule = request("/api/allowance/schedules", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "memberId": child["id"],
+        "amount": "3.25", "note": ALLOWANCE_NOTE, "recurrence": "weekly", "startDate": today,
+    })
     _, habit = request("/api/habits", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": HABIT_TITLE,
         "frequency": "weekly", "weekdays": [datetime.fromisoformat(today).date().weekday()],
@@ -234,7 +239,9 @@ def create_and_complete():
         raise AssertionError("maintenance or vehicle profile was not saved")
     if service["serviceType"] != "Oil change":
         raise AssertionError("vehicle service schedule was not saved")
-    print(f"Created disposable planner records, low-stock inventory item, maintenance and vehicle schedules, document and reminder: {TITLE}")
+    if allowance_schedule["amountCents"] != 325 or allowance_schedule["nextDue"] != today:
+        raise AssertionError("scheduled allowance credit was not saved")
+    print(f"Created disposable planner records, scheduled allowance, low-stock inventory item, maintenance and vehicle schedules, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -242,6 +249,22 @@ def verify_persisted():
     _, me = request("/api/me")
     if not me["user"] or me["user"]["username"] != USERNAME or not me["csrf"]:
         raise AssertionError("authenticated session did not survive restart")
+    deadline = time.monotonic() + 12
+    allowance_state = None
+    credits = []
+    while time.monotonic() < deadline:
+        _, allowance_state = request("/api/allowance")
+        credits = [entry for entry in allowance_state["entries"] if entry["note"] == ALLOWANCE_NOTE]
+        if credits:
+            break
+        time.sleep(.25)
+    if len(credits) != 1 or credits[0]["amount_cents"] != 325:
+        raise AssertionError("scheduled allowance did not post exactly one credit after restart")
+    expected_next_date = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                          + timedelta(days=7)).isoformat()
+    schedule = next((item for item in allowance_state["schedules"] if item["note"] == ALLOWANCE_NOTE), None)
+    if not schedule or schedule["nextDue"] != expected_next_date:
+        raise AssertionError("scheduled allowance did not advance its date after restart")
     _, response = request("/api/items?kind=task")
     found = next((item for item in response["items"] if item["title"] == TITLE), None)
     if not found or found["completed"] != 1:
@@ -367,7 +390,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders, document and manual reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, exact-once allowance credit, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
 
 
 if __name__ == "__main__":
