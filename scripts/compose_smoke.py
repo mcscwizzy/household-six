@@ -26,6 +26,9 @@ CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 APPROVAL_CHORE_TITLE = f"compose-approval-chore-{RUN_ID}"
 MEAL_TITLE = f"compose-meal-reminder-{RUN_ID}"
 CALENDAR_TITLE = f"compose-calendar-reminder-{RUN_ID}"
+CALENDAR_SERIES_TITLE = f"compose-calendar-series-{RUN_ID}"
+CALENDAR_OVERRIDE_TITLE = f"compose-calendar-override-{RUN_ID}"
+CALENDAR_FUTURE_TITLE = f"compose-calendar-future-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 PHOTO_CAPTION = f"compose-photo-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
@@ -197,6 +200,31 @@ def create_and_complete():
         "start": f"{calendar_day}T11:00", "end": f"{calendar_day}T12:00",
         "assignedTo": setup["user"]["id"],
     })
+    series_day = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                  + timedelta(days=4)).isoformat()
+    override_day = (datetime.fromisoformat(series_day).date() + timedelta(days=7)).isoformat()
+    future_day = (datetime.fromisoformat(series_day).date() + timedelta(days=14)).isoformat()
+    _, calendar_series = request("/api/calendar", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CALENDAR_SERIES_TITLE,
+        "start": f"{series_day}T13:00", "end": f"{series_day}T14:00",
+        "assignedTo": setup["user"]["id"], "timezone": os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"),
+        "rule": "FREQ=WEEKLY;COUNT=4", "exceptions": [],
+    })
+    calendar_series_path = f"/api/calendar/{calendar_series['id']}"
+    _, calendar_override = request(calendar_series_path, "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": calendar_series["version"],
+        "scope": "occurrence", "occurrenceDate": override_day, "title": CALENDAR_OVERRIDE_TITLE,
+        "start": f"{override_day}T14:00", "end": f"{override_day}T15:00",
+        "assignedTo": setup["user"]["id"], "timezone": os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"),
+        "allDay": False, "repeat": "", "exceptions": [],
+    })
+    _, calendar_future = request(calendar_series_path, "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": calendar_series["version"] + 1,
+        "scope": "future", "occurrenceDate": future_day, "title": CALENDAR_FUTURE_TITLE,
+        "start": f"{future_day}T16:00", "end": f"{future_day}T17:00",
+        "assignedTo": setup["user"]["id"], "timezone": os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"),
+        "allDay": False, "repeat": "", "rule": "FREQ=WEEKLY;COUNT=4", "exceptions": [override_day],
+    })
     _, routine_order = request("/api/chores/routines/order", "PUT", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "order": ROUTINE_ORDER,
         "reminderTimes": ROUTINE_REMINDER_TIMES,
@@ -283,6 +311,11 @@ def create_and_complete():
         raise AssertionError("planned meal was not saved")
     if calendar_event["title"] != CALENDAR_TITLE:
         raise AssertionError("calendar event was not saved")
+    if (calendar_override["sourceSeriesId"] != calendar_series["id"]
+            or calendar_override["sourceOccurrenceDate"] != override_day
+            or calendar_future["id"] == calendar_series["id"]
+            or calendar_future["rule"] != "FREQ=WEEKLY;COUNT=2"):
+        raise AssertionError("calendar occurrence override or future series split was not saved")
     if (routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2
             or routine_order["routineTimes"] != ROUTINE_REMINDER_TIMES):
         raise AssertionError("chore routine settings were not saved")
@@ -364,6 +397,19 @@ def verify_persisted():
     devotional_plan = next((item for item in devotional_state["plans"] if item["title"] == DEVOTIONAL_TITLE), None)
     if not devotional_plan or devotional_plan["reminderTime"] != "08:15":
         raise AssertionError("family reading plan reminder did not survive the container restart")
+    calendar_today = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+    series_start = (calendar_today + timedelta(days=4)).isoformat()
+    series_end = (calendar_today + timedelta(days=40)).isoformat()
+    override_day = (calendar_today + timedelta(days=11)).isoformat()
+    future_day = (calendar_today + timedelta(days=18)).isoformat()
+    _, calendar_state = request(f"/api/calendar?from={series_start}&to={series_end}")
+    calendar_override = next((entry for entry in calendar_state["events"]
+                              if entry["title"] == CALENDAR_OVERRIDE_TITLE), None)
+    calendar_future = [entry for entry in calendar_state["events"] if entry["title"] == CALENDAR_FUTURE_TITLE]
+    if (not calendar_override or calendar_override["sourceOccurrenceDate"] != override_day
+            or len(calendar_future) != 2
+            or any(entry["occurrenceStart"][:10] < future_day for entry in calendar_future)):
+        raise AssertionError("calendar occurrence override or split series did not survive restart")
     _, response = request("/api/items?kind=task")
     found = next((item for item in response["items"] if item["title"] == TITLE), None)
     if not found or found["completed"] != 1:

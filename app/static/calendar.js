@@ -121,6 +121,10 @@ export function calendarForm(event, memberList, day, skippedDay, allDay) {
   const input = allDay ? 'date' : 'datetime-local';
   const defaultStart = allDay ? day : `${day}T09:00`;
   const defaultEnd = allDay ? shiftDay(day, 1) : `${day}T10:00`;
+  const startValue = event?.draftStart ?? (event?.scope === 'series'
+    ? event.seriesStart || event.start : event?.occurrenceLocalStart || event?.start);
+  const endValue = event?.draftEnd ?? (event?.scope === 'series'
+    ? event.seriesEnd || event.end : event?.occurrenceLocalEnd || event?.end);
   const format = (value, fallback) => {
     if (!value) return fallback;
     if (allDay) return value.slice(0, 10);
@@ -128,6 +132,13 @@ export function calendarForm(event, memberList, day, skippedDay, allDay) {
   };
   const repeat = event?.rule?.startsWith('FREQ=') && !event.rule.includes(';')
     ? event.rule.slice(5).toLowerCase() : event?.rule ? 'imported' : '';
+  const hasOccurrenceScope = !!(event?.rule && skippedDay);
+  const occurrenceScope = hasOccurrenceScope ? `<label class="field">Apply changes to<select name="scope">
+      <option value="occurrence" ${event?.scope !== 'series' && event?.scope !== 'future' ? 'selected' : ''}>This occurrence only</option>
+      <option value="future" ${event?.scope === 'future' ? 'selected' : ''}>This and future occurrences</option>
+      <option value="series" ${event?.scope === 'series' ? 'selected' : ''}>Entire repeating series</option>
+    </select></label><p class="subtle">Choose whether the change affects this date, this date and later dates, or the full series.</p>` : '';
+  const recurrenceDisabled = hasOccurrenceScope && event?.scope !== 'series' && event?.scope !== 'future' ? 'disabled' : '';
   const choices = [['', 'No repeat'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['yearly', 'Yearly']];
   if (repeat === 'imported') choices.push(['imported', 'Imported recurrence rule']);
   return `<header class="greeting"><h1>${event?.id ? 'Edit calendar event' : 'New calendar event'}</h1></header>
@@ -136,15 +147,16 @@ export function calendarForm(event, memberList, day, skippedDay, allDay) {
     <label class="field">Event title<input name="title" maxlength="120" value="${h(event?.title)}" required></label>
     <label class="field">Notes<textarea name="details" maxlength="1000">${h(event?.details)}</textarea></label>
     <label class="calendar-checkbox"><input type="checkbox" name="allDay" ${allDay ? 'checked' : ''}> All-day event</label>
-    <label class="field">Start<input type="${input}" name="start" value="${h(format(event?.start, defaultStart))}" required></label>
-    <label class="field">${allDay ? 'End date (exclusive)' : 'End'}<input type="${input}" name="end" value="${h(format(event?.end, defaultEnd))}" required></label>
+    <label class="field">Start<input type="${input}" name="start" value="${h(format(startValue, defaultStart))}" required></label>
+    <label class="field">${allDay ? 'End date (exclusive)' : 'End'}<input type="${input}" name="end" value="${h(format(endValue, defaultEnd))}" required></label>
     <label class="field">Member<select name="assignedTo"><option value="">Whole household</option>
       ${memberList.filter(member => member.role !== 'display').map(member =>
         `<option value="${h(member.id)}" ${member.id === event?.assignedTo ? 'selected' : ''}>${h(member.display_name)}</option>`).join('')}</select></label>
-    <label class="field">Repeat<select name="repeat">
+    ${occurrenceScope}
+    <label class="field">Repeat<select name="repeat" ${recurrenceDisabled}>
       ${choices.map(([value, label]) => `<option value="${value}" ${repeat === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
     <label class="field">Skip dates (YYYY-MM-DD, separated by commas)
-      <input name="exceptions" value="${h(event?.exceptions?.join(', '))}" placeholder="2026-12-25"></label>
+      <input name="exceptions" ${recurrenceDisabled} value="${h(event?.exceptions?.join(', '))}" placeholder="2026-12-25"></label>
     <div class="actions">
       <button class="primary">Save event</button>
       <button class="secondary" type="button" data-calendar-cancel>Cancel</button>

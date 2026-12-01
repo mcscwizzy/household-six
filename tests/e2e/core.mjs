@@ -123,8 +123,24 @@ for (const engine of [chromium, webkit]) {
   }
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-agenda.png`, fullPage: true });
   screenshots.push(`${engine.name()}-agenda.png`);
-  await page.getByRole('button', { name: new RegExp(eventTitle) }).first().click();
-  await page.getByRole('button', { name: 'Skip this occurrence' }).click();
+  const firstOccurrence = page.getByRole('button', { name: new RegExp(eventTitle) }).first();
+  const seriesStartDate = await firstOccurrence.getAttribute('data-calendar-occurrence');
+  const laterOccurrence = page.getByRole('button', { name: new RegExp(eventTitle) }).nth(1);
+  const selectedOccurrenceDate = await laterOccurrence.getAttribute('data-calendar-occurrence');
+  await laterOccurrence.click();
+  assert.equal((await page.getByLabel('Start').inputValue()).slice(0, 10), selectedOccurrenceDate,
+    `${engine.name()} occurrence editor should use the selected instance date`);
+  await page.getByLabel('Apply changes to').selectOption('series');
+  assert.equal((await page.getByLabel('Start').inputValue()).slice(0, 10), seriesStartDate,
+    `${engine.name()} series editor should use the first series date`);
+  await page.getByLabel('Apply changes to').selectOption('future');
+  assert.equal((await page.getByLabel('Start').inputValue()).slice(0, 10), selectedOccurrenceDate,
+    `${engine.name()} future editor should use the selected instance date`);
+  await page.getByLabel('Apply changes to').selectOption('occurrence');
+  const overrideTitle = `${eventTitle} rescheduled`;
+  await page.getByLabel('Event title').fill(overrideTitle);
+  await page.getByRole('button', { name: 'Save event' }).click();
+  await page.getByRole('button', { name: new RegExp(overrideTitle) }).first().waitFor();
   await page.getByText('Calendar updated.').waitFor();
   await page.locator('button[data-nav=more]:visible').click();
   await page.getByRole('button', { name: /Shopping lists/ }).click();

@@ -497,7 +497,15 @@ async function loadData({ background = false } = {}) {
 }
 
 function openCalendarForm(event = null, occurrence = null) {
-  calendarDraft = event;
+  const recurringOccurrence = Boolean(event?.rule && occurrence);
+  calendarDraft = event ? {
+    ...event,
+    seriesStart: event.seriesStart || event.start,
+    seriesEnd: event.seriesEnd || event.end,
+    scope: recurringOccurrence ? 'occurrence' : event.scope,
+    draftStart: recurringOccurrence ? event.occurrenceLocalStart || event.start : event.start,
+    draftEnd: recurringOccurrence ? event.occurrenceLocalEnd || event.end : event.end,
+  } : null;
   calendarOccurrence = occurrence;
   calendarAllDay = event?.allDay || false;
   if (!calendarState.anchor) calendarState.anchor = householdDate(me.timezone);
@@ -509,13 +517,23 @@ function openCalendarForm(event = null, occurrence = null) {
 
 function calendarFields(form) {
   const fields = Object.fromEntries(new FormData(form));
+  const scope = fields.scope || calendarDraft?.scope || 'series';
+  const occurrenceOnly = scope === 'occurrence' && !!calendarOccurrence;
   const rule = fields.repeat === 'imported' ? calendarDraft?.rule : undefined;
   return {
-    ...fields, allDay: calendarAllDay, rule, timezone: calendarDraft?.timezone,
-    repeat: rule ? '' : fields.repeat,
-    exceptions: fields.exceptions.split(/[,\s]+/).filter(Boolean),
+    ...fields, scope, allDay: calendarAllDay, rule: occurrenceOnly ? null : rule, timezone: calendarDraft?.timezone,
+    repeat: occurrenceOnly || rule ? '' : fields.repeat,
+    exceptions: occurrenceOnly ? [] : (fields.exceptions || '').split(/[,\s]+/).filter(Boolean),
+    occurrenceDate: occurrenceOnly ? calendarOccurrence : undefined,
     expectedVersion: calendarDraft?.version,
   };
+}
+
+function dateInCalendarInput(value, target, allDay) {
+  if (!target) return value;
+  if (allDay) return target.slice(0, 10);
+  const time = value.includes('T') ? value.slice(11, 16) : target.slice(11, 16);
+  return `${target.slice(0, 10)}T${time}`;
 }
 
 async function saveCalendar(path, method, fields) {
@@ -529,7 +547,9 @@ async function saveCalendar(path, method, fields) {
     if (response.status === 401) return expireLocalSession();
     const data = response.status === 204 ? null : await response.json();
     if (!response.ok) throw Error(data.error || 'The event could not be saved.');
-    if (data?.start && method === 'POST') calendarState.anchor = data.start.slice(0, 10);
+    if (data?.start && (method === 'POST' || ['occurrence', 'future'].includes(fields.scope))) {
+      calendarState.anchor = data.start.slice(0, 10);
+    }
     if (path.endsWith('/import')) document.querySelector('#calendar-import').reset();
     message = path.endsWith('/import') ? `Imported ${data.created} events.` : 'Calendar updated.';
     error = '';
@@ -569,7 +589,8 @@ app.addEventListener('click', event => {
   if ('calendarNew' in action) return openCalendarForm();
   if ('calendarEdit' in action) {
     const selected = [...(calendarData?.events || []), ...(calendarData?.unscheduled || [])]
-      .find(entry => entry.id === action.calendarEdit);
+      .find(entry => entry.id === action.calendarEdit
+        && (!action.calendarOccurrence || entry.occurrenceDate === action.calendarOccurrence));
     if (selected) openCalendarForm(selected, action.calendarOccurrence);
     return;
   }
@@ -605,13 +626,35 @@ app.addEventListener('change', event => {
   if (event.target.id === 'calendar-member') {
     calendarState.member = event.target.value;
     void loadData();
+  } else if (event.target.name === 'scope' && event.target.form?.id === 'calendar-event-form') {
+    const form = event.target.form;
+    const previousScope = calendarDraft?.scope || 'occurrence';
+    const scope = event.target.value;
+    let start = form.elements.start.value;
+    let end = form.elements.end.value;
+    if (previousScope !== scope && (previousScope === 'series' || scope === 'series')) {
+      const startTarget = scope === 'series' ? calendarDraft?.seriesStart
+        : calendarDraft?.occurrenceLocalStart || calendarDraft?.seriesStart;
+      const endTarget = scope === 'series' ? calendarDraft?.seriesEnd
+        : calendarDraft?.occurrenceLocalEnd || calendarDraft?.seriesEnd;
+      start = dateInCalendarInput(start, startTarget, calendarAllDay);
+      end = dateInCalendarInput(end, endTarget, calendarAllDay);
+      form.elements.start.value = start;
+      form.elements.end.value = end;
+    }
+    const occurrenceOnly = event.target.value === 'occurrence';
+    form.elements.repeat.disabled = occurrenceOnly;
+    form.elements.exceptions.disabled = occurrenceOnly;
+    calendarDraft = { ...calendarDraft, scope, draftStart: start, draftEnd: end };
   } else if (event.target.name === 'allDay' && event.target.form?.id === 'calendar-event-form') {
     const fields = calendarFields(event.target.form);
+    const originalRule = calendarDraft?.rule;
     calendarAllDay = event.target.checked;
     if (calendarAllDay && fields.start && fields.start.slice(0, 10) === fields.end.slice(0, 10)) {
       fields.end = shiftDay(fields.start.slice(0, 10), 1);
     }
-    calendarDraft = { ...calendarDraft, ...fields, rule: fields.rule || (fields.repeat ? `FREQ=${fields.repeat.toUpperCase()}` : null) };
+    calendarDraft = { ...calendarDraft, ...fields, draftStart: fields.start, draftEnd: fields.end,
+      rule: fields.scope === 'occurrence' ? originalRule : fields.rule || (fields.repeat ? `FREQ=${fields.repeat.toUpperCase()}` : null) };
     render();
   }
 });

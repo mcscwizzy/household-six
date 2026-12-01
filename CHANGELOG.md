@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added migration 038 for local recurring-event overrides. Adults can edit only one occurrence, that occurrence and following dates, or the full series. The editor opens on the clicked instance in its event timezone and switches date context with the chosen scope. Series splits retain earlier occurrences, exclusions, and finite recurrence counts; override writes are household scoped, expected-version checked, idempotent, and resynchronize reminders. Modified-instance iCalendar imports remain unsupported.
+
 - Added a member-scoped review panel for queued completion intents. Authenticated members can cancel a queued completion before replay; an intent already being sent is marked as syncing and cannot be canceled locally. The offline queue continues to store only the operation key, member/item IDs, expected version, mutation ID and bounded retry state. Settings now wait for fresh server preferences before showing versioned controls and hide edits if loading fails.
 
 - Added migration 037 with durable, household-scoped revision counters updated inside SQLite write transactions. SSE events carry revision IDs, reconnects replay a safe sync signal when the client is behind, and periodic checks recover missed fanout events after process restarts.

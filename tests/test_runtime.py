@@ -241,6 +241,46 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return result
 
+    def test_calendar_occurrence_and_future_edit_scopes(self):
+        owner = self.client()
+        csrf = self.setup_owner(owner)["csrf"]
+
+        def mutate(path, fields, method="POST"):
+            return self.request(owner, path, {**fields, "csrf": csrf, "mutationId": str(uuid.uuid4())}, method=method)
+
+        path = "/api/calendar"
+        status, series = mutate(path, {
+            "title": "Practice", "start": "2026-12-08T09:00", "end": "2026-12-08T10:00",
+            "timezone": "America/Chicago", "rule": "FREQ=WEEKLY;COUNT=4", "exceptions": [],
+        })
+        self.assertEqual(status, 201)
+        series_path = f"{path}/{series['id']}"
+        status, override = mutate(series_path, {
+            "expectedVersion": series["version"], "scope": "occurrence", "occurrenceDate": "2026-12-15",
+            "title": "Practice moved", "start": "2026-12-16T10:00", "end": "2026-12-16T11:00",
+            "timezone": "America/Chicago", "allDay": False, "repeat": "", "exceptions": [],
+        }, "PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual((override["sourceSeriesId"], override["sourceOccurrenceDate"]),
+                         (series["id"], "2026-12-15"))
+        _, occurrences = self.request(owner, path + "?from=2026-12-08&to=2027-01-10")
+        self.assertEqual([entry["title"] for entry in occurrences["events"]].count("Practice moved"), 1)
+
+        status, future = mutate(series_path, {
+            "expectedVersion": series["version"] + 1, "scope": "future", "occurrenceDate": "2026-12-22",
+            "title": "Family practice", "start": "2026-12-22T11:00", "end": "2026-12-22T12:00",
+            "timezone": "America/Chicago", "allDay": False, "repeat": "",
+            "rule": "FREQ=WEEKLY;COUNT=4", "exceptions": ["2026-12-15"],
+        }, "PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(future["rule"], "FREQ=WEEKLY;COUNT=2")
+        self.assertNotEqual(future["id"], series["id"])
+        _, occurrences = self.request(owner, path + "?from=2026-12-08&to=2027-01-10")
+        titles = [entry["title"] for entry in occurrences["events"]]
+        self.assertEqual(titles.count("Practice"), 1)
+        self.assertEqual(titles.count("Practice moved"), 1)
+        self.assertEqual(titles.count("Family practice"), 2)
+
     def test_calendar_series_and_exchange(self):
         owner = self.client()
         csrf = self.setup_owner(owner)["csrf"]
@@ -260,6 +300,8 @@ class RuntimeTest(unittest.TestCase):
         url = path + "?from=2026-03-01&to=2026-03-25"
         _, result = self.request(owner, url)
         self.assertEqual([item["occurrenceStart"] for item in result["events"]],
+                         ["2026-03-01T09:00:00", "2026-03-08T09:00:00", "2026-03-22T09:00:00"])
+        self.assertEqual([item["occurrenceLocalStart"] for item in result["events"]],
                          ["2026-03-01T09:00:00", "2026-03-08T09:00:00", "2026-03-22T09:00:00"])
         self.assertEqual([item["utcOffset"] for item in result["events"]], ["-06:00", "-05:00", "-05:00"])
 
@@ -288,8 +330,11 @@ class RuntimeTest(unittest.TestCase):
                                     "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT", "END:VCALENDAR", ""])
         self.assertEqual(mutate(path + "/import", {"ics": utc_series})[0], 201)
         _, expanded = self.request(owner, url)
-        self.assertEqual([item["occurrenceStart"] for item in expanded["events"] if item["title"] == "UTC class"],
+        utc_events = [item for item in expanded["events"] if item["title"] == "UTC class"]
+        self.assertEqual([item["occurrenceStart"] for item in utc_events],
                          ["2026-03-01T09:00:00", "2026-03-08T10:00:00", "2026-03-15T10:00:00"])
+        self.assertEqual([item["occurrenceLocalStart"] for item in utc_events],
+                         ["2026-03-01T15:00:00", "2026-03-08T15:00:00", "2026-03-15T15:00:00"])
 
 
     def test_today_uses_household_date_and_separates_old_records(self):

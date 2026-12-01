@@ -1,6 +1,7 @@
 """Persistent event reminders follow calendar edits, recurrence, and timezone rules."""
 from datetime import datetime, timedelta, timezone
 import importlib
+import json
 import tempfile
 import unittest
 import uuid
@@ -128,6 +129,110 @@ class CalendarEventRemindersTest(unittest.TestCase):
         event = self.create_event(datetime.now(timezone.utc) + timedelta(minutes=5), suffix=9)
         job = self.source_job(event["id"])
         self.assertEqual(job["body"], "Household calendar reminder.")
+
+    def test_editing_one_recurring_occurrence_keeps_the_series_and_replays_once(self):
+        event_start = datetime(2026, 12, 8, 9, 0, tzinfo=ZoneInfo("America/Chicago"))
+        start, end = self.event_times(event_start)
+        event = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            40, title="Library visit", start=start, end=end, timezone="America/Chicago",
+            rule="FREQ=WEEKLY;COUNT=3"))[1]
+        mutation = self.mutation(41, expectedVersion=event["version"], scope="occurrence",
+            occurrenceDate="2026-12-15", title="Library visit rescheduled", details="Meet at the side entrance.",
+            start="2026-12-16T10:00", end="2026-12-16T11:00", assignedTo="adult",
+            timezone="America/Chicago", allDay=False, repeat="", exceptions=[])
+
+        _, override, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], mutation)
+        self.assertEqual(override["title"], "Library visit rescheduled")
+        self.assertEqual(override["sourceSeriesId"], event["id"])
+        self.assertEqual(override["sourceOccurrenceDate"], "2026-12-15")
+        self.assertEqual(override["start"], "2026-12-16T10:00:00")
+
+        with self.engine.connect() as connection:
+            series = connection.exec_driver_sql("SELECT i.version,c.exceptions FROM items i JOIN calendar_events c ON c.item_id=i.id WHERE i.id=?",
+                                                (event["id"],)).mappings().one()
+            overrides = connection.exec_driver_sql("SELECT count(*) FROM calendar_occurrence_overrides WHERE series_item_id=?",
+                                                   (event["id"],)).scalar_one()
+        self.assertEqual(series["version"], 2)
+        self.assertEqual(json.loads(series["exceptions"]), ["2026-12-15"])
+        self.assertEqual(overrides, 1)
+
+        loaded = self.calendar.load(self.engine, self.actor(), "2026-12-08", "2026-12-24")
+        titles = [entry["title"] for entry in loaded["events"]]
+        self.assertEqual(titles.count("Library visit"), 2)
+        self.assertEqual(titles.count("Library visit rescheduled"), 1)
+
+        _, replayed, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], mutation)
+        self.assertEqual(replayed["id"], override["id"])
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM calendar_occurrence_overrides WHERE series_item_id=?",
+                                                        (event["id"],)).scalar_one(), 1)
+        self.calendar.write(self.engine, self.actor(), "calendar.delete", event["id"], self.mutation(
+            49, expectedVersion=2))
+        self.assertEqual(self.calendar.load(self.engine, self.actor(), "2026-12-08", "2026-12-24")["events"], [])
+
+    def test_occurrence_override_checks_adult_scope_household_and_current_series_version(self):
+        event_start = datetime(2026, 12, 8, 9, 0, tzinfo=ZoneInfo("America/Chicago"))
+        start, end = self.event_times(event_start)
+        event = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            42, title="Practice", start=start, end=end, timezone="America/Chicago",
+            rule="FREQ=WEEKLY;COUNT=3"))[1]
+        fields = {"expectedVersion": event["version"], "scope": "occurrence", "occurrenceDate": "2026-12-15",
+            "title": "Practice moved", "start": "2026-12-16T10:00", "end": "2026-12-16T11:00",
+            "timezone": "America/Chicago", "allDay": False, "repeat": "", "exceptions": []}
+
+        with self.assertRaises(self.calendar.DomainError) as child_denied:
+            self.calendar.write(self.engine, self.actor("child"), "calendar.update", event["id"], self.mutation(43, **fields))
+        self.assertEqual(child_denied.exception.status, 403)
+        with self.assertRaises(self.calendar.DomainError) as foreign_denied:
+            self.calendar.write(self.engine, self.actor("foreign"), "calendar.update", event["id"], self.mutation(44, **fields))
+        self.assertEqual(foreign_denied.exception.status, 404)
+        with self.assertRaises(self.calendar.DomainError) as stale:
+            self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], self.mutation(
+                45, **{**fields, "expectedVersion": event["version"] + 1}))
+        self.assertEqual(stale.exception.status, 409)
+        with self.assertRaises(self.calendar.DomainError) as not_occurrence:
+            self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], self.mutation(
+                46, **{**fields, "occurrenceDate": "2026-12-16"}))
+        self.assertEqual(not_occurrence.exception.status, 409)
+
+    def test_edit_this_and_future_splits_series_and_preserves_remaining_count_and_exceptions(self):
+        event_start = datetime(2026, 12, 8, 9, 0, tzinfo=ZoneInfo("America/Chicago"))
+        start, end = self.event_times(event_start)
+        event = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            47, title="Practice", start=start, end=end, timezone="America/Chicago",
+            rule="FREQ=WEEKLY;COUNT=4", exceptions=["2026-12-22"]))[1]
+        mutation = self.mutation(48, expectedVersion=event["version"], scope="future",
+            occurrenceDate="2026-12-15", title="Practice updated", start="2026-12-15T10:00",
+            end="2026-12-15T11:00", assignedTo="", timezone="America/Chicago", allDay=False,
+            repeat="", rule="FREQ=WEEKLY;COUNT=4", exceptions=["2026-12-22"])
+
+        _, future, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], mutation)
+        self.assertNotEqual(future["id"], event["id"])
+        self.assertEqual(future["title"], "Practice updated")
+        self.assertEqual(future["rule"], "FREQ=WEEKLY;COUNT=3")
+        self.assertEqual(future["exceptions"], ["2026-12-22"])
+        loaded = self.calendar.load(self.engine, self.actor(), "2026-12-08", "2027-01-10")
+        self.assertEqual([entry["title"] for entry in loaded["events"]].count("Practice"), 1)
+        self.assertEqual([entry["title"] for entry in loaded["events"]].count("Practice updated"), 2)
+
+        _, replayed, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], mutation)
+        self.assertEqual(replayed["id"], future["id"])
+
+    def test_future_series_split_preserves_event_wall_time_across_dst(self):
+        event_start = datetime(2026, 3, 1, 9, 0, tzinfo=ZoneInfo("America/Chicago"))
+        start, end = self.event_times(event_start)
+        event = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            50, title="Sunday practice", start=start, end=end, timezone="America/Chicago",
+            rule="FREQ=WEEKLY;COUNT=4"))[1]
+        _, future, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], self.mutation(
+            51, expectedVersion=event["version"], scope="future", occurrenceDate="2026-03-08",
+            title="Later Sunday practice", start="2026-03-08T10:00", end="2026-03-08T11:00",
+            timezone="America/Chicago", allDay=False, repeat="", rule="FREQ=WEEKLY;COUNT=4", exceptions=[]))
+        self.assertEqual(future["rule"], "FREQ=WEEKLY;COUNT=3")
+        loaded = self.calendar.load(self.engine, self.actor(), "2026-03-01", "2026-03-25")
+        future_events = [entry for entry in loaded["events"] if entry["title"] == "Later Sunday practice"]
+        self.assertEqual([entry["occurrenceStart"][-8:] for entry in future_events], ["10:00:00"] * 3)
+        self.assertEqual([entry["utcOffset"] for entry in future_events], ["-05:00"] * 3)
 
     def test_late_worker_skips_timed_occurrences_that_have_already_started(self):
         event_start = datetime(2026, 3, 1, 9, 0)

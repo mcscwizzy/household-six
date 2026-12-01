@@ -13,11 +13,14 @@ from app.mutations import DomainError, Mutation, clean, expected_version, row, s
 
 ONE_DAY = timedelta(days=1)
 MAX_OCCURRENCE_SCAN = 600
+MAX_SERIES_SPLIT_SCAN = 10_000
 REPEAT = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
 RULE_FIELDS = {"FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"}
 EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i.created_by,u.display_name,u.color,
-    c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone
+    c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone,
+    o.series_item_id,o.occurrence_date
     FROM items i LEFT JOIN calendar_events c ON c.item_id=i.id AND c.household_id=i.household_id
+    LEFT JOIN calendar_occurrence_overrides o ON o.override_item_id=i.id AND o.household_id=i.household_id
     LEFT JOIN users u ON u.id=i.assigned_to AND u.household_id=i.household_id AND u.disabled_at IS NULL
     WHERE i.household_id=:h AND i.kind='event' AND i.deleted_at IS NULL"""
 
@@ -137,6 +140,7 @@ def event_data(record, zone):
         "start": start, "end": end, "allDay": all_day, "rule": record["recurrence_rule"],
         "exceptions": json.loads(record["exceptions"] or "[]"),
         "timezone": record["event_timezone"] or zone.key,
+        "sourceSeriesId": record["series_item_id"], "sourceOccurrenceDate": record["occurrence_date"],
     }
 
 
@@ -168,7 +172,8 @@ def occurrence_points(event, zone, start_window, end_window):
         if end <= low or start.date().isoformat() in excluded:
             continue
         if all_day:
-            yield start.date().isoformat(), end.date().isoformat(), None, start.date().isoformat()
+            yield (start.date().isoformat(), end.date().isoformat(), None, start.date().isoformat(),
+                   start.date().isoformat(), end.date().isoformat())
         else:
             local_start, local_end = (point.replace(tzinfo=None) for point in (start, end))
             try:
@@ -178,7 +183,8 @@ def occurrence_points(event, zone, start_window, end_window):
                 continue
             actual_start, actual_end = start.astimezone(zone), end.astimezone(zone)
             yield (actual_start.replace(tzinfo=None).isoformat(), actual_end.replace(tzinfo=None).isoformat(),
-                   actual_start.isoformat()[-6:], start.date().isoformat())
+                   actual_start.isoformat()[-6:], start.date().isoformat(),
+                   local_start.isoformat(), local_end.isoformat())
 
 
 def sync_event_reminder(connection, actor, event_id, *, now=None, after_start=None):
@@ -193,7 +199,8 @@ def sync_event_reminder(connection, actor, event_id, *, now=None, after_start=No
     selected = None
     if event and event["start"]:
         start_window = now_utc.astimezone(household_zone).date() - timedelta(days=2)
-        for starts, ends, offset, _ in occurrence_points(event, household_zone, start_window, date(2101, 1, 1)):
+        for starts, ends, offset, _, _, _ in occurrence_points(
+                event, household_zone, start_window, date(2101, 1, 1)):
             if event["allDay"]:
                 occurrence_start = date.fromisoformat(starts)
                 if occurrence_start < now_utc.astimezone(household_zone).date():
@@ -253,8 +260,10 @@ def load(database, user, start_value, end_value, member=None):
                 unscheduled.append(event)
                 continue
             try:
-                for begins, ends, offset, source_day in occurrence_points(event, zone, start, end):
-                    result.append({**event, "occurrenceStart": begins, "occurrenceEnd": ends, "utcOffset": offset, "occurrenceDate": source_day})
+                for begins, ends, offset, source_day, local_start, local_end in occurrence_points(event, zone, start, end):
+                    result.append({**event, "occurrenceStart": begins, "occurrenceEnd": ends, "utcOffset": offset,
+                                   "occurrenceDate": source_day, "occurrenceLocalStart": local_start,
+                                   "occurrenceLocalEnd": local_end})
                     if len(result) > 5000:
                         raise DomainError(422, "Select fewer calendar days to view these events.")
             except DomainError:
@@ -281,6 +290,131 @@ def save_event(connection, user, entity, fields, version, uid=None):
     sync_event_reminder(connection, user, entity)
 
 
+def recurrence_position(event, occurrence):
+    if not event["rule"]:
+        raise DomainError(422, "Choose an occurrence from a repeating event.")
+    if occurrence.isoformat() in event["exceptions"]:
+        raise DomainError(409, "This calendar occurrence changed. Refresh and try again.")
+    if event["allDay"]:
+        start = datetime.combine(date.fromisoformat(event["start"]), time.min)
+    else:
+        event_zone = ZoneInfo(event["timezone"])
+        start = attach_zone(datetime.fromisoformat(event["start"]), event_zone)
+    recurrence = rrulestr(event["rule"], dtstart=start)
+    candidates = recurrence.xafter(start - timedelta(microseconds=1), count=MAX_SERIES_SPLIT_SCAN + 1, inc=True)
+    for index, candidate in enumerate(candidates):
+        if index >= MAX_SERIES_SPLIT_SCAN and candidate.date() <= occurrence:
+            raise DomainError(422, "This repeating series is too long to split safely.")
+        if candidate.date() == occurrence:
+            return index, candidate
+        if candidate.date() > occurrence:
+            break
+    raise DomainError(409, "This calendar occurrence changed. Refresh and try again.")
+
+
+def replace_rule_count(rule, count):
+    if count < 1:
+        return None
+    parts = [part for part in rule.split(";") if not part.startswith(("COUNT=", "UNTIL="))]
+    parts.append(f"COUNT={count}")
+    return ";".join(parts)
+
+
+def edit_occurrence(connection, user, target, current, data, mutation, zone):
+    household = user["household_id"]
+    if mutation.replay_id:
+        record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=mutation.replay_id)
+        if not record or record["series_item_id"] != target:
+            raise DomainError(404, "That calendar event was not found.")
+        return 200, event_data(record, zone), None
+    if not current:
+        raise DomainError(404, "That calendar event was not found.")
+    if expected_version(data) != current["version"]:
+        raise DomainError(409, "This event changed on another device. Refresh and try again.")
+    series = event_data(current, zone)
+    if not series["rule"]:
+        raise DomainError(422, "Choose an occurrence from a repeating event.")
+    occurrence = parse_date(data.get("occurrenceDate"))
+    recurrence_position(series, occurrence)
+
+    one_off = {**data, "repeat": "", "rule": None, "exceptions": []}
+    fields = validate(connection, household, one_off, zone)
+    exceptions = sorted(set(series["exceptions"] + [occurrence.isoformat()]))
+    version = current["version"] + 1
+    statement(connection, """UPDATE calendar_events SET exceptions=:exceptions
+        WHERE household_id=:h AND item_id=:id""", exceptions=json.dumps(exceptions), h=household, id=target)
+    statement(connection, """UPDATE items SET version=:version,updated_at=CURRENT_TIMESTAMP
+        WHERE household_id=:h AND id=:id AND kind='event'""", version=version, h=household, id=target)
+
+    override_id = str(uuid.uuid4())
+    save_event(connection, user, override_id, fields, 1)
+    statement(connection, """INSERT INTO calendar_occurrence_overrides
+        (override_item_id,household_id,series_item_id,occurrence_date)
+        VALUES(:override,:h,:series,:occurrence)""", override=override_id, h=household,
+              series=target, occurrence=occurrence.isoformat())
+    sync_event_reminder(connection, user, target)
+    mutation.finish(override_id, version)
+    connection.commit()
+    record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=override_id)
+    return 200, event_data(record, zone), override_id
+
+
+def edit_future(connection, user, target, current, data, mutation, zone):
+    household = user["household_id"]
+    if mutation.replay_id:
+        record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=mutation.replay_id)
+        if not record:
+            raise DomainError(404, "That calendar event was not found.")
+        return 200, event_data(record, zone), None
+    if not current:
+        raise DomainError(404, "That calendar event was not found.")
+    if expected_version(data) != current["version"]:
+        raise DomainError(409, "This event changed on another device. Refresh and try again.")
+    series = event_data(current, zone)
+    occurrence = parse_date(data.get("occurrenceDate"))
+    prior_count, _ = recurrence_position(series, occurrence)
+    fields = validate(connection, household, data, zone)
+    if not fields["rule"]:
+        raise DomainError(422, "Choose a repeat schedule for this and future occurrences.")
+
+    source_parts = dict(part.split("=", 1) for part in series["rule"].split(";"))
+    source_count = int(source_parts["COUNT"]) if "COUNT" in source_parts else None
+    if fields["rule"] == series["rule"] and source_count is not None:
+        remaining = source_count - prior_count
+        if remaining < 1:
+            raise DomainError(409, "This calendar occurrence changed. Refresh and try again.")
+        new_start = date.fromisoformat(fields["starts"]) if fields["all_day"] else datetime.fromisoformat(fields["starts"])
+        fields["rule"] = validated_rule(replace_rule_count(fields["rule"], remaining), new_start)
+
+    prior_exceptions = [day for day in series["exceptions"] if day < occurrence.isoformat()]
+    future_exceptions = [day for day in json.loads(fields["exceptions"]) if day >= occurrence.isoformat()]
+    fields["exceptions"] = json.dumps(future_exceptions)
+    source_start = date.fromisoformat(series["start"]) if series["allDay"] else datetime.fromisoformat(series["start"])
+    prefix_rule = validated_rule(replace_rule_count(series["rule"], prior_count), source_start) if prior_count else None
+    version = current["version"] + 1
+    statement(connection, """UPDATE calendar_events SET recurrence_rule=:rule,exceptions=:exceptions
+        WHERE household_id=:h AND item_id=:id""", rule=prefix_rule, exceptions=json.dumps(prior_exceptions),
+              h=household, id=target)
+    if prior_count:
+        statement(connection, """UPDATE items SET version=:version,updated_at=CURRENT_TIMESTAMP
+            WHERE household_id=:h AND id=:id AND kind='event'""", version=version, h=household, id=target)
+    else:
+        statement(connection, """UPDATE items SET deleted_at=CURRENT_TIMESTAMP,version=:version,
+            updated_at=CURRENT_TIMESTAMP WHERE household_id=:h AND id=:id AND kind='event'""",
+                  version=version, h=household, id=target)
+    sync_event_reminder(connection, user, target)
+
+    future_id = str(uuid.uuid4())
+    save_event(connection, user, future_id, fields, 1)
+    statement(connection, """UPDATE calendar_occurrence_overrides SET series_item_id=:future
+        WHERE household_id=:h AND series_item_id=:source AND occurrence_date>=:occurrence""",
+              future=future_id, h=household, source=target, occurrence=occurrence.isoformat())
+    mutation.finish(future_id, version)
+    connection.commit()
+    record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=future_id)
+    return 200, event_data(record, zone), future_id
+
+
 def write(database, user, operation, target, data):
     if user["role"] not in {"owner", "admin", "adult"}:
         raise DomainError(403, "Only an adult can change household events.")
@@ -291,6 +425,10 @@ def write(database, user, operation, target, data):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         mutation = Mutation(connection, user, operation, data, target)
         replay = mutation.replay_id
+        if operation == "calendar.update" and data.get("scope") not in (None, "", "series", "occurrence", "future"):
+            raise DomainError(422, "Choose how the repeating event should change.")
+        if operation == "calendar.update" and data.get("scope") in {"occurrence", "future"} and not target:
+            raise DomainError(422, "Choose an existing repeating event.")
         if operation == "calendar.import":
             if replay:
                 return 201, {"created": int(replay)}, None
@@ -304,6 +442,12 @@ def write(database, user, operation, target, data):
             mutation.finish(str(created), 1)
             connection.commit()
             return 201, {"created": created}, "import" if created else None
+        if operation == "calendar.update" and data.get("scope") == "occurrence" and target:
+            current = row(connection, EVENTS_SQL + " AND i.id=:id", id=target, h=household)
+            return edit_occurrence(connection, user, target, current, data, mutation, zone)
+        if operation == "calendar.update" and data.get("scope") == "future" and target:
+            current = row(connection, EVENTS_SQL + " AND i.id=:id", id=target, h=household)
+            return edit_future(connection, user, target, current, data, mutation, zone)
         if operation == "calendar.delete" and replay:
             return 204, None, None
         entity = replay or target or str(uuid.uuid4())
@@ -317,6 +461,13 @@ def write(database, user, operation, target, data):
             version = current["version"] + 1
         if not replay:
             if operation == "calendar.delete":
+                overrides = statement(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
+                    WHERE household_id=:h AND series_item_id=:id""", h=household, id=entity).scalars().all()
+                for override_id in overrides:
+                    statement(connection, """UPDATE items SET deleted_at=CURRENT_TIMESTAMP,version=version+1,
+                        updated_at=CURRENT_TIMESTAMP WHERE household_id=:h AND id=:id AND deleted_at IS NULL""",
+                              h=household, id=override_id)
+                    sync_event_reminder(connection, user, override_id)
                 statement(connection, """UPDATE items SET deleted_at=CURRENT_TIMESTAMP,version=:v,
                     updated_at=CURRENT_TIMESTAMP WHERE household_id=:h AND id=:id AND kind='event'""",
                           id=entity, h=household, v=version)
