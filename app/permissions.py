@@ -17,7 +17,7 @@ _ADULT_WRITE = {
     "reward.request", "inventory.manage", "announcements.manage", "habits.manage", "habit.check.self", "allowance.manage",
     "budget.manage", "maintenance.manage", "vehicles.manage", "devotional.manage",
     "emergency.manage", "documents.manage", "reading.progress.self", "devotional.note.self",
-    "prayer.create.self", "prayer.manage.self",
+    "prayer.create.self", "prayer.manage.self", "parent_pin.manage",
 }
 
 ROLE_PERMISSIONS = MappingProxyType({

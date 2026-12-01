@@ -68,8 +68,8 @@ for (const engine of [chromium, webkit]) {
   const page = await context.newPage();
   page.on('pageerror', err => console.error(engine.name(), err.message));
   await page.goto(baseURL);
-  await page.getByLabel('Username').fill(username);
-  await page.getByLabel('Password').fill(password);
+  await page.locator('#auth-form').getByLabel('Username').fill(username);
+  await page.locator('#auth-form').getByLabel('Password').fill(password);
   const ownerLoginResponse = page.waitForResponse(response => response.url().endsWith('/api/login'));
   await page.getByRole('button', { name: 'Sign in' }).click();
   assert.equal((await ownerLoginResponse).status(), 200, `${engine.name()} owner login should succeed`);
@@ -217,8 +217,8 @@ for (const engine of [chromium, webkit]) {
   const secondOwnerContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const secondOwnerPage = await secondOwnerContext.newPage();
   await secondOwnerPage.goto(baseURL);
-  await secondOwnerPage.getByLabel('Username').fill(username);
-  await secondOwnerPage.getByLabel('Password').fill(password);
+  await secondOwnerPage.locator('#auth-form').getByLabel('Username').fill(username);
+  await secondOwnerPage.locator('#auth-form').getByLabel('Password').fill(password);
   await secondOwnerPage.getByRole('button', { name: 'Sign in' }).click();
   await secondOwnerPage.locator('.shell').waitFor();
   await secondOwnerPage.locator('button[data-nav=more]:visible').click();
@@ -227,7 +227,7 @@ for (const engine of [chromium, webkit]) {
   secondOwnerPage.once('dialog', dialog => dialog.accept());
   await secondOwnerPage.locator('article.card').filter({ hasText: 'This device' })
     .getByRole('button', { name: 'Revoke' }).click();
-  await secondOwnerPage.getByLabel('Username').waitFor();
+  await secondOwnerPage.locator('#auth-form').getByLabel('Username').waitFor();
   await secondOwnerContext.close();
 
   await page.locator('.nav-item[data-nav=tasks]:visible').click();
@@ -244,8 +244,8 @@ for (const engine of [chromium, webkit]) {
   const child = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const childPage = await child.newPage();
   await childPage.goto(baseURL);
-  await childPage.getByLabel('Username').fill(memberUsername);
-  await childPage.getByLabel('Password').fill(memberResetPassword);
+  await childPage.locator('#auth-form').getByLabel('Username').fill(memberUsername);
+  await childPage.locator('#auth-form').getByLabel('Password').fill(memberResetPassword);
   await childPage.getByRole('button', { name: 'Sign in' }).click();
   await childPage.locator('.nav-item[data-nav=tasks]:visible').click();
   await childPage.getByRole('button', { name: `Check off ${choreName}` }).click();
@@ -591,6 +591,9 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Upload document' }).click();
   await page.getByText('Document uploaded.').waitFor();
   await page.locator('article.document-card').filter({ hasText: medicalDocumentTitle }).waitFor();
+  const familyDownloadPath = await familyDocument.locator('a').getAttribute('href');
+  const medicalDownloadPath = await page.locator('article.document-card').filter({ hasText: medicalDocumentTitle })
+    .locator('a').getAttribute('href');
   await page.locator('#document-search input[name=q]').fill('school form');
   const filteredDocuments = page.waitForResponse(response => response.url().endsWith('/api/documents/search')
     && response.request().method() === 'POST');
@@ -614,11 +617,71 @@ for (const engine of [chromium, webkit]) {
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-documents.png`, fullPage: true });
   screenshots.push(`${engine.name()}-documents.png`);
 
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=members]:visible').click();
+  const parentPinForm = page.locator('#parent-pin-form');
+  await parentPinForm.locator('input[name=pin]').fill('539182');
+  await parentPinForm.getByRole('button', { name: /^(Set|Update) parent PIN$/ }).click();
+  await page.locator('#parent-pin-form').getByRole('button', { name: 'Update parent PIN' }).waitFor();
+  const managedName = `Managed Sam ${engine.name()}`;
+  await page.locator('#managed-child-form input[name=displayName]').fill(managedName);
+  await page.locator('#managed-child-form select[name=color]').selectOption('#54768C');
+  await page.locator('#managed-child-form select[name=avatar]').selectOption('fox');
+  await page.locator('#managed-child-form').getByRole('button', { name: 'Create managed profile' }).click();
+  const managedCard = page.locator('article.card.domain-row').filter({ hasText: managedName });
+  await managedCard.waitFor();
+  await managedCard.locator('input[name=pin]').fill('539182');
+  const childSwitch = page.waitForResponse(response => response.url().endsWith('/api/profiles/switch'));
+  await managedCard.getByRole('button', { name: `Switch to ${managedName}` }).click();
+  assert.equal((await childSwitch).status(), 200, `${engine.name()} managed profile switch should succeed`);
+  await page.getByRole('heading', { name: 'Today', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'More', exact: false }).waitFor();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.getByRole('heading', { name: 'More' }).waitFor();
+  await page.locator('button[data-nav=members]:visible').click();
+  await page.getByRole('heading', { name: 'Members' }).waitFor();
+  const returnForm = page.locator('form[data-switch-profile="return"]');
+  await returnForm.locator('input[name=pin]').fill('539182');
+  const parentSwitch = page.waitForResponse(response => response.url().endsWith('/api/profiles/switch'));
+  await returnForm.getByRole('button', { name: 'Switch back to adult' }).click();
+  assert.equal((await parentSwitch).status(), 200, `${engine.name()} return to adult should succeed`);
+  await page.getByRole('heading', { name: 'Today', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'More', exact: false }).waitFor();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.getByRole('heading', { name: 'More' }).waitFor();
+  await page.locator('button[data-nav=members]:visible').click();
+  await page.getByRole('heading', { name: 'Members' }).waitFor();
+  await page.locator('#invitation-form').waitFor();
+  await page.locator('#invitation-form select[name=role]').selectOption('child');
+  await page.locator('#invitation-form').getByRole('button', { name: 'Create invitation code' }).click();
+  const invitationCode = (await page.locator('.secret-invite-code').textContent()).trim();
+  assert.ok(invitationCode.length >= 40, `${engine.name()} invitation should show a one-time claim code`);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} members screen overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-members.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-members.png`);
+
+  const inviteContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const invitePage = await inviteContext.newPage();
+  await invitePage.goto(baseURL);
+  await invitePage.getByText('Accept a household invitation', { exact: true }).click();
+  await invitePage.locator('#invite-claim-form input[name=code]').fill(invitationCode);
+  await invitePage.locator('#invite-claim-form input[name=displayName]').fill(`Invited ${engine.name()}`);
+  await invitePage.locator('#invite-claim-form input[name=username]').fill(`invite-${engine.name()}-${Date.now()}`);
+  await invitePage.locator('#invite-claim-form input[name=password]').fill(`Invited-${engine.name()}-Passphrase`);
+  await invitePage.getByRole('button', { name: 'Accept invitation' }).click();
+  await invitePage.locator('.shell').waitFor();
+  await inviteContext.close();
+
   const documentChildContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const documentChildPage = await documentChildContext.newPage();
   await documentChildPage.goto(baseURL);
-  await documentChildPage.getByLabel('Username').fill(memberUsername);
-  await documentChildPage.getByLabel('Password').fill(memberResetPassword);
+  await documentChildPage.locator('#auth-form').getByLabel('Username').fill(memberUsername);
+  await documentChildPage.locator('#auth-form').getByLabel('Password').fill(memberResetPassword);
   await documentChildPage.getByRole('button', { name: 'Sign in' }).click();
   await documentChildPage.locator('.shell').waitFor();
   await documentChildPage.locator('button[data-nav=more]:visible').click();
@@ -628,17 +691,18 @@ for (const engine of [chromium, webkit]) {
     `${engine.name()} child must not see adult-only documents`);
   assert.equal(await documentChildPage.locator('#document-upload').count(), 0,
     `${engine.name()} child must not receive the upload form`);
-  const familyDownload = await documentChildPage.request.get(`${baseURL}${await familyDocument.locator('a').getAttribute('href')}`);
+  const familyDownload = await documentChildPage.request.get(`${baseURL}${familyDownloadPath}`);
   assert.equal(familyDownload.status(), 200, `${engine.name()} child can read a household document`);
   assert.equal((await documentChildPage.request.get(`${baseURL}/api/documents/targets`)).status(), 403,
     `${engine.name()} child cannot enumerate linkable records`);
-  const medicalDocumentCard = page.locator('article.document-card').filter({ hasText: medicalDocumentTitle });
-  const medicalDownloadPath = await medicalDocumentCard.locator('a').getAttribute('href');
   assert.equal((await documentChildPage.request.get(`${baseURL}${medicalDownloadPath}`)).status(), 404,
     `${engine.name()} child cannot directly download adult-only documents`);
   await documentChildContext.close();
   await page.locator('button[data-nav=more]:visible').click();
+  await page.getByRole('heading', { name: 'More' }).waitFor();
   await page.locator('button[data-nav=shopping]:visible').click();
+  await page.getByRole('heading', { name: 'Shopping lists' }).waitFor();
+  await page.locator('#shopping-list').selectOption({ label: listName });
   await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
   await context.setOffline(true);

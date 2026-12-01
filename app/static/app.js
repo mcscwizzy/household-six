@@ -56,6 +56,9 @@ let habitsData = null;
 let allowanceData = null;
 let sessionsData = null;
 let memberSessionsData = {};
+let invitationData = [];
+let invitationCode = '';
+let parentPinConfigured = false;
 let propertyCareData = null;
 let budgetData = null;
 let budgetMonth = null;
@@ -74,6 +77,9 @@ function resetPrivateViews() {
   allowanceData = null;
   sessionsData = null;
   memberSessionsData = {};
+  invitationData = [];
+  invitationCode = '';
+  parentPinConfigured = false;
   propertyCareData = null;
   budgetData = null;
   budgetMonth = null;
@@ -119,7 +125,7 @@ function formHasDraft(){
   if (screen === 'devotional' && document.activeElement?.closest('.devotional-form')) return true;
   if (screen === 'emergency' && document.activeElement?.closest('.emergency-form')) return true;
   if (screen === 'documents' && document.activeElement?.closest('.document-form')) return true;
-  if (['members', 'settings'].includes(screen) && document.activeElement?.closest('form[data-profile-id],form[data-member-reset],#profile-form,#password-form')) return true;
+  if (['members', 'settings'].includes(screen) && document.activeElement?.closest('form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#invitation-form,#managed-child-form,#parent-pin-form')) return true;
   if (screen === 'allowance' && document.activeElement?.closest('#allowance-form')) return true;
   if (screen === 'budget' && document.activeElement?.closest('.budget-form')) return true;
   if (screen === 'inventory' && document.activeElement?.closest('.inventory-stock-form')) return true;
@@ -141,11 +147,28 @@ function formView(kind){const label={task:'Task',event:'Calendar event',shopping
 function avatarChoices(selected='person'){const options={person:'Person',fox:'Fox',bear:'Bear',rabbit:'Rabbit',sun:'Sun',leaf:'Leaf',star:'Star'};return Object.entries(options).map(([id,label])=>`<option value="${id}" ${id===selected?'selected':''}>${label}</option>`).join('')}
 function memberProfileForm(member){return `<form class="card form" data-profile-id="${esc(member.id)}"><label class="field">Name<input name="displayName" maxlength="70" value="${esc(member.display_name)}" required></label><label class="field">Member color<select name="color">${[['#78937D','Sage'],['#233C32','Forest'],['#C69A5D','Gold'],['#54768C','Blue'],['#9B6B72','Rose'],['#7B6C9B','Violet']].map(([value,label])=>`<option value="${value}" ${member.color===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="field">Avatar<select name="avatar">${avatarChoices(member.avatar_key)}</select></label><button class="secondary">Save profile</button></form>`}
 function memberSessionsPanel(member){const sessions=memberSessionsData[member.id];return `<details data-panel="member-sessions-${esc(member.id)}"><summary>Device sessions</summary><button class="secondary" type="button" data-member-sessions="${esc(member.id)}">Load active sessions</button>${Array.isArray(sessions)?sessions.length?`<div class="list">${sessions.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join('')}</div>`:'<p class="empty">No active sessions found.</p>':''}</details>`}
-function memberView(){const admin=['owner','admin'].includes(me.role);const manage=m=>m.id!==me.id&&m.role!=='owner'&&(me.role==='owner'||['adult','child','display'].includes(m.role));return `<div class="greeting"><div><div class="eyebrow">Household profiles</div><h1>Members</h1><div class="subtle">Profiles stay inside this household.</div></div></div><div class="list">${members.map(m=>`<article class="card domain-row"><div class="row"><span class="avatar color-${avatarColor(m.color)}">${m.avatar_key==='person'?esc(m.display_name[0]):({fox:'🦊',bear:'🐻',rabbit:'🐰',sun:'☀️',leaf:'🍃',star:'⭐'}[m.avatar_key]||esc(m.display_name[0]))}</span><div class="item-main"><div class="item-title">${esc(m.display_name)} ${m.disabled_at?'<span class="badge">Disabled</span>':''}</div><div class="item-detail">${esc(m.role)}</div></div></div><details data-panel="member-profile-${esc(m.id)}"><summary>Edit profile</summary>${(m.id===me.id||admin&&manage(m))?memberProfileForm(m):'<p class="item-detail">Only you or an authorized household administrator can edit this profile.</p>'}</details>${manage(m)?`<div class="actions"><button type="button" class="secondary" data-account-status="${esc(m.id)}" data-active="${m.disabled_at?'false':'true'}">${m.disabled_at?'Reactivate account':'Disable account'}</button></div><details data-panel="member-reset-${esc(m.id)}"><summary>Reset password</summary><form class="card form" data-member-reset="${esc(m.id)}"><label class="field">New password<input name="newPassword" type="password" minlength="12" maxlength="200" autocomplete="new-password" required></label><button class="secondary">Reset password and sign out devices</button></form></details>${memberSessionsPanel(m)}`:''}</article>`).join('')}</div>${admin?`<div class="section-head"><h2>Add a member</h2></div><form id="member-form" class="card form"><label class="field">Name<input name="displayName" required></label><label class="field">Username<input name="username" minlength="3" required></label><label class="field">Role<select name="role">${(me.role==='owner'?['admin','adult','child','display']:['adult','child','display']).map(role=>`<option value="${role}">${role==='admin'?'Administrator':role==='child'?'Child profile':role==='display'?'Read-only display':'Adult'}</option>`).join('')}</select></label><label class="field">Member color<select name="color">
-  <option value="#78937D">Sage</option><option value="#233C32">Forest</option>
-  <option value="#C69A5D">Gold</option><option value="#54768C">Blue</option>
-  <option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option></select></label>
-  <label class="field">Password (required to sign in; 12+ characters)<input name="password" type="password" minlength="12"></label><button class="primary">Add household member</button></form>`:''}`}
+function memberView() {
+  const admin = ['owner', 'admin'].includes(me.role);
+  const adult = ['owner', 'admin', 'adult'].includes(me.role);
+  const manage = member => member.id !== me.id && member.role !== 'owner'
+    && (me.role === 'owner' || ['adult', 'child', 'display'].includes(member.role));
+  const cards = members.map(member => {
+    const icon = member.avatar_key === 'person' ? esc(member.display_name[0])
+      : ({ fox: '🦊', bear: '🐻', rabbit: '🐰', sun: '☀️', leaf: '🍃', star: '⭐' }[member.avatar_key] || esc(member.display_name[0]));
+    const canSwitch = adult && member.managed_profile && member.role === 'child' && !member.disabled_at;
+    return `<article class="card domain-row"><div class="row"><span class="avatar color-${avatarColor(member.color)}">${icon}</span><div class="item-main"><div class="item-title">${esc(member.display_name)} ${member.disabled_at ? '<span class="badge">Disabled</span>' : ''}</div><div class="item-detail">${esc(member.role)}${member.managed_profile ? ' · Managed profile' : ''}</div></div></div>
+      <details data-panel="member-profile-${esc(member.id)}"><summary>Edit profile</summary>${member.id === me.id || admin && manage(member) ? memberProfileForm(member) : '<p class="item-detail">Only you or an authorized household administrator can edit this profile.</p>'}</details>
+      ${canSwitch ? `<form class="card form profile-switch-form" data-switch-profile="${esc(member.id)}"><label class="field">Parent PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" autocomplete="off" required></label><button class="secondary">Switch to ${esc(member.display_name)}</button></form>` : ''}
+      ${manage(member) ? `<div class="actions"><button type="button" class="secondary" data-account-status="${esc(member.id)}" data-active="${member.disabled_at ? 'false' : 'true'}">${member.disabled_at ? 'Reactivate account' : 'Disable account'}</button></div><details data-panel="member-reset-${esc(member.id)}"><summary>Reset password</summary><form class="card form" data-member-reset="${esc(member.id)}"><label class="field">New password<input name="newPassword" type="password" minlength="12" maxlength="200" autocomplete="new-password" required></label><button class="secondary">Reset password and sign out devices</button></form></details>${memberSessionsPanel(member)}` : ''}
+    </article>`;
+  }).join('');
+  const parentSwitch = me.canReturnToParent ? `<section class="card form"><h2>Return to adult profile</h2><p class="item-detail">Enter the parent PIN to leave this managed child profile.</p><form class="form" data-switch-profile="return"><label class="field">Parent PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" autocomplete="off" required></label><button class="primary">Switch back to adult</button></form></section>` : '';
+  const parentPin = adult ? `<section class="card form"><h2>Parent PIN</h2><p class="item-detail">${parentPinConfigured ? 'A parent PIN is set.' : 'Set a numeric PIN before switching to a managed child profile.'} Use 6–12 digits. Five incorrect tries pause profile switching for 15 minutes.</p><form id="parent-pin-form" class="form"><label class="field">${parentPinConfigured ? 'Set or replace PIN' : 'New PIN'}<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" autocomplete="new-password" required></label><button class="secondary">${parentPinConfigured ? 'Update parent PIN' : 'Set parent PIN'}</button></form></section>` : '';
+  const managedChild = admin ? `<section class="card form"><h2>Create a managed child profile</h2><p class="item-detail">Managed profiles do not have a password login. Switch into one with the parent PIN.</p><form id="managed-child-form" class="form"><label class="field">Child's name<input name="displayName" maxlength="70" required></label><label class="field">Member color<select name="color"><option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option><option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option></select></label><label class="field">Avatar<select name="avatar">${avatarChoices()}</select></label><button class="secondary">Create managed profile</button></form></section>` : '';
+  const invites = admin ? `<section class="card form"><h2>Local invitations</h2><p class="item-detail">Create a one-time code to share privately with a household member. Codes expire after seven days and cannot grant administrator access.</p><form id="invitation-form" class="form"><label class="field">Role<select name="role"><option value="adult">Adult</option><option value="child">Child with sign-in</option><option value="display">Read-only display</option></select></label><button class="secondary">Create invitation code</button></form>${invitationCode ? `<div class="notice"><strong>Share this code once</strong><p class="secret-invite-code">${esc(invitationCode)}</p><button class="secondary" type="button" data-copy-invitation>Copy code</button></div>` : ''}<div class="list">${invitationData.length ? invitationData.map(invite => `<article class="card row"><div class="item-main"><strong>${esc(invite.role)} · ${esc(invite.status)}</strong><div class="item-detail">Expires ${esc(invite.expiresAt.slice(0, 16))}</div></div>${invite.status === 'active' ? `<button class="secondary" data-invitation-revoke="${esc(invite.id)}">Revoke</button>` : ''}</article>`).join('') : '<p class="empty">No household invitations yet.</p>'}</div></section>` : '';
+  const addMember = admin ? `<section class="card form"><h2>Add a member with sign-in</h2><form id="member-form" class="form"><label class="field">Name<input name="displayName" required></label><label class="field">Username<input name="username" minlength="3" required></label><label class="field">Role<select name="role">${(me.role === 'owner' ? ['admin', 'adult', 'child', 'display'] : ['adult', 'child', 'display']).map(role => `<option value="${role}">${role === 'admin' ? 'Administrator' : role === 'child' ? 'Child with sign-in' : role === 'display' ? 'Read-only display' : 'Adult'}</option>`).join('')}</select></label><label class="field">Member color<select name="color"><option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option><option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option></select></label><label class="field">Password (12+ characters)<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><button class="primary">Add household member</button></form></section>` : '';
+  return `<div class="greeting"><div><div class="eyebrow">Household profiles</div><h1>Members</h1><div class="subtle">Profiles stay inside this household.</div></div></div>${parentSwitch}<div class="list">${cards || '<p class="empty">No household members found.</p>'}</div>${parentPin}${managedChild}${invites}${addMember}`;
+}
 function settingsView(){return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div><div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`}
 function render(){if(!me){renderAuth();return}
   if (screen === 'wall') {
@@ -192,8 +215,23 @@ for (const panel of app.querySelectorAll('details[data-panel]')) {
   if (expanded.has(panel.dataset.panel)) panel.open = true;
 }
 const themeSelect=$('#theme-select');if(themeSelect)themeSelect.value=localStorage.getItem('hs-theme')||'system';}
-function renderAuth(setup=false){renderedMarkup=null;app.innerHTML=`<main class="auth"><section class="card auth-card"><div class="auth-brand"><img src="/logo.svg" alt=""><div><h1>Household Six</h1><p>Your household. Your hardware. Your data.</p></div></div>${error?`<div class="notice error">${esc(error)}</div>`:''}<form class="form" id="auth-form">${setup?`<label class="field">Household name<input name="household" required maxlength="70" placeholder="The Johnson Family"></label><label class="field">Your name<input name="displayName" required maxlength="70"></label>`:''}<label class="field">Username<input name="username" required minlength="3" autocomplete="username"></label><label class="field">Password<input name="password" type="password" required minlength="${setup?12:1}" autocomplete="${setup?'new-password':'current-password'}">${setup?'<span class="item-detail">Use at least 12 characters. This account is the local owner.</span>':''}</label><button class="primary">${setup?'Create household':'Sign in'}</button></form><p class="footer-note">Stored on your household server. No account with an outside service is needed.</p></section></main>`;$('#auth-form').addEventListener('submit',authSubmit)}
+function renderAuth(setup=false){
+  renderedMarkup=null;
+  app.innerHTML=`<main class="auth"><section class="card auth-card"><div class="auth-brand"><img src="/logo.svg" alt=""><div><h1>Household Six</h1><p>Your household. Your hardware. Your data.</p></div></div>${error?`<div class="notice error">${esc(error)}</div>`:''}<form class="form" id="auth-form">${setup?`<label class="field">Household name<input name="household" required maxlength="70" placeholder="The Johnson Family"></label><label class="field">Your name<input name="displayName" required maxlength="70"></label>`:''}<label class="field">Username<input name="username" required minlength="3" autocomplete="username"></label><label class="field">Password<input name="password" type="password" required minlength="${setup?12:1}" autocomplete="${setup?'new-password':'current-password'}">${setup?'<span class="item-detail">Use at least 12 characters. This account is the local owner.</span>':''}</label><button class="primary">${setup?'Create household':'Sign in'}</button></form>${setup?'':`<details class="card invitation-claim"><summary>Accept a household invitation</summary><p class="item-detail">Enter the one-time code shared by a household owner or administrator.</p><form class="form" id="invite-claim-form"><label class="field">Invitation code<input name="code" autocomplete="off" required></label><label class="field">Your name<input name="displayName" maxlength="70" required></label><label class="field">Username<input name="username" minlength="3" maxlength="40" autocomplete="username" required></label><label class="field">Password<input name="password" type="password" minlength="12" maxlength="200" autocomplete="new-password" required></label><button class="secondary">Accept invitation</button></form></details>`}<p class="footer-note">Stored on your household server. No account with an outside service is needed.</p></section></main>`;
+  $('#auth-form').addEventListener('submit',authSubmit);
+  $('#invite-claim-form')?.addEventListener('submit',invitationClaimSubmit);
+}
 async function authSubmit(event){event.preventDefault();const f=new FormData(event.currentTarget),setup=!!f.get('household');try{const res=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(f))});const data=await res.json();if(!res.ok)throw Error(data.error);localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive();}catch(e){error=e.message||'Could not reach your household server.';renderAuth(setup)}}
+async function invitationClaimSubmit(event){
+  event.preventDefault();
+  try {
+    const response=await fetch('/api/invitations/redeem',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Invitation could not be accepted.');
+    localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';screen=me.role==='display'?'wall':'today';error='';
+    await loadData();startLive();
+  }catch(err){error=err.message||'Invitation could not be accepted.';renderAuth(false)}
+}
 async function loadData({ background = false } = {}) {
   if (!me) return;
   const memberId = me.id;
@@ -224,6 +262,10 @@ async function loadData({ background = false } = {}) {
     : view === 'emergency' ? ['/api/emergency']
     : view === 'inventory' ? [`/api/inventory?location=${encodeURIComponent(inventoryLocation)}`]
     : view === 'maintenance' || view === 'vehicles' ? ['/api/maintenance']
+    : view === 'members' ? [
+        ...(['owner','admin'].includes(me.role) ? ['/api/invitations'] : []),
+        ...(['owner','admin','adult'].includes(me.role) ? ['/api/parent-pin/status'] : []),
+      ]
     : view === 'settings' ? ['/api/sessions'] : kinds.map(kind => `/api/items?kind=${kind}`))];
   try {
     const responses = await Promise.all(paths.map(path => typeof path === 'string' ? api(path) : api(path.path, path.options)));
@@ -275,6 +317,11 @@ async function loadData({ background = false } = {}) {
       items = [];
     } else if (view === 'settings') {
       [sessionsData] = [records[0]?.sessions || []];
+      items = [];
+    } else if (view === 'members') {
+      let record = 0;
+      invitationData = ['owner','admin'].includes(me.role) ? records[record++]?.invitations || [] : [];
+      parentPinConfigured = ['owner','admin','adult'].includes(me.role) ? !!records[record]?.configured : false;
       items = [];
     } else if (view === 'inventory') {
       [inventoryData] = records;
@@ -1078,6 +1125,92 @@ app.addEventListener('click', async event => {
   } catch (err) {
     error = err.message || 'Sessions could not be loaded.';
     render();
+  }
+});
+
+app.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!['invitation-form', 'managed-child-form', 'parent-pin-form'].includes(form.id)
+      && !form.dataset.switchProfile) return;
+  event.preventDefault();
+  const fields = Object.fromEntries(new FormData(form));
+  try {
+    let path;
+    let method = 'POST';
+    let body;
+    if (form.id === 'invitation-form') {
+      path = '/api/invitations';
+      body = { ...fields, csrf };
+    } else if (form.id === 'managed-child-form') {
+      path = '/api/members/managed-child';
+      body = { ...fields, csrf };
+    } else if (form.id === 'parent-pin-form') {
+      path = '/api/parent-pin';
+      method = 'PUT';
+      body = { ...fields, csrf };
+    } else {
+      path = '/api/profiles/switch';
+      body = { csrf, pin: fields.pin };
+      if (form.dataset.switchProfile === 'return') body.returnToParent = true;
+      else body.targetId = form.dataset.switchProfile;
+    }
+    const response = await api(path, { method, body: JSON.stringify(body) });
+    const data = response.status === 204 ? null : await response.json();
+    if (!response.ok) throw Error(data?.error || 'The account change could not be saved.');
+    if (path === '/api/profiles/switch') {
+      const previousName = me.displayName;
+      if (live) { live.close(); live = null; }
+      resetPrivateViews();
+      members = [];
+      items = [];
+      me = data.user;
+      csrf = data.csrf;
+      authState = 'authenticated';
+      offline = false;
+      screen = 'today';
+      message = `Switched to ${esc(me.displayName)}.`;
+      if (previousName === me.displayName) message = 'Returned to the adult profile.';
+      await loadData();
+      startLive();
+      return;
+    }
+    if (form.id === 'invitation-form') invitationCode = data.code;
+    if (form.id === 'managed-child-form') form.reset();
+    if (form.id === 'parent-pin-form') { parentPinConfigured = true; form.reset(); }
+    document.activeElement?.blur();
+    message = form.id === 'invitation-form' ? 'Invitation created. Share the code once.'
+      : form.id === 'managed-child-form' ? 'Managed child profile created.' : 'Parent PIN updated.';
+    error = '';
+    await loadData();
+  } catch (err) {
+    error = err.message || 'The account change could not be saved.';
+    render();
+  }
+});
+
+app.addEventListener('click', async event => {
+  const revoke = event.target.closest('[data-invitation-revoke]');
+  const copy = event.target.closest('[data-copy-invitation]');
+  if (revoke) {
+    if (!window.confirm('Revoke this one-time household invitation?')) return;
+    try {
+      const response = await api(`/api/invitations/${encodeURIComponent(revoke.dataset.invitationRevoke)}`, {
+        method: 'DELETE', body: JSON.stringify({ csrf }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'Invitation could not be revoked.');
+      message = 'Invitation revoked.';
+      await loadData();
+    } catch (err) { error = err.message || 'Invitation could not be revoked.'; render(); }
+  } else if (copy) {
+    try {
+      await navigator.clipboard.writeText(invitationCode);
+      message = 'Invitation code copied.';
+      render();
+    } catch {
+      error = 'Copy is unavailable here. Select the code and copy it manually.';
+      render();
+    }
   }
 });
 app.addEventListener('click', event => {

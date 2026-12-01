@@ -178,8 +178,8 @@ def valid_csrf(con, session_id_hash, token):
 def lookup_session(con, session_hash, now=None):
     """Resolve only unexpired sessions belonging to enabled accounts."""
     now = now or datetime.now(timezone.utc).isoformat()
-    return con.execute("""SELECT s.id_hash,s.device_id,s.csrf_hash,u.id,u.household_id,u.username,u.display_name,u.role,u.color,
-        u.avatar_key,u.managed_profile,
+    return con.execute("""SELECT s.id_hash,s.device_id,s.csrf_hash,s.parent_user_id,u.id,u.household_id,u.username,
+        u.display_name,u.role,u.color,u.avatar_key,u.managed_profile,
         h.name household_name,h.timezone
         FROM sessions s JOIN users u ON u.id=s.user_id JOIN households h ON h.id=u.household_id
         WHERE s.id_hash=? AND s.expires_at>? AND u.disabled_at IS NULL""", (session_hash, now)).fetchone()
@@ -290,7 +290,7 @@ class RequestContext:
                 show_disabled = permissions.allowed(user["role"], "members.access.manage")
                 disabled_clause = "" if show_disabled else " AND disabled_at IS NULL"
                 with connect() as con:
-                    rows = con.execute("SELECT id,display_name,role,color,avatar_key,disabled_at FROM users WHERE household_id=?" + disabled_clause + " ORDER BY created_at", (user["household_id"],)).fetchall()
+                    rows = con.execute("SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?" + disabled_clause + " ORDER BY created_at", (user["household_id"],)).fetchall()
                 return self.json(200, {"members": [dict(r) for r in rows]})
             if path == "/api/sessions":
                 target_id = self.request.path_params.get("target_id")
@@ -324,7 +324,12 @@ class RequestContext:
             return self.json(500, {"error": "Request could not be completed.", "requestId": new_id()})
 
     def user_json(self, user):
-        return {"id": user["id"], "username": user["username"], "displayName": user["display_name"], "role": user["role"], "color": user["color"], "avatar": user["avatar_key"], "household": user["household_name"], "timezone": user["timezone"]}
+        parent_user_id = user["parent_user_id"] if "parent_user_id" in user.keys() else None
+        return {"id": user["id"], "username": user["username"], "displayName": user["display_name"],
+                "role": user["role"], "color": user["color"], "avatar": user["avatar_key"],
+                "household": user["household_name"], "timezone": user["timezone"],
+                "managedProfile": bool(user["managed_profile"]),
+                "canReturnToParent": bool(parent_user_id)}
 
     def event_stream(self, user):
         household_id = user["household_id"]
@@ -367,6 +372,8 @@ class RequestContext:
                 return self.setup(data)
             if path == "/api/login":
                 return self.login(data)
+            if path == "/api/invitations/redeem":
+                return self.redeem_invitation(data)
             user = self.auth()
             if not user:
                 return self.json(401, {"error": "Sign in to continue."})
@@ -386,6 +393,48 @@ class RequestContext:
                 return self.complete_item(user, self.request.path_params["item_id"], data)
             if path == "/api/members":
                 return self.create_member(user, data)
+            if operation == "members.managed.create":
+                if set(data) - {"csrf", "displayName", "color", "avatar"}:
+                    raise DomainError(422, "Check the managed profile fields and try again.")
+                result = accounts.create_managed_child(database.engine(DB_PATH), user,
+                    data.get("displayName"), data.get("color", "#78937D"), data.get("avatar", "person"))
+                EVENTS.publish(user["household_id"], {"kind": "member", "action": "managed.created"})
+                return self.json(201, result)
+            if operation == "invitations.create":
+                if set(data) - {"csrf", "role"}:
+                    raise DomainError(422, "Check the invitation fields and try again.")
+                return self.json(201, accounts.create_invitation(
+                    database.engine(DB_PATH), user, data.get("role")))
+            if operation == "invitations.revoke":
+                return self.json(200, accounts.revoke_invitation(
+                    database.engine(DB_PATH), user, self.request.path_params.get("invitation_id")))
+            if operation == "parent-pin.update":
+                if set(data) - {"csrf", "pin"}:
+                    raise DomainError(422, "Check the parent PIN fields and try again.")
+                return self.json(200, accounts.set_parent_pin(
+                    database.engine(DB_PATH), user, data.get("pin")))
+            if operation == "profiles.switch":
+                if set(data) - {"csrf", "targetId", "returnToParent", "pin"}:
+                    raise DomainError(422, "Check the profile switch fields and try again.")
+                returning = data.get("returnToParent", False)
+                if type(returning) is not bool or (returning and data.get("targetId") is not None):
+                    raise DomainError(422, "Choose a managed profile or return to the linked adult.")
+                target_id = None if returning else data.get("targetId")
+                if not returning and (not isinstance(target_id, str) or not target_id):
+                    raise DomainError(422, "Choose a managed profile.")
+                accounts.switch_profile(database.engine(DB_PATH), user, user["id_hash"],
+                                        target_id, data.get("pin"))
+                csrf = secrets.token_urlsafe(32)
+                session_hash = user["id_hash"]
+                with connect() as con:
+                    con.execute("DELETE FROM csrf_tokens WHERE session_id_hash=?", (session_hash,))
+                    con.execute("UPDATE sessions SET csrf_hash=? WHERE id_hash=?", (digest(csrf), session_hash))
+                    store_csrf(con, session_hash, csrf)
+                    current = lookup_session(con, session_hash)
+                if not current:
+                    raise DomainError(401, "Sign in to continue.")
+                EVENTS.publish(user["household_id"], {"kind": "member", "action": "profile.switched"})
+                return self.json(200, {"user": self.user_json(current), "csrf": csrf})
             if operation == "members.profile.update":
                 result = accounts.update_profile(database.engine(DB_PATH), user,
                                                  data.get("targetId"),
@@ -461,8 +510,8 @@ class RequestContext:
         if rate_limited(ip_key) or rate_limited(throttle_key):
             return self.json(429, {"error": "Too many attempts. Wait a few minutes, then try again."})
         with connect() as con:
-            row = con.execute("SELECT id,password_hash,disabled_at FROM users WHERE username=? COLLATE NOCASE LIMIT 1", (username,)).fetchone()
-        if not row or row["disabled_at"] or not verify_password(password, row["password_hash"]):
+            row = con.execute("SELECT id,password_hash,disabled_at,managed_profile FROM users WHERE username=? COLLATE NOCASE LIMIT 1", (username,)).fetchone()
+        if not row or row["disabled_at"] or row["managed_profile"] or not verify_password(password, row["password_hash"]):
             record_login_failure([(ip_key, 24),(throttle_key, 8)])
             time.sleep(.15)
             return self.json(401, {"error": "Username or password did not match."})
@@ -481,6 +530,26 @@ class RequestContext:
         response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
                             samesite="strict", secure=secure_cookie())
         return response
+
+    def redeem_invitation(self, data):
+        if set(data) - {"code", "username", "displayName", "password", "color", "avatar"}:
+            return self.json(422, {"error": "Check the invitation and account details."})
+        code = data.get("code")
+        ip_key = "invitation-ip:" + (self.request.client.host if self.request.client else "local")
+        code_key = "invitation-code:" + digest(code) if isinstance(code, str) and len(code) <= 128 else ip_key
+        if rate_limited(ip_key) or rate_limited(code_key):
+            return self.json(429, {"error": "Too many attempts. Wait before trying another invitation."})
+        try:
+            member = accounts.redeem_invitation(database.engine(DB_PATH), code,
+                data.get("username"), data.get("displayName"), data.get("password"),
+                data.get("color", "#78937D"), data.get("avatar", "person"))
+        except DomainError as exc:
+            if exc.status == 404:
+                record_login_failure([(ip_key, 20), (code_key, 5)])
+                time.sleep(.15)
+                return self.json(404, {"error": "This invitation is invalid or expired."})
+            return self.json(exc.status, {"error": exc.public_message})
+        return self.open_session(member["id"])
 
     def create_member(self, user, data):
         if user["role"] not in {"owner", "admin"}:
@@ -700,6 +769,26 @@ app.add_api_route("/api/members/status", write_api, methods=["POST"], name="memb
 app.add_api_route("/api/members/password/reset", write_api, methods=["POST"], name="members.password.reset")
 app.add_api_route("/api/sessions/revoke", write_api, methods=["POST"], name="sessions.revoke")
 app.add_api_route("/api/sessions/list", write_api, methods=["POST"], name="sessions.list.household")
+app.add_api_route("/api/members/managed-child", write_api, methods=["POST"], name="members.managed.create")
+app.add_api_route("/api/invitations", write_api, methods=["POST"], name="invitations.create")
+app.add_api_route("/api/invitations/{invitation_id}", write_api, methods=["DELETE"], name="invitations.revoke")
+app.add_api_route("/api/invitations/redeem", write_api, methods=["POST"], name="invitations.redeem")
+app.add_api_route("/api/parent-pin", write_api, methods=["PUT"], name="parent-pin.update")
+app.add_api_route("/api/profiles/switch", write_api, methods=["POST"], name="profiles.switch")
+
+
+@app.get("/api/invitations")
+def invitations_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "invitations.manage")
+    return {"invitations": accounts.list_invitations(database.engine(DB_PATH), user)}
+
+
+@app.get("/api/parent-pin/status")
+def parent_pin_status_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "parent_pin.manage")
+    return accounts.parent_pin_status(database.engine(DB_PATH), user)
 
 
 def authorized(context, *, mutation=None):

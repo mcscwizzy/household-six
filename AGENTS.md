@@ -13,8 +13,8 @@
 
 ## Current continuation facts
 
-- The current branch adds additive database migrations through version 18. Preserve the original household identifiers and all existing user, password, timestamp, assignment, mutation receipt and reward ledger data.
-- Account administration currently supports profile name/color/avatar edits, disable/reactivate, administrator-assisted password reset, self session management and owner/administrator member-session listing and revocation. Invitations, parent PINs, managed child profiles and shared-device profile switching remain unfinished.
+- The current branch adds additive database migrations through version 19. Preserve the original household identifiers and all existing user, password, timestamp, assignment, mutation receipt and reward ledger data.
+- Account administration supports profile name/color/avatar edits, disable/reactivate, administrator-assisted password reset, self session management, owner/administrator member-session listing and revocation, expiring one-use local invitations, managed child profiles, parent PIN protection and per-session shared-device profile switching. Admin access is never assignable through invitations, and managed profiles cannot sign in directly.
 - Home maintenance and vehicle service records are local, adult-managed modules. Templates are inert until explicitly saved. Upcoming due dates appear in Today for adult roles. General reminder delivery remains unfinished.
 - The manual budget is restricted to owner/admin/adult roles. Store amounts as integer cents, keep it separate from allowance, and never cache its records in the PWA.
 - Devotional entries and plans are adult-managed; reading progress, private notes and prayer requests are member-scoped. Store only scripture references and text entered by the household. Scheduled devotional reminders are not implemented.

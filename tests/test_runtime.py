@@ -2,6 +2,7 @@
 import http.cookiejar
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -770,3 +771,77 @@ class RuntimeTest(unittest.TestCase):
         bad = upload(owner, owner_auth, title="Bad content", scope="household", name="bad.png",
                      content=b"not a PNG", content_type="image/png")
         self.assertEqual(bad[0], 422)
+
+    def test_invitation_claim_and_parent_pin_managed_profile_switch(self):
+        owner = self.client()
+        login = self.setup_owner(owner)
+        status, invitation = self.request(owner, "/api/invitations", {
+            "csrf": login["csrf"], "role": "child",
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(invitation["code"])
+        self.assertEqual(self.request(owner, "/api/invitations", {
+            "csrf": login["csrf"], "role": "admin",
+        })[0], 403)
+        status, revoked_invite = self.request(owner, "/api/invitations", {
+            "csrf": login["csrf"], "role": "display",
+        })
+        self.assertEqual(status, 201)
+        listed = self.request(owner, "/api/invitations")[1]["invitations"]
+        self.assertEqual({invite["status"] for invite in listed}, {"active"})
+        self.assertTrue(all("code" not in invite for invite in listed))
+        status, revoked = self.request(owner, f"/api/invitations/{revoked_invite['id']}", {
+            "csrf": login["csrf"],
+        }, method="DELETE")
+        self.assertEqual((status, revoked["revoked"]), (200, True))
+        self.assertEqual(self.request(self.client(), "/api/invitations/redeem", {
+            "code": revoked_invite["code"], "username": "revoked-user",
+            "displayName": "Revoked User", "password": "Revoked-user-passphrase",
+        })[0], 404)
+        invited = self.client()
+        status, claimed = self.request(invited, "/api/invitations/redeem", {
+            "code": invitation["code"], "username": "invited-child",
+            "displayName": "Invited Child", "password": "Invited-child-passphrase",
+        })
+        self.assertEqual((status, claimed["user"]["role"]), (200, "child"))
+        self.assertFalse(claimed["user"]["managedProfile"])
+        self.assertEqual(self.request(self.client(), "/api/invitations/redeem", {
+            "code": invitation["code"], "username": "replay-child",
+            "displayName": "Replay Child", "password": "Replay-child-passphrase",
+        })[0], 404)
+
+        status, pin_result = self.request(owner, "/api/parent-pin", {
+            "csrf": login["csrf"], "pin": "539182",
+        }, method="PUT")
+        self.assertEqual((status, pin_result["configured"]), (200, True))
+        status, managed = self.request(owner, "/api/members/managed-child", {
+            "csrf": login["csrf"], "displayName": "Managed Sam", "color": "#54768C", "avatar": "fox",
+        })
+        self.assertEqual((status, managed["role"], managed["managedProfile"]), (201, "child", True))
+
+        from app.security import hash_password
+        with sqlite3.connect(self.database_path) as con:
+            username = con.execute("SELECT username FROM users WHERE id=?", (managed["id"],)).fetchone()[0]
+            con.execute("UPDATE users SET password_hash=? WHERE id=?",
+                        (hash_password("known-managed-passphrase"), managed["id"]))
+        status, _ = self.request(self.client(), "/api/login", {
+            "username": username, "password": "known-managed-passphrase",
+        })
+        self.assertEqual(status, 401)
+
+        status, _ = self.request(owner, "/api/profiles/switch", {
+            "csrf": login["csrf"], "targetId": managed["id"], "pin": "000000",
+        })
+        self.assertEqual(status, 403)
+        status, switched = self.request(owner, "/api/profiles/switch", {
+            "csrf": login["csrf"], "targetId": managed["id"], "pin": "539182",
+        })
+        self.assertEqual((status, switched["user"]["id"], switched["user"]["role"]),
+                         (200, managed["id"], "child"))
+        self.assertTrue(switched["user"]["canReturnToParent"])
+        self.assertEqual(self.request(owner, "/api/budget")[0], 403)
+        status, returned = self.request(owner, "/api/profiles/switch", {
+            "csrf": switched["csrf"], "returnToParent": True, "pin": "539182",
+        })
+        self.assertEqual((status, returned["user"]["role"], returned["user"]["canReturnToParent"]),
+                         (200, "owner", False))

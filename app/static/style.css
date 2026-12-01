@@ -147,3 +147,7 @@ button:disabled { opacity:.65; cursor:default; }
 .document-pdf { margin:0; }
 @media(max-width:650px) { .document-search { grid-template-columns:minmax(0,1fr); } }
 .allowance-record h2 { margin:0; font-size:1.1rem; }
+.invitation-claim { margin-top:18px; padding:16px; }
+.invitation-claim summary { cursor:pointer; color:var(--forest); font-weight:700; }
+.secret-invite-code { overflow-wrap:anywhere; font-family:ui-monospace,monospace; font-size:1rem; }
+.profile-switch-form { margin-top:12px; }
