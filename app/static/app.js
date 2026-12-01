@@ -14,7 +14,7 @@ import { escapeHtml as esc } from './html.js';
 import { clearLegacyCaches, clearQueued, queuedFor, removeQueued, storeQueued } from './offline.js';
 import { maintenanceCompleteForm, maintenanceForm, maintenanceView, vehicleForm, vehiclesView, vehicleServiceForm } from './property-care.js';
 import { budgetView } from './budget.js';
-import { devotionalView } from './devotional.js';
+import { devotionalView, planDayField } from './devotional.js';
 import { emergencyView } from './emergency.js';
 import { documentsView } from './documents.js';
 import { notificationsView } from './notifications.js';
@@ -162,7 +162,12 @@ function markFormClean(form) {
 }
 function formHasDraft(){
   if (['calendar-form', 'chore-form', 'reward-form', 'meal-form', 'recipe-form','inventory-form','announcement-form','habit-form','maintenance-form','vehicle-form','vehicle-service-form','budget-bill-form','budget-goal-form'].includes(screen) || document.querySelector('#calendar-import input')?.files?.length) return true;
-  if (screen === 'devotional' && document.activeElement?.closest('.devotional-form')) return true;
+  if (screen === 'devotional') {
+    const devotionalForms = [...document.querySelectorAll('.devotional-form')];
+    if (document.activeElement?.closest('.devotional-form') || devotionalForms.some(changedFromDefault)) return true;
+    if (devotionalForms.some(form => form.matches('.devotional-plan-edit-form')
+        && Number(form.dataset.initialDayCount) !== form.querySelectorAll('[data-plan-day]').length)) return true;
+  }
   if (screen === 'emergency' && document.activeElement?.closest('.emergency-form')) return true;
   if (screen === 'documents' && document.activeElement?.closest('.document-form')) return true;
   if (['members', 'settings'].includes(screen)) {
@@ -694,6 +699,31 @@ app.addEventListener('change', event => {
     choreDay = event.target.value;
     void loadData();
   }
+});
+
+app.addEventListener('click', event => {
+  const button = event.target.closest('button[data-plan-add-day],button[data-plan-remove-day]');
+  if (!button) return;
+  const form = button.closest('.devotional-plan-edit-form');
+  const list = form?.querySelector('[data-plan-day-list]');
+  if (!list) return;
+  event.preventDefault();
+  if (button.matches('[data-plan-add-day]')) {
+    const count = list.querySelectorAll('[data-plan-day]').length;
+    if (count >= 365) return;
+    list.insertAdjacentHTML('beforeend', planDayField(null, count + 1));
+    form.querySelector('[data-plan-add-day]').disabled = count + 1 >= 365;
+    return;
+  }
+  if (list.querySelectorAll('[data-plan-day]').length <= 1) return;
+  button.closest('[data-plan-day]')?.remove();
+  const remaining = [...list.querySelectorAll('[data-plan-day]')];
+  remaining.forEach((day, index) => {
+    const number = index + 1;
+    day.querySelector('legend').textContent = `Day ${number}`;
+    day.querySelector('[data-plan-remove-day]').setAttribute('aria-label', `Remove day ${number}`);
+  });
+  form.querySelector('[data-plan-add-day]').disabled = false;
 });
 
 app.addEventListener('submit', event => {
@@ -1697,6 +1727,15 @@ app.addEventListener('submit', event => {
   } else if (form.matches('.devotional-reminder-form')) {
     void saveDomain(`/api/devotional/plans/${encodeURIComponent(form.dataset.planReminder)}/reminder`, 'PUT',
       { expectedVersion: Number(fields.expectedVersion), reminderTime: fields.reminderTime || null }, 'Reading reminder saved.');
+  } else if (form.matches('.devotional-plan-edit-form')) {
+    const days = [...form.querySelectorAll('[data-plan-day]')].map(day => ({
+      scriptureReference: day.querySelector('[name=scriptureReference]').value,
+      content: day.querySelector('[name=content]').value,
+    }));
+    void saveDomain(`/api/devotional/plans/${encodeURIComponent(form.dataset.planUpdate)}`, 'PUT', {
+      expectedVersion: Number(fields.expectedVersion), title: fields.title, startOn: fields.startOn,
+      visibility: fields.visibility, days,
+    }, 'Reading plan updated.');
   } else if (form.id === 'prayer-create') {
     void saveDomain('/api/devotional/prayers', 'POST', fields, 'Prayer request added.');
   } else if (form.matches('.devotional-note-form')) {

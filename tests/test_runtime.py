@@ -1039,6 +1039,15 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(write(child, child_auth, f"/api/devotional/plans/{plan['id']}/reminder", {
             "expectedVersion": plan["version"], "reminderTime": "09:00",
         }, method="PUT")[0], 403)
+        update_payload = {"expectedVersion": plan["version"], "title": "Updated two days",
+            "startOn": plan["startOn"], "visibility": "family",
+            "days": [{"scriptureReference": day["scriptureReference"], "content": day["content"]}
+                     for day in plan["days"]]}
+        self.assertEqual(write(child, child_auth, f"/api/devotional/plans/{plan['id']}",
+            update_payload, method="PUT")[0], 403)
+        status, plan = write(owner, owner_auth, f"/api/devotional/plans/{plan['id']}",
+            update_payload, method="PUT")
+        self.assertEqual((status, plan["title"], plan["reminderTime"]), (200, "Updated two days", "08:20"))
         private_plan = write(owner, owner_auth, "/api/devotional/plans", {
             "title": "Private plan name", "startOn": (date.today() + timedelta(days=1)).isoformat(),
             "visibility": "private", "reminderTime": "08:30",

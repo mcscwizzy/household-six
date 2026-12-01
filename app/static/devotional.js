@@ -15,6 +15,14 @@ function noteForm(target, notes) {
     <button class="secondary">${note ? 'Update my note' : 'Save my note'}</button></form>`;
 }
 
+export function planDayField(day, number) {
+  return `<fieldset data-plan-day><legend>Day ${number}</legend>
+    <label class="field">Scripture reference<input name="scriptureReference" maxlength="160" value="${h(day?.scriptureReference || '')}" required></label>
+    <label class="field">Prompt or family notes<textarea name="content" maxlength="4000">${h(day?.content || '')}</textarea></label>
+    <button type="button" class="secondary danger" data-plan-remove-day aria-label="Remove day ${number}">Remove day</button>
+    </fieldset>`;
+}
+
 export function devotionalView(data, role, memberId, today) {
   const adults = ADULTS.has(role);
   const devotionals = data?.devotionals || [];
@@ -29,6 +37,16 @@ export function devotionalView(data, role, memberId, today) {
   const planCards = plans.length ? plans.map(plan => `<article class="card devotional-card">
     <div class="actions"><div><h2>${h(plan.title)}</h2><div class="badge">Starts ${h(plan.startOn)} · ${h(plan.visibility)}</div></div>
       ${adults ? `<button class="secondary danger" data-plan-archive="${h(plan.id)}" data-version="${plan.version}">Archive</button>` : ''}</div>
+    ${adults ? `<details class="plan-edit-details" data-plan-edit><summary>Edit reading plan</summary>
+      <form class="form devotional-form devotional-plan-edit-form" data-plan-update="${h(plan.id)}" data-initial-day-count="${plan.days.length}">
+        <input type="hidden" name="expectedVersion" value="${plan.version}">
+        <label class="field">Plan name<input name="title" maxlength="120" value="${h(plan.title)}" required></label>
+        <label class="field">Start date<input name="startOn" type="date" value="${h(plan.startOn)}" required></label>
+        <label class="field">Visibility<select name="visibility">${visibilityOptions(plan.visibility)}</select></label>
+        <div class="reading-plan-days" data-plan-day-list>${plan.days.map((day, index) => planDayField(day, index + 1)).join('')}</div>
+        <button type="button" class="secondary" data-plan-add-day ${plan.days.length >= 365 ? 'disabled' : ''}>Add a reading day</button>
+        <p class="item-detail">Saved private notes and progress stay with their day. A day with a note or progress cannot be removed.</p>
+        <button class="primary">Save plan changes</button></form></details>` : ''}
     ${adults ? `<form class="form devotional-form devotional-reminder-form" data-plan-reminder="${h(plan.id)}">
       <input type="hidden" name="expectedVersion" value="${plan.version}">
       <label class="field">Daily reminder time (optional)<input name="reminderTime" type="time" value="${h(plan.reminderTime || '')}"></label>

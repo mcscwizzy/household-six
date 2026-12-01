@@ -311,10 +311,13 @@ def write(database, user, operation, target, data):
             version += 1
             if operation == "devotional.plan.update":
                 days = _days(data.get("days"))
-                max_progress = row(connection, """SELECT MAX(day_number) highest FROM reading_progress
+                progress_day = row(connection, """SELECT MAX(day_number) highest FROM reading_progress
                     WHERE household_id=:h AND plan_id=:plan""", h=household, plan=target)["highest"] or 0
-                if len(days) < max_progress:
-                    raise DomainError(409, "This plan has reading progress beyond the proposed last day.")
+                noted_day = row(connection, """SELECT MAX(d.day_number) highest FROM reading_plan_days d
+                    JOIN devotional_notes n ON n.plan_day_id=d.id AND n.household_id=d.household_id
+                    WHERE d.household_id=:h AND d.plan_id=:plan""", h=household, plan=target)["highest"] or 0
+                if len(days) < max(progress_day, noted_day):
+                    raise DomainError(409, "This plan has private notes or reading progress beyond the proposed last day.")
                 title = clean(data.get("title"), 120, required=True)
                 visibility = _visibility(data.get("visibility"))
                 start_on = _day(data.get("startOn"), "plan start date")
@@ -323,13 +326,24 @@ def write(database, user, operation, target, data):
                     reminder_time=:reminder,version=:version WHERE id=:id AND household_id=:h""",
                     title=title, visibility=visibility, start=start_on, reminder=reminder_time,
                     version=version, id=target, h=household)
-                statement(connection, "DELETE FROM reading_plan_days WHERE household_id=:h AND plan_id=:plan",
-                          h=household, plan=target)
+                existing_days = statement(connection, """SELECT id,day_number FROM reading_plan_days
+                    WHERE household_id=:h AND plan_id=:plan ORDER BY day_number""",
+                    h=household, plan=target).mappings().all()
                 for day_number, item in enumerate(days, 1):
-                    statement(connection, """INSERT INTO reading_plan_days(id,household_id,plan_id,day_number,
-                        scripture_reference,content) VALUES(:id,:h,:plan,:number,:reference,:content)""",
-                        id=str(uuid.uuid4()), h=household, plan=target, number=day_number,
-                        reference=item["scripture"], content=item["content"])
+                    if day_number <= len(existing_days):
+                        existing = existing_days[day_number - 1]
+                        statement(connection, """UPDATE reading_plan_days SET day_number=:number,
+                            scripture_reference=:reference,content=:content WHERE id=:id AND household_id=:h
+                            AND plan_id=:plan""", number=day_number, reference=item["scripture"],
+                            content=item["content"], id=existing["id"], h=household, plan=target)
+                    else:
+                        statement(connection, """INSERT INTO reading_plan_days(id,household_id,plan_id,day_number,
+                            scripture_reference,content) VALUES(:id,:h,:plan,:number,:reference,:content)""",
+                            id=str(uuid.uuid4()), h=household, plan=target, number=day_number,
+                            reference=item["scripture"], content=item["content"])
+                for removed in existing_days[len(days):]:
+                    statement(connection, "DELETE FROM reading_plan_days WHERE id=:id AND household_id=:h AND plan_id=:plan",
+                              id=removed["id"], h=household, plan=target)
                 updated = row(connection, "SELECT * FROM reading_plans WHERE id=:id AND household_id=:h",
                               id=target, h=household)
                 _sync_plan_reminder(connection, user, dict(updated))

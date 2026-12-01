@@ -76,6 +76,55 @@ class DevotionalTest(unittest.TestCase):
             self.mutation(5, planId=plan["id"], dayNumber=1, completed=True))
         self.assertEqual(replay[1], saved[1])
 
+    def test_editing_plan_preserves_existing_day_ids_progress_notes_and_reminder(self):
+        plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
+            self.mutation(30, title="Original plan", visibility="family", startOn="2026-12-10",
+                reminderTime="08:00", days=[
+                    {"scriptureReference": "Psalm 1", "content": "Original first reading."},
+                    {"scriptureReference": "Psalm 2", "content": "Original second reading."},
+                ]))[1]
+        first_day_id = plan["days"][0]["id"]
+        self.service.write(self.engine, self.actor("child"), "devotional.progress", None,
+            self.mutation(31, planId=plan["id"], dayNumber=1, completed=True))
+        saved_note = self.service.write(self.engine, self.actor("child"), "devotional.note", None,
+            self.mutation(32, planDayId=first_day_id, note="Keep my reflection."))[1]
+
+        updated = self.service.write(self.engine, self.actor(), "devotional.plan.update", plan["id"],
+            self.mutation(33, expectedVersion=plan["version"], title="Revised plan", visibility="family",
+                startOn="2026-12-11", reminderTime="09:00", days=[
+                    {"scriptureReference": "Psalm 1:1-3", "content": "Revised first reading."},
+                    {"scriptureReference": "Psalm 2", "content": "Revised second reading."},
+                    {"scriptureReference": "Psalm 3", "content": "New final reading."},
+                ]))[1]
+
+        self.assertEqual(updated["title"], "Revised plan")
+        self.assertEqual(updated["days"][0]["id"], first_day_id)
+        self.assertEqual(updated["days"][0]["scriptureReference"], "Psalm 1:1-3")
+        child_state = self.service.load(self.engine, self.actor("child"))
+        self.assertEqual(child_state["plans"][0]["days"][0]["completed"], True)
+        self.assertEqual(child_state["notes"][0]["id"], saved_note["id"])
+        self.assertEqual(child_state["notes"][0]["note"], "Keep my reflection.")
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT due_at FROM scheduled_reminders WHERE source_key=?",
+                (f"devotional.plan:{plan['id']}",)).scalar_one()
+        self.assertEqual(reminder, "2026-12-11T15:00:00+00:00")
+
+    def test_plan_edit_cannot_remove_a_day_that_has_a_private_note(self):
+        plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
+            self.mutation(34, title="Saved reflections", visibility="family", startOn="2026-12-10", days=[
+                {"scriptureReference": "Psalm 1", "content": "First."},
+                {"scriptureReference": "Psalm 2", "content": "Second."},
+            ]))[1]
+        self.service.write(self.engine, self.actor("child"), "devotional.note", None,
+            self.mutation(35, planDayId=plan["days"][1]["id"], note="A reflection to keep."))
+
+        with self.assertRaises(self.service.DomainError) as blocked:
+            self.service.write(self.engine, self.actor(), "devotional.plan.update", plan["id"],
+                self.mutation(36, expectedVersion=plan["version"], title="Shortened plan", visibility="family",
+                    startOn="2026-12-10", days=[{"scriptureReference": "Psalm 1", "content": "First."}]))
+        self.assertEqual(blocked.exception.status, 409)
+        self.assertIn("private notes or reading progress", blocked.exception.public_message)
+
     def test_prayer_visibility_answering_and_cross_household_isolation(self):
         private = self.service.write(self.engine, self.actor("child"), "prayer.create", None,
             self.mutation(7, title="Private request", details="Personal detail.", visibility="private"))[1]
