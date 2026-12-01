@@ -126,6 +126,7 @@ class HouseholdServiceTest(unittest.TestCase):
         self.assertEqual(s.write_permission("maintenance.create", "owner"), "maintenance.manage")
         self.assertEqual(s.write_permission("vehicle.service.create", "adult"), "vehicles.manage")
         self.assertEqual(s.write_permission("budget.expense.create", "adult"), "budget.manage")
+        self.assertEqual(s.write_permission("recipe.favorite", "child"), "recipe.favorite.self")
         self.assertFalse(s.permissions.allowed("child", "budget.read"))
         self.assertFalse(s.permissions.allowed("display", "private.document.read"))
 
@@ -198,7 +199,7 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 25)))
+                self.assertEqual(versions, set(range(1, 26)))
                 self.assertIn("disabled_at", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
                 self.assertIn("avatar_key", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
                 upgraded.close()

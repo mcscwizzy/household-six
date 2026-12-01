@@ -93,6 +93,11 @@
 button:disabled { opacity:.65; cursor:default; }
 
 .meal-week { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.recipe-filters { display:grid; grid-template-columns:minmax(0,2fr) minmax(150px,1fr); gap:12px; margin:0 0 16px; }
+.recipe-filters .field { min-width:0; }
+.recipe-tags { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.recipe-card[hidden] { display:none; }
+@media(max-width:520px) { .recipe-filters { grid-template-columns:minmax(0,1fr); } }
 .meal-day h3, .meal-slot h4 { margin:0 0 8px; }
 .meal-slot { padding:9px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
 .meal-slot h4 { font-size:.85rem; color:var(--muted); }

@@ -13,7 +13,7 @@ _ADULT_READ = _ALL_READ | {
     "password.change.self", "notifications.read.self",
 }
 _ADULT_WRITE = {
-    "calendar.write", "chores.manage", "meals.manage", "shopping.write", "rewards.manage",
+    "calendar.write", "chores.manage", "meals.manage", "shopping.write", "rewards.manage", "recipe.favorite.self",
     "reward.request", "inventory.manage", "announcements.manage", "habits.manage", "habit.check.self", "allowance.manage",
     "budget.manage", "maintenance.manage", "vehicles.manage", "devotional.manage",
     "emergency.manage", "documents.manage", "reading.progress.self", "devotional.note.self",
@@ -32,7 +32,7 @@ ROLE_PERMISSIONS = MappingProxyType({
     }),
     "adult": frozenset(_ADULT_READ | _ADULT_WRITE | {"assistant.use"}),
     "child": frozenset(_ALL_READ | {
-        "shopping.write", "task.create.self", "chore.complete.assigned", "reward.request", "habit.check.self", "habit.manage.self", "allowance.read",
+        "shopping.write", "task.create.self", "chore.complete.assigned", "reward.request", "recipe.favorite.self", "habit.check.self", "habit.manage.self", "allowance.read",
         "documents.read",
         "devotional.private.read", "devotional.note.self", "reading.progress.self",
         "prayer.create.self", "prayer.manage.self", "notifications.read.self",

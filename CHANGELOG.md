@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
+- Added migration 025 for recipe tags and independent per-member favorites. Recipe search covers names, instructions, ingredients and tags; child members can favorite but not edit recipes, and display roles cannot change favorites.
 - Added migration 024 for household-specific chore routine ordering. Existing households keep the morning, anytime, bedtime default; adult changes use version checks, mutation receipts, and server-side role enforcement.
 - Added migration 023 for durable 7, 30 and 100 check-in habit achievements. Habit cards show unlocked badges and the next consecutive-check-in milestone.
 - Added migration 022 for daily or selected-weekday habit schedules. Existing habits migrate as daily; check-ins are accepted only on scheduled days, and streaks count consecutive scheduled occurrences across rest days.

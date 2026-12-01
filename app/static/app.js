@@ -40,6 +40,8 @@ let domainDraft = null;
 let domainSaving = false;
 let mealData = null;
 let recipeData = null;
+let recipeQuery = '';
+let recipeTag = '';
 let mealDate = null;
 let groceryList = 'default';
 let sixData = null;
@@ -107,6 +109,8 @@ function resetPrivateViews() {
   clearTimeout(sixPoll);
   mealData = null;
   recipeData = null;
+  recipeQuery = '';
+  recipeTag = '';
   mealDate = null;
   groceryList = 'default';
   choreData = null;
@@ -223,7 +227,7 @@ function render(){if(!me){renderAuth();return}
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
   mode: shoppingMode, editing: editingShoppingItem,
-}):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe')):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory')):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
+}):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory')):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
   :screen==='inventory-form'?inventoryForm(domainDraft, inventoryLocation)
   :screen==='meal-form'?mealForm(domainDraft, recipeData || [], mealDate || householdDate(me.timezone))
   :screen==='recipe-form'?recipeForm(domainDraft):screen==='announcements'?announcementsView(announcementData,me.role,showExpired)
@@ -708,6 +712,21 @@ async function openMeal(draft = null) {
   openDomainForm('meal', draft);
 }
 
+function applyRecipeFilters() {
+  const query = recipeQuery.trim().toLocaleLowerCase();
+  let matches = 0;
+  for (const card of app.querySelectorAll('.recipe-card')) {
+    const tags = JSON.parse(card.dataset.recipeTags || '[]');
+    const visible = (!query || card.dataset.recipeSearch.includes(query)) && (!recipeTag || tags.includes(recipeTag));
+    card.hidden = !visible;
+    if (visible) matches++;
+  }
+  const empty = $('#recipe-empty');
+  if (empty) empty.hidden = !!recipeData?.length;
+  const noResults = $('#recipe-no-results');
+  if (noResults) noResults.hidden = !recipeData?.length || matches > 0;
+}
+
 app.addEventListener('click', event => {
   const actions = event.target.closest('button')?.dataset;
   if (!actions || !me) return;
@@ -723,6 +742,12 @@ app.addEventListener('click', event => {
   if (actions.recipeEdit) {
     const selected = recipeData.find(item => item.id === actions.recipeEdit);
     if (selected) openDomainForm('recipe', selected);
+  }
+  if (actions.recipeFavorite) {
+    const selected = recipeData?.find(item => item.id === actions.recipeFavorite);
+    if (selected) void saveDomain(`/api/recipes/${encodeURIComponent(selected.id)}/favorite`, 'POST', {
+      favorite: !selected.favorite, expectedVersion: selected.favoriteVersion,
+    }, selected.favorite ? 'Removed from favorites.' : 'Added to favorites.', 'recipes');
   }
   if (actions.recipePlan) {
     const selected = recipeData.find(item => item.id === actions.recipePlan);
@@ -747,6 +772,10 @@ app.addEventListener('click', event => {
 });
 
 app.addEventListener('input', event => {
+  if (event.target.id === 'recipe-search') {
+    recipeQuery = event.target.value;
+    applyRecipeFilters();
+  }
   const scale = event.target.dataset.recipeScale;
   const requested = Number(event.target.value);
   if (!scale || !Number.isInteger(requested) || requested < 1 || requested > 1000) return;
@@ -757,6 +786,10 @@ app.addEventListener('input', event => {
 });
 
 app.addEventListener('change', event => {
+  if (event.target.id === 'recipe-tag') {
+    recipeTag = event.target.value;
+    applyRecipeFilters();
+  }
   if (event.target.form?.id === 'grocery-sync-form') groceryList = event.target.value;
   if (event.target.name === 'recipeId' && event.target.form?.id === 'meal-form') {
     const count = event.target.selectedOptions[0]?.dataset.servings;
@@ -781,6 +814,7 @@ app.addEventListener('submit', event => {
   };
   if (isRecipe) {
     fields.instructions = source.get('instructions');
+    fields.tags = String(source.get('tags') || '').split(',').map(value => value.trim()).filter(Boolean);
     fields.ingredients = [...form.querySelectorAll('.ingredient-fields')].map(row =>
       Object.fromEntries([...row.querySelectorAll('input')].map(input => [input.name, input.value])));
   } else {

@@ -870,6 +870,8 @@ def write_permission(operation, role):
         return "rewards.manage"
     if operation == "announcement.ack":
         return "announcements.read"
+    if operation == "recipe.favorite":
+        return "recipe.favorite.self"
     if operation.startswith("announcement."):
         return "announcements.manage"
     if operation == "habit.check":
@@ -1020,10 +1022,10 @@ for path, method, operation in (
 
 
 @app.get("/api/recipes")
-def recipes_read(request: Request):
+def recipes_read(request: Request, q: str = "", tag: str = ""):
     user = authorized(RequestContext(request))
     require_permission(user, "meals.read")
-    return meals.recipes(database.engine(DB_PATH), user)
+    return meals.recipes(database.engine(DB_PATH), user, q, tag)
 
 
 @app.get("/api/meals")
@@ -1041,6 +1043,7 @@ for base, kind in (("/api/recipes", "recipe"), ("/api/meals", "meal")):
     app.add_api_route(base, meals_write, methods=["POST"], name=f"{kind}.create")
     app.add_api_route(base + "/{target}", meals_write, methods=["PUT"], name=f"{kind}.update")
     app.add_api_route(base + "/{target}", meals_write, methods=["DELETE"], name=f"{kind}.archive")
+app.add_api_route("/api/recipes/{target}/favorite", meals_write, methods=["POST"], name="recipe.favorite")
 app.add_api_route("/api/meals/groceries", meals_write, methods=["POST"], name="meal.groceries")
 
 

@@ -387,10 +387,29 @@ class RuntimeTest(unittest.TestCase):
                                 method=method)
 
         status, recipe = write("/api/recipes", {
-            "title": "Breakfast oats", "servings": 2, "instructions": "Cook oats. Add milk.",
+            "title": "Breakfast oats", "servings": 2, "instructions": "Cook oats. Add milk.", "tags": ["quick", "breakfast"],
             "ingredients": [{"name": "Oats", "quantity": "1.5", "unit": "cups", "category": "Pantry"}],
         })
         self.assertEqual(status, 201)
+        _, found = self.request(owner, "/api/recipes?q=oats&tag=quick")
+        self.assertEqual((found["recipes"][0]["id"], found["recipes"][0]["tags"]),
+                         (recipe["id"], ["breakfast", "quick"]))
+        child = self.client()
+        password = "Recipe child passphrase"
+        _, child_member = self.request(owner, "/api/members", {
+            "csrf": auth["csrf"], "displayName": "Recipe Child", "username": "recipe-child",
+            "role": "child", "password": password,
+        })
+        _, child_auth = self.request(child, "/api/login", {"username": "recipe-child", "password": password})
+        favorite_body = {"csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                         "expectedVersion": 1, "favorite": True}
+        status, favorite = self.request(child, f"/api/recipes/{recipe['id']}/favorite", favorite_body)
+        self.assertEqual((status, favorite["favorite"]), (200, True))
+        self.assertEqual(self.request(owner, "/api/recipes")[1]["recipes"][0]["favorite"], False)
+        self.assertTrue(self.request(child, "/api/recipes?q=OATS")[1]["recipes"][0]["favorite"])
+        self.assertEqual(self.request(child, f"/api/recipes/{recipe['id']}", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="PUT")[0], 403)
         fields = {"date": "2026-11-23", "slot": "breakfast", "recipeId": recipe["id"], "servings": 4}
         status, meal = write("/api/meals", fields)
         self.assertEqual(status, 201)

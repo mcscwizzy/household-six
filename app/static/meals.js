@@ -60,22 +60,36 @@ export function mealForm(draft, recipes, fallbackDay) {
   </form>`;
 }
 
-export function recipesView(recipes, canEdit) {
+export function recipesView(recipes, canEdit, role, query = '', selectedTag = '') {
+  const tags = [...new Set((recipes || []).flatMap(recipe => recipe.tags || []))].sort();
+  const search = query.trim().toLocaleLowerCase();
+  const visible = recipe => (!search || [recipe.title, recipe.details, recipe.instructions,
+    ...(recipe.tags || []), ...(recipe.ingredients || []).map(item => item.name)].join(' ').toLocaleLowerCase().includes(search))
+    && (!selectedTag || (recipe.tags || []).includes(selectedTag));
   return `<header class="greeting"><h1>Recipes</h1>${canEdit ? '<button class="primary" data-domain-open="recipe">New recipe</button>' : ''}</header>
-    <div class="list">${recipes?.length ? recipes.map(recipe => `<details class="card domain-details recipe-card" data-panel="recipe-${h(recipe.id)}">
+    <div class="recipe-filters"><label class="field">Search recipes<input id="recipe-search" type="search" maxlength="80" value="${h(query)}" placeholder="Name, ingredient, or tag"></label>
+      <label class="field">Tag<select id="recipe-tag"><option value="">All tags</option>${tags.map(tag => `<option value="${h(tag)}" ${tag === selectedTag ? 'selected' : ''}>${h(tag)}</option>`).join('')}</select></label></div>
+    <div class="list" id="recipe-list">${recipes?.length ? recipes.map(recipe => `<details class="card domain-details recipe-card" data-recipe-id="${h(recipe.id)}"
+      data-recipe-search="${h([recipe.title, recipe.details, recipe.instructions, ...(recipe.tags || []), ...(recipe.ingredients || []).map(item => item.name)].join(' ').toLocaleLowerCase())}"
+      data-recipe-tags="${h(JSON.stringify(recipe.tags || []))}" data-panel="recipe-${h(recipe.id)}" ${visible(recipe) ? '' : 'hidden'}>
       <summary>${h(recipe.title)}${recipe.servings ? ` · ${recipe.servings} servings` : ''}</summary>
       ${recipe.details ? `<p>${h(recipe.details)}</p>` : ''}
+      ${recipe.tags?.length ? `<div class="recipe-tags" aria-label="Recipe tags">${recipe.tags.map(tag => `<span class="badge">${h(tag)}</span>`).join('')}</div>` : ''}
       ${recipe.servings ? `<div class="recipe-scale"><label class="field">Scale to servings
         <input type="number" min="1" max="1000" value="${recipe.servings}" data-recipe-scale="${recipe.servings}">
       </label></div><ul class="recipe-ingredients">${recipe.ingredients.map(item => `<li>
         <span data-base-quantity="${h(item.quantity)}">${h(item.quantity)}</span>
         ${h(item.unit)} ${h(item.name)}</li>`).join('')}</ul>` : ''}
       ${recipe.instructions ? `<p class="recipe-instructions">${h(recipe.instructions)}</p>` : ''}
-      ${canEdit ? `<div class="actions">
+      <div class="actions">${role !== 'display' ? `<button class="secondary" data-recipe-favorite="${h(recipe.id)}" aria-pressed="${recipe.favorite ? 'true' : 'false'}"
+        aria-label="${recipe.favorite ? 'Remove' : 'Add'} ${h(recipe.title)} ${recipe.favorite ? 'from' : 'to'} favorites">${recipe.favorite ? '★ Favorited' : '☆ Favorite'}</button>` : ''}
+      ${canEdit ? `
         <button class="secondary" data-recipe-edit="${h(recipe.id)}" aria-label="Edit recipe ${h(recipe.title)}">Edit</button>
         ${recipe.servings ? `<button class="primary" data-recipe-plan="${h(recipe.id)}">Plan this recipe</button>` : ''}
-      </div>` : ''}
-    </details>`).join('') : '<p class="empty">No recipes saved yet.</p>'}</div>`;
+      ` : ''}</div>
+    </details>`).join('') : ''}</div>
+    <p class="empty" id="recipe-empty" ${recipes?.length ? 'hidden' : ''}>No recipes saved yet.</p>
+    <p class="empty" id="recipe-no-results" hidden>No recipes match those filters.</p>`;
 }
 
 export function ingredientFields(item = {}) {
@@ -94,6 +108,8 @@ export function recipeForm(draft) {
     <form id="recipe-form" class="card form">
       <label class="field">Recipe name<input name="title" value="${h(draft?.title)}" maxlength="120" required></label>
       <label class="field">Notes<textarea name="details" maxlength="1000">${h(draft?.details)}</textarea></label>
+      <label class="field">Tags<input name="tags" maxlength="660" value="${h((draft?.tags || []).join(', '))}" placeholder="weeknight, vegetarian"></label>
+      <p class="item-detail">Separate up to 20 tags with commas. Tags stay inside the recipe library.</p>
       <label class="field">Recipe servings<input name="servings" type="number" min="1" max="1000" value="${draft?.servings || 4}" required></label>
       <fieldset class="domain-fieldset"><legend>Ingredients</legend>
         <div id="ingredient-list">${ingredients.map(ingredientFields).join('')}</div>

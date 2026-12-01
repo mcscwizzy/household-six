@@ -303,6 +303,7 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'New recipe' }).click();
   const recipeName = `Oat breakfast ${engine.name()}`;
   await page.getByLabel('Recipe name').fill(recipeName);
+  await page.getByLabel('Tags').fill('breakfast, quick');
   await page.getByLabel('Recipe servings').fill('2');
   await page.getByLabel('Ingredient', { exact: true }).fill(`Breakfast oats ${engine.name()}`);
   await page.getByLabel('Ingredient quantity').fill('1.5');
@@ -311,6 +312,12 @@ for (const engine of [chromium, webkit]) {
   await page.getByLabel('Instructions').fill('Simmer and serve.');
   await page.getByRole('button', { name: 'Save recipe' }).click();
   await page.getByText(recipeName, { exact: false }).click();
+  await page.getByRole('button', { name: `Add ${recipeName} to favorites` }).click();
+  await page.getByText('Added to favorites.').waitFor();
+  await page.getByLabel('Search recipes').fill(`Breakfast oats ${engine.name()}`);
+  await page.getByRole('button', { name: `Plan this recipe` }).waitFor();
+  await page.locator('#recipe-tag').selectOption('quick');
+  await page.getByRole('button', { name: `Plan this recipe` }).waitFor();
   await page.getByRole('button', { name: 'Plan this recipe' }).click();
   await page.locator('#meal-form select[name=slot]').selectOption('breakfast');
   await page.getByLabel('Servings', { exact: true }).fill('4');

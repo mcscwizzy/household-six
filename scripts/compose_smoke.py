@@ -24,6 +24,7 @@ CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
+RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
@@ -86,6 +87,14 @@ def create_and_complete():
     _, routine_order = request("/api/chores/routines/order", "PUT", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "order": ROUTINE_ORDER,
     })
+    _, recipe = request("/api/recipes", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": RECIPE_TITLE, "details": "Restart check",
+        "servings": 2, "instructions": "Serve warm.", "tags": ["compose", "favorite"],
+        "ingredients": [{"name": "Oats", "quantity": "1", "unit": "cup", "category": "Pantry"}],
+    })
+    _, favorite = request(f"/api/recipes/{recipe['id']}/favorite", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "favorite": True,
+    })
     _, chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
         "start": today, "repeat": "once", "routine": "anytime", "points": 0,
@@ -128,7 +137,9 @@ def create_and_complete():
         raise AssertionError("weekly habit check-in was not saved")
     if routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2:
         raise AssertionError("chore routine order was not saved")
-    print(f"Created disposable task, checklist chore, weekly habit, document and reminder: {TITLE}")
+    if not favorite["favorite"] or favorite["tags"] != ["compose", "favorite"]:
+        raise AssertionError("recipe tags or favorite state was not saved")
+    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -170,10 +181,14 @@ def verify_persisted():
     habit = next((entry for entry in habits["habits"] if entry["title"] == HABIT_TITLE), None)
     if not habit or habit["frequency"] != "weekly" or not habit["checked"] or habit["streak"] != 1:
         raise AssertionError("weekly habit schedule/check-in did not survive container restart")
+    _, recipes = request("/api/recipes?q=OATS&tag=compose")
+    recipe = next((entry for entry in recipes["recipes"] if entry["title"] == RECIPE_TITLE), None)
+    if not recipe or recipe["tags"] != ["compose", "favorite"] or not recipe["favorite"]:
+        raise AssertionError("tagged recipe favorite/search did not survive container restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist chore, weekly habit, document and reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, document and reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

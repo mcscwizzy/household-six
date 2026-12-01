@@ -31,20 +31,42 @@ def week(day):
     return start.isoformat(), (start + timedelta(days=7)).isoformat()
 
 
-def list_recipes(connection, household):
+def list_recipes(connection, household, member_id=None, query="", tag=""):
     ingredients = {}
     for item in statement(connection, """SELECT recipe_id,name,quantity,unit,category FROM recipe_ingredients
             WHERE household_id=:h ORDER BY position""", h=household).mappings():
         ingredients.setdefault(item["recipe_id"], []).append({
             key: item[key] for key in ("name", "quantity", "unit", "category")
         })
-    return [dict(recipe, ingredients=ingredients.get(recipe["id"], []))
-            for recipe in statement(connection, RECIPE_SQL + " ORDER BY i.title,i.id", h=household).mappings()]
+    tags = {}
+    for item in statement(connection, """SELECT recipe_id,tag FROM recipe_tags WHERE household_id=:h
+            ORDER BY tag""", h=household).mappings():
+        tags.setdefault(item["recipe_id"], []).append(item["tag"])
+    favorites = {}
+    if member_id:
+        favorites = {item["recipe_id"]: item for item in statement(connection, """SELECT recipe_id,favorite,version
+            FROM recipe_favorites WHERE household_id=:h AND member_id=:member""",
+            h=household, member=member_id).mappings()}
+    recipes = []
+    for record in statement(connection, RECIPE_SQL + " ORDER BY i.title,i.id", h=household).mappings():
+        recipe_tags = tags.get(record["id"], [])
+        preference = favorites.get(record["id"])
+        recipe = dict(record, ingredients=ingredients.get(record["id"], []), tags=recipe_tags,
+                      favorite=bool(preference["favorite"]) if preference else False,
+                      favoriteVersion=preference["version"] if preference else 1)
+        searchable = " ".join([recipe["title"], recipe["details"], recipe["instructions"], *recipe_tags,
+                               *(ingredient["name"] for ingredient in recipe["ingredients"])]).casefold()
+        if (query and query.casefold() not in searchable) or (tag and tag not in recipe_tags):
+            continue
+        recipes.append(recipe)
+    return recipes
 
 
-def recipes(database, user):
+def recipes(database, user, q="", tag=""):
+    query = clean(q, 80) if q else ""
+    selected_tag = clean(tag, 32).casefold() if tag else ""
     with database.connect() as connection:
-        return {"recipes": list_recipes(connection, user["household_id"])}
+        return {"recipes": list_recipes(connection, user["household_id"], user["id"], query, selected_tag)}
 
 
 def plan(database, user, date_value=None):
@@ -64,7 +86,7 @@ def plan(database, user, date_value=None):
         lists = statement(connection, "SELECT id,name FROM shopping_lists WHERE household_id=:h ORDER BY name",
                           h=household).mappings()
         return {"weekStart": start, "weekEnd": end, "date": day.isoformat(), "meals": meals,
-                "recipes": list_recipes(connection, household),
+                "recipes": list_recipes(connection, household, user["id"]),
                 "lists": [{"id": "default", "name": "Groceries"}, *(dict(item) for item in lists)]}
 
 
@@ -97,7 +119,36 @@ def recipe_fields(data):
             "quantity": decimal_quantity(item.get("quantity")),
             "unit": clean(item.get("unit", ""), 30), "category": clean(item.get("category", ""), 60),
         })
-    return instructions.replace("\x00", "").strip(), parsed
+    raw_tags = data.get("tags", [])
+    if not isinstance(raw_tags, list) or len(raw_tags) > 20 or not all(isinstance(value, str) for value in raw_tags):
+        raise DomainError(422, "Add no more than 20 recipe tags.")
+    tags = list(dict.fromkeys(clean(value, 32, required=True).casefold() for value in raw_tags))
+    return instructions.replace("\x00", "").strip(), parsed, tags
+
+
+def set_favorite(connection, user, target, data):
+    household, member = user["household_id"], user["id"]
+    if not row(connection, "SELECT 1 FROM items WHERE household_id=:h AND id=:id AND kind='recipe' AND deleted_at IS NULL",
+               h=household, id=target):
+        raise DomainError(404, "This recipe was not found.")
+    desired = data.get("favorite")
+    if type(desired) is not bool:
+        raise DomainError(422, "Choose whether this recipe is a favorite.")
+    existing = row(connection, """SELECT favorite,version FROM recipe_favorites
+        WHERE household_id=:h AND recipe_id=:recipe AND member_id=:member""",
+                   h=household, recipe=target, member=member)
+    version = existing["version"] if existing else 1
+    favorite = bool(existing["favorite"]) if existing else False
+    if expected_version(data) != version:
+        raise DomainError(409, "This favorite changed. Refresh and try again.")
+    next_version = version
+    if favorite != desired:
+        next_version += 1
+        statement(connection, """INSERT INTO recipe_favorites(household_id,recipe_id,member_id,favorite,version)
+            VALUES(:h,:recipe,:member,:favorite,:version) ON CONFLICT(household_id,recipe_id,member_id)
+            DO UPDATE SET favorite=excluded.favorite,version=excluded.version,updated_at=CURRENT_TIMESTAMP""",
+                  h=household, recipe=target, member=member, favorite=int(desired), version=next_version)
+    return target, next_version
 
 
 def current_entity(connection, household, operation, entity):
@@ -129,7 +180,7 @@ def save(connection, user, operation, target, data):
     details = clean(data.get("details", ""), 1000)
     if is_recipe:
         title = clean(data.get("title"), 120, required=True)
-        instructions, ingredients = recipe_fields(data)
+        instructions, ingredients, tags = recipe_fields(data)
         day = None
     else:
         day = parse_date(data.get("date")).isoformat()
@@ -162,6 +213,10 @@ def save(connection, user, operation, target, data):
         for item in ingredients:
             statement(connection, """INSERT INTO recipe_ingredients(recipe_id,position,household_id,name,quantity,unit,category)
                 VALUES(:id,:position,:h,:name,:quantity,:unit,:category)""", **values, **item)
+        statement(connection, "DELETE FROM recipe_tags WHERE household_id=:h AND recipe_id=:id", h=household, id=entity)
+        for tag in tags:
+            statement(connection, "INSERT INTO recipe_tags(household_id,recipe_id,tag) VALUES(:h,:id,:tag)",
+                      h=household, id=entity, tag=tag)
     else:
         statement(connection, """INSERT INTO meal_slots(id,household_id,day,slot,recipe_id,servings)
             VALUES(:id,:h,:day,:slot,:recipe,:count) ON CONFLICT(id) DO UPDATE SET
@@ -230,7 +285,10 @@ def sync_groceries(connection, user, data):
 
 
 def write(database, user, operation, target, data):
-    if user["role"] not in ADULT_ROLES:
+    if operation == "recipe.favorite":
+        if user["role"] not in (*ADULT_ROLES, "child"):
+            raise DomainError(403, "This account cannot change recipe favorites.")
+    elif user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can change recipes and meal plans.")
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -244,11 +302,16 @@ def write(database, user, operation, target, data):
             connection.commit()
             return 200, synced, "groceries" if any(synced.values()) else None
         if not entity:
-            entity, version = save(connection, user, operation, target, data)
+            entity, version = (set_favorite(connection, user, target, data) if operation == "recipe.favorite"
+                               else save(connection, user, operation, target, data))
             mutation.finish(entity, version)
             connection.commit()
         event = None if mutation.replay_id else entity
         if operation.endswith(".archive"):
             return 204, None, event
-        result = current_entity(connection, user["household_id"], operation, entity)
+        if operation.startswith("recipe."):
+            result = next((item for item in list_recipes(connection, user["household_id"], user["id"])
+                           if item["id"] == entity), None)
+        else:
+            result = current_entity(connection, user["household_id"], operation, entity)
         return 201 if operation.endswith(".create") else 200, result, event
