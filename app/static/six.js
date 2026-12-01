@@ -16,7 +16,8 @@ function preview(result) {
   if (!fields) return '';
   if (result.kind === 'grocery') return `<ul>${fields.items.map(item => `<li>${h(item.title)} ${h(item.quantity)}</li>`).join('')}</ul>`;
   if (result.kind === 'calendar' && Array.isArray(fields.events)) return `<ul>${fields.events.map(item =>
-    `<li><strong>${h(item.title)}</strong> · ${h(item.start)}${item.end ? `–${h(item.end)}` : ''}</li>`).join('')}</ul>`;
+    `<li><strong>${h(item.title)}</strong> · ${item.allDay ? `All day · ${h(item.start)}`
+      : `${h(item.start)}${item.end ? `–${h(item.end)}` : ''}`}</li>`).join('')}</ul>`;
   const details = [fields.start, fields.end, fields.repeat, fields.routine,
     fields.servings ? `${fields.servings} servings` : ''].filter(Boolean);
   return `<h3>${h(fields.title)}</h3><p>${h(details.join(' · '))}</p>

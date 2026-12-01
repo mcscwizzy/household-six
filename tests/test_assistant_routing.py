@@ -42,6 +42,20 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
             ("school concert", "2027-03-09"), ("class trip", "2027-03-11"),
         ])
 
+    def test_calendar_batch_count_and_unparsed_event_text_require_clarification(self):
+        for text in (
+            "Create two events: school concert on 2027-03-09 and class trip on 2027-03-11 and parent meeting on 2027-03-12.",
+            "Create two events: school concert on 2027-03-09 and class trip on 2027-03-11 and parent meeting sometime later.",
+        ):
+            with self.subTest(text=text):
+                routed = assistant.deterministic_interpret("calendar", text, USER)
+                self.assertEqual(routed["state"], "clarification")
+
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create calendar events from this school schedule.", USER,
+            source_text="School concert: 2027-03-09\nClass trip: 2027-03-11\nParent night: sometime in April 2027")
+        self.assertEqual(routed["state"], "clarification")
+
     def test_school_schedule_source_text_can_produce_multiple_calendar_events(self):
         routed = assistant.deterministic_interpret(
             "calendar", "Create calendar events from this school schedule.", USER,
@@ -68,6 +82,26 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
 
             saved = calendar_service.load(engine, user, "2027-03-09", "2027-03-12")["events"]
             self.assertEqual([entry["title"] for entry in saved], ["school concert", "class trip"])
+
+    def test_invalid_event_rolls_back_the_whole_approved_batch(self):
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create two events: school concert on 2027-03-09 and class trip on 2027-03-11.", USER)
+        routed["result"]["data"]["events"][1]["end"] = "2027-03-11"
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "household.sqlite3")
+            database.migrate(path)
+            engine = database.engine(path)
+            with engine.begin() as connection:
+                statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+            user = {**USER, "id": "owner", "household_id": "home"}
+            with self.assertRaises(assistant.DomainError):
+                with engine.begin() as connection:
+                    assistant.approve(connection, user, routed["result"])
+            with engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE kind='event'").scalar_one(), 0)
 
     def test_ambiguous_missing_and_multi_event_calendar_requests_ask_for_clarification(self):
         for text in (

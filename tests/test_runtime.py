@@ -336,6 +336,26 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual([item["occurrenceLocalStart"] for item in utc_events],
                          ["2026-03-01T15:00:00", "2026-03-08T15:00:00", "2026-03-15T15:00:00"])
 
+        modified_ics = "\r\n".join([
+            "BEGIN:VCALENDAR", "VERSION:2.0",
+            "BEGIN:VEVENT", "UID:http-modified-series", "SUMMARY:Library visit",
+            "DTSTART;TZID=America/Chicago:20261103T090000", "DTEND;TZID=America/Chicago:20261103T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:http-modified-series", "RECURRENCE-ID;TZID=America/Chicago:20261110T090000",
+            "SUMMARY:Library visit moved", "DTSTART;TZID=America/New_York:20261111T103000",
+            "DTEND;TZID=America/New_York:20261111T113000", "END:VEVENT",
+            "END:VCALENDAR", "",
+        ])
+        status, imported = mutate(path + "/import", {"ics": modified_ics})
+        self.assertEqual((status, imported["created"]), (201, 2))
+        _, imported_events = self.request(owner, path + "?from=2026-11-03&to=2026-11-19")
+        base_events = [item for item in imported_events["events"] if item["title"] == "Library visit"]
+        detached = [item for item in imported_events["events"] if item["title"] == "Library visit moved"]
+        self.assertEqual([item["occurrenceDate"] for item in base_events], ["2026-11-03", "2026-11-17"])
+        self.assertEqual(len(detached), 1)
+        self.assertEqual((detached[0]["sourceOccurrenceDate"], detached[0]["timezone"], detached[0]["start"]),
+                         ("2026-11-10", "America/New_York", "2026-11-11T10:30:00"))
+
 
     def test_today_uses_household_date_and_separates_old_records(self):
         from datetime import datetime, timedelta, timezone

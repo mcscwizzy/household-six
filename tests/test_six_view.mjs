@@ -11,6 +11,8 @@ const view = sixView({ modelEnabled: true, jobs: [{
 
 assert.match(view, /School concert/, 'the first proposed event is visible');
 assert.match(view, /Class trip/, 'the second proposed event is visible');
+assert.match(view, /All day · 2027-03-09/, 'one-day all-day events show a single date and an all-day label');
+assert.doesNotMatch(view, /2027-03-09–2027-03-10/, 'the exclusive end date is not presented as an inclusive span');
 assert.equal((view.match(/<li>/g) || []).length, 2, 'the full event batch is shown before confirmation');
 assert.match(view, /data-six-decision="proposal-1" data-six-confirm="true"/, 'the batch has one explicit confirmation control');
 

@@ -261,25 +261,63 @@ def deterministic_calendar(text, user, source_text=None):
         plan = prepare("calendar", CalendarEventsOutput(events=events), user)
         return {"state": "proposal", "result": plan, "processingMode": "deterministic"}
 
-    explicit_batch = re.fullmatch(r"\s*create\s+(?:two|\d+|multiple|several)\s+events?\s*:\s*(.+?)\s*", text, re.IGNORECASE)
+    explicit_batch = re.fullmatch(r"\s*create\s+(?P<count>two|\d+|multiple|several)\s+events?\s*:\s*(?P<body>.+?)\s*", text, re.IGNORECASE)
     if explicit_batch:
-        pattern = r"(?P<title>[^,;]+?)\s+on\s+(?P<date>\d{4}-\d{2}-\d{2})(?:\s+from\s+(?P<start>\d{2}:\d{2})\s+to\s+(?P<end>\d{2}:\d{2}))?(?=\s+and\s+|$|[.;])"
-        matches = list(re.finditer(pattern, explicit_batch.group(1), re.IGNORECASE))
-        if matches:
-            events = [event(m.group("title"), m.group("date"), m.group("start") or "", m.group("end") or "")
-                      for m in matches]
-            planned = batch(events)
-            if planned:
-                return planned
+        body = explicit_batch.group("body")
+        pattern = re.compile(
+            r"\s*(?P<title>[^,;\n]+?)\s+on\s+(?P<date>\d{4}-\d{2}-\d{2})"
+            r"(?:\s+from\s+(?P<start>\d{2}:\d{2})\s+to\s+(?P<end>\d{2}:\d{2}))?\s*\.?",
+            re.IGNORECASE,
+        )
+        events, cursor = [], 0
+        while cursor < len(body):
+            match = pattern.match(body, cursor)
+            if not match:
+                return clarification("I couldn't separate every event safely. Please list each event with its exact date.")
+            events.append(event(match.group("title"), match.group("date"),
+                                match.group("start") or "", match.group("end") or ""))
+            cursor = match.end()
+            if cursor == len(body):
+                break
+            separator = re.match(r"\s*(?:and|,|;)\s*", body[cursor:], re.IGNORECASE)
+            if not separator:
+                return clarification("I couldn't separate every event safely. Please list each event with its exact date.")
+            cursor += separator.end()
+            if cursor == len(body):
+                return clarification("I couldn't separate every event safely. Please list each event with its exact date.")
+        declared = explicit_batch.group("count").casefold()
+        expected_count = 2 if declared == "two" else int(declared) if declared.isdigit() else None
+        if expected_count is not None and len(events) != expected_count:
+            return clarification(f"You requested {expected_count} events, but I couldn't identify exactly that many.")
+        planned = batch(events)
+        if planned:
+            return planned
+        return clarification("Please provide between two and ten events with an exact date for each.")
     if source_text:
+        source_lines = source_text.splitlines()
+        date_lines = [line for line in source_lines if re.search(r"\b\d{4}-\d{2}-\d{2}\b", line)]
+        candidate_lines = [line for line in source_lines if re.fullmatch(r"\s*[^:\n]+\s*:\s*.+\s*", line)
+                           and not re.fullmatch(r"\s*(?:calendar|events?|school schedule|weekly schedule)\s*:\s*.+\s*", line, re.IGNORECASE)]
         source_events = []
-        for line in source_text.splitlines():
+        for line in source_lines:
             match = re.fullmatch(r"\s*(?P<title>[^:\n]+?)\s*:\s*(?P<date>\d{4}-\d{2}-\d{2})\s*", line)
             if match:
+                try:
+                    calendar_service.parse_date(match.group("date"))
+                except DomainError:
+                    return clarification("I found a schedule entry with an invalid date. Please check its exact date.")
                 source_events.append(event(match.group("title"), match.group("date")))
+        if len(date_lines) > 1 and len(source_events) != len(date_lines):
+            return clarification("I found date entries that don't follow the same clear event format. Please review the schedule lines.")
+        if len(candidate_lines) > 1 and len(source_events) != len(candidate_lines):
+            return clarification("I found schedule entries that don't all have an exact date. Please review the event lines.")
+        if len(source_events) > 1 and re.search(r"\b(?:only|just)\s+(?:the\s+)?(?:first|one|single)\b", text, re.IGNORECASE):
+            return clarification("The schedule has multiple events. Which exact event should I use?")
         planned = batch(source_events)
         if planned:
             return planned
+        if len(source_events) > 10:
+            return clarification("I can review up to ten events at a time. Please send a shorter set of schedule lines.")
     date_count = len(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", text))
     if date_count > 1:
         return clarification("I found more than one event, but could not separate them safely. Please provide one event per line with an exact date.")

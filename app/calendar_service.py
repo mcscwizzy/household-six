@@ -528,6 +528,8 @@ def read_ics(raw, zone):
         records = {}
         for part in parts:
             recurrence_id = part.get("RECURRENCE-ID")
+            if recurrence_id and recurrence_id.params.get("RANGE"):
+                raise DomainError(422, "This iCalendar file uses a recurrence range that is unsupported.")
             if any(field in part for field in ("RDATE", "EXRULE")) or recurrence_id and "RRULE" in part:
                 raise DomainError(422, "This iCalendar file uses recurrence features beyond skipped dates.")
             start = part.decoded("DTSTART")
@@ -577,15 +579,10 @@ def read_ics(raw, zone):
             if recurrence_id:
                 if "EXDATE" in part:
                     raise DomainError(422, "This iCalendar file uses recurrence features beyond skipped dates.")
-                point = local(recurrence_id.dt)
+                point = recurrence_id.dt
                 if not isinstance(point, (date, datetime)):
                     raise ValueError
-                occurrence = point.date().isoformat() if isinstance(point, datetime) else point.isoformat()
-                if any(item["occurrenceDate"] == occurrence for item in record["overrides"]):
-                    raise DomainError(422, "This iCalendar file contains duplicate modified occurrences.")
-                recurrence_key = point.isoformat()
-                record["overrides"].append({"occurrenceDate": occurrence, "recurrenceId": recurrence_key,
-                                            "fields": fields})
+                record["overrides"].append({"recurrencePoint": point, "fields": fields})
             else:
                 if record["master"] is not None:
                     raise DomainError(422, "This iCalendar file contains duplicate event masters.")
@@ -599,6 +596,24 @@ def read_ics(raw, zone):
             if record["overrides"] and any(item["fields"]["allDay"] != record["master"]["allDay"]
                                            for item in record["overrides"]):
                 raise DomainError(422, "Modified occurrences must keep the event date type.")
+            master_zone = ZoneInfo(record["master"]["timezone"])
+            seen_dates = set()
+            for item in record["overrides"]:
+                point = item.pop("recurrencePoint")
+                if record["master"]["allDay"]:
+                    if isinstance(point, datetime):
+                        raise DomainError(422, "Modified occurrences must keep the event date type.")
+                    normalized = point
+                else:
+                    if not isinstance(point, datetime):
+                        raise DomainError(422, "Modified occurrences must keep the event date type.")
+                    normalized = point.astimezone(master_zone).replace(tzinfo=None) if point.tzinfo else point
+                occurrence = normalized.date().isoformat() if isinstance(normalized, datetime) else normalized.isoformat()
+                if occurrence in seen_dates:
+                    raise DomainError(422, "This iCalendar file contains duplicate modified occurrences.")
+                seen_dates.add(occurrence)
+                item["occurrenceDate"] = occurrence
+                item["recurrenceId"] = normalized.isoformat()
             result.append((uid, record["master"], record["overrides"]))
         return result
     except DomainError:

@@ -133,13 +133,15 @@ class CalendarEventRemindersTest(unittest.TestCase):
             "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT",
             "BEGIN:VEVENT", "UID:weekly-library", "RECURRENCE-ID;TZID=America/Chicago:20261215T090000",
             "SUMMARY:Library visit moved", "DESCRIPTION:Use the side entrance.",
-            "DTSTART;TZID=America/Chicago:20261216T103000", "DTEND;TZID=America/Chicago:20261216T113000",
+            "DTSTART;TZID=America/New_York:20261216T103000", "DTEND;TZID=America/New_York:20261216T113000",
             "END:VEVENT", "END:VCALENDAR", "",
         ))
 
-        _, imported, _ = self.calendar.write(self.engine, self.actor(), "calendar.import", None,
-                                             self.mutation(67, ics=ics))
+        request = self.mutation(67, ics=ics)
+        _, imported, _ = self.calendar.write(self.engine, self.actor(), "calendar.import", None, request)
         self.assertEqual(imported["created"], 2)
+        _, replayed, _ = self.calendar.write(self.engine, self.actor(), "calendar.import", None, request)
+        self.assertEqual(replayed["created"], 2)
         loaded = self.calendar.load(self.engine, self.actor(), "2026-12-08", "2026-12-24")
         originals = [event for event in loaded["events"] if event["title"] == "Library visit"]
         moved = [event for event in loaded["events"] if event["title"] == "Library visit moved"]
@@ -147,6 +149,7 @@ class CalendarEventRemindersTest(unittest.TestCase):
         self.assertEqual(len(moved), 1)
         self.assertEqual((moved[0]["start"], moved[0]["end"]),
                          ("2026-12-16T10:30:00", "2026-12-16T11:30:00"))
+        self.assertEqual(moved[0]["timezone"], "America/New_York")
         self.assertEqual(moved[0]["sourceOccurrenceDate"], "2026-12-15")
         self.assertEqual(moved[0]["details"], "Use the side entrance.")
         exported = self.calendar.Calendar.from_ical(self.calendar.export_ics(self.engine, self.actor()))
@@ -157,6 +160,8 @@ class CalendarEventRemindersTest(unittest.TestCase):
         detached = next(part for part in matching if "RECURRENCE-ID" in part)
         self.assertEqual(detached.decoded("RECURRENCE-ID").date().isoformat(), "2026-12-15")
         self.assertNotIn("EXDATE", master)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 2)
 
     def test_modified_instance_without_master_is_rejected_without_partial_import(self):
         ics = "\r\n".join((
@@ -172,6 +177,59 @@ class CalendarEventRemindersTest(unittest.TestCase):
         self.assertEqual(rejected.exception.status, 422)
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
+
+    def test_this_and_future_recurrence_id_range_is_rejected_without_partial_import(self):
+        ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0",
+            "BEGIN:VEVENT", "UID:weekly-range", "SUMMARY:Library visit",
+            "DTSTART;TZID=America/Chicago:20261208T090000", "DTEND;TZID=America/Chicago:20261208T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:weekly-range", "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=America/Chicago:20261215T090000",
+            "SUMMARY:Later visits moved", "DTSTART;TZID=America/Chicago:20261215T103000",
+            "DTEND;TZID=America/Chicago:20261215T113000", "END:VEVENT",
+            "END:VCALENDAR", "",
+        ))
+
+        with self.assertRaises(self.calendar.DomainError) as rejected:
+            self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                self.mutation(69, ics=ics))
+        self.assertEqual(rejected.exception.status, 422)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
+
+    def test_modified_occurrence_must_match_a_scheduled_recurrence(self):
+        ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0",
+            "BEGIN:VEVENT", "UID:weekly-mismatch", "SUMMARY:Library visit",
+            "DTSTART;TZID=America/Chicago:20261208T090000", "DTEND;TZID=America/Chicago:20261208T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:weekly-mismatch", "RECURRENCE-ID;TZID=America/Chicago:20261216T090000",
+            "SUMMARY:Moved", "DTSTART;TZID=America/Chicago:20261217T103000",
+            "DTEND;TZID=America/Chicago:20261217T113000", "END:VEVENT",
+            "END:VCALENDAR", "",
+        ))
+
+        with self.assertRaises(self.calendar.DomainError) as rejected:
+            self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                self.mutation(70, ics=ics))
+        self.assertEqual(rejected.exception.status, 409)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
+
+    def test_same_imported_uid_is_household_scoped(self):
+        ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:shared-calendar-id",
+            "SUMMARY:Household meeting", "DTSTART;VALUE=DATE:20261220", "DTEND;VALUE=DATE:20261221",
+            "END:VEVENT", "END:VCALENDAR", "",
+        ))
+        _, home_result, _ = self.calendar.write(self.engine, self.actor("owner"), "calendar.import", None,
+                                                self.mutation(71, ics=ics))
+        _, other_result, _ = self.calendar.write(self.engine, self.actor("foreign"), "calendar.import", None,
+                                                 self.mutation(72, ics=ics))
+        self.assertEqual((home_result["created"], other_result["created"]), (1, 1))
+        with self.engine.connect() as connection:
+            counts = connection.exec_driver_sql("SELECT household_id,count(*) FROM items WHERE kind='event' GROUP BY household_id ORDER BY household_id").all()
+        self.assertEqual([(row[0], row[1]) for row in counts], [("home", 1), ("other", 1)])
 
     def test_short_notice_does_not_claim_the_event_is_fifteen_minutes_away(self):
         event = self.create_event(datetime.now(timezone.utc) + timedelta(minutes=5), suffix=9)
