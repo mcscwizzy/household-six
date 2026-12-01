@@ -106,6 +106,19 @@ button:disabled { opacity:.65; cursor:default; }
 .recipe-scale { max-width:170px; margin-top:10px; }
 .recipe-instructions { white-space:pre-wrap; overflow-wrap:anywhere; }
 .recipe-ingredients { padding-inline-start:22px; }
+.recipe-card.is-cooking > :not([data-cooking-panel]) { display:none !important; }
+.recipes-view.cooking-open > .greeting, .recipes-view.cooking-open > .recipe-filters,
+.recipes-view.cooking-open > .empty { display:none !important; }
+#recipe-list.cooking-open > .recipe-card:not(.is-cooking) { display:none !important; }
+.recipe-card .recipe-cooking { padding:0; margin:0; box-shadow:none; border:0; background:transparent; }
+.recipe-cooking > .actions { align-items:center; justify-content:space-between; margin:0 0 12px; }
+.recipe-cooking h3 { margin:0; color:var(--forest); font-size:1.3rem; }
+.recipe-cooking h4 { margin:18px 0 8px; color:var(--forest); }
+.cooking-ingredients, .cooking-steps { display:grid; gap:8px; margin:8px 0 18px; padding:0; list-style:none; }
+.cooking-check-row { display:grid; grid-template-columns:44px minmax(0,1fr); align-items:center; gap:8px; min-height:48px; }
+.cooking-check-row input { width:24px; height:24px; accent-color:var(--sage); }
+.cooking-check-row span { overflow-wrap:anywhere; }
+.recipe-cooking[hidden] { display:none; }
 .ingredient-fields { display:grid; gap:6px; grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); align-items:end; border-bottom:1px solid var(--line); padding-block:10px; }
 @media(min-width:760px) { .meal-week { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @media(min-width:1210px) { .meal-week { grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; } .meal-day { padding:9px; } }

@@ -753,6 +753,28 @@ app.addEventListener('click', event => {
     const selected = recipeData.find(item => item.id === actions.recipePlan);
     if (selected) void openMeal({ recipe_id: selected.id, servings: selected.servings });
   }
+  if ('cookingOpen' in actions) {
+    const card = event.target.closest('.recipe-card');
+    const panel = card?.querySelector('[data-cooking-panel]');
+    if (card && panel) {
+      panel.hidden = false;
+      card.classList.add('is-cooking');
+      card.closest('.recipes-view')?.classList.add('cooking-open');
+      card.closest('#recipe-list')?.classList.add('cooking-open');
+      panel.querySelector('[data-cooking-close]')?.focus();
+    }
+  }
+  if ('cookingClose' in actions) {
+    const card = event.target.closest('.recipe-card');
+    const panel = card?.querySelector('[data-cooking-panel]');
+    if (card && panel) {
+      panel.hidden = true;
+      card.classList.remove('is-cooking');
+      card.closest('.recipes-view')?.classList.remove('cooking-open');
+      card.closest('#recipe-list')?.classList.remove('cooking-open');
+      card.querySelector('[data-cooking-open]')?.focus();
+    }
+  }
   if ('mealArchive' in actions && domainDraft?.id && window.confirm('Remove this meal from the plan?')) {
     void saveDomain(`/api/meals/${encodeURIComponent(domainDraft.id)}`, 'DELETE',
       { expectedVersion: domainDraft.version }, 'Meal removed.', 'meals');
@@ -786,6 +808,13 @@ app.addEventListener('input', event => {
 });
 
 app.addEventListener('change', event => {
+  if (event.target.matches('input[data-cooking-step]')) {
+    const panel = event.target.closest('[data-cooking-panel]');
+    const total = panel.querySelectorAll('input[data-cooking-step]').length;
+    const complete = panel.querySelectorAll('input[data-cooking-step]:checked').length;
+    const progress = panel.querySelector('[data-cooking-progress]');
+    if (progress) progress.textContent = `${complete} of ${total} steps complete`;
+  }
   if (event.target.id === 'recipe-tag') {
     recipeTag = event.target.value;
     applyRecipeFilters();

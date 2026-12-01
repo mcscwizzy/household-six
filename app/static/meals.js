@@ -63,10 +63,11 @@ export function mealForm(draft, recipes, fallbackDay) {
 export function recipesView(recipes, canEdit, role, query = '', selectedTag = '') {
   const tags = [...new Set((recipes || []).flatMap(recipe => recipe.tags || []))].sort();
   const search = query.trim().toLocaleLowerCase();
+  const cooking = role !== 'display';
   const visible = recipe => (!search || [recipe.title, recipe.details, recipe.instructions,
     ...(recipe.tags || []), ...(recipe.ingredients || []).map(item => item.name)].join(' ').toLocaleLowerCase().includes(search))
     && (!selectedTag || (recipe.tags || []).includes(selectedTag));
-  return `<header class="greeting"><h1>Recipes</h1>${canEdit ? '<button class="primary" data-domain-open="recipe">New recipe</button>' : ''}</header>
+  return `<div class="recipes-view"><header class="greeting"><h1>Recipes</h1>${canEdit ? '<button class="primary" data-domain-open="recipe">New recipe</button>' : ''}</header>
     <div class="recipe-filters"><label class="field">Search recipes<input id="recipe-search" type="search" maxlength="80" value="${h(query)}" placeholder="Name, ingredient, or tag"></label>
       <label class="field">Tag<select id="recipe-tag"><option value="">All tags</option>${tags.map(tag => `<option value="${h(tag)}" ${tag === selectedTag ? 'selected' : ''}>${h(tag)}</option>`).join('')}</select></label></div>
     <div class="list" id="recipe-list">${recipes?.length ? recipes.map(recipe => `<details class="card domain-details recipe-card" data-recipe-id="${h(recipe.id)}"
@@ -83,13 +84,28 @@ export function recipesView(recipes, canEdit, role, query = '', selectedTag = ''
       ${recipe.instructions ? `<p class="recipe-instructions">${h(recipe.instructions)}</p>` : ''}
       <div class="actions">${role !== 'display' ? `<button class="secondary" data-recipe-favorite="${h(recipe.id)}" aria-pressed="${recipe.favorite ? 'true' : 'false'}"
         aria-label="${recipe.favorite ? 'Remove' : 'Add'} ${h(recipe.title)} ${recipe.favorite ? 'from' : 'to'} favorites">${recipe.favorite ? '★ Favorited' : '☆ Favorite'}</button>` : ''}
+      ${cooking && recipe.servings ? `<button class="secondary" data-cooking-open>Start cooking ${h(recipe.title)}</button>` : ''}
       ${canEdit ? `
         <button class="secondary" data-recipe-edit="${h(recipe.id)}" aria-label="Edit recipe ${h(recipe.title)}">Edit</button>
         ${recipe.servings ? `<button class="primary" data-recipe-plan="${h(recipe.id)}">Plan this recipe</button>` : ''}
       ` : ''}</div>
+      ${cooking && recipe.servings ? (() => {
+        const steps = (recipe.instructions || '').split(/\r?\n+/).map(step => step.trim()).filter(Boolean);
+        return `<section class="recipe-cooking" data-cooking-panel hidden aria-labelledby="cooking-title-${h(recipe.id)}">
+          <div class="actions"><h3 id="cooking-title-${h(recipe.id)}">Cooking mode</h3>
+            <button class="secondary" type="button" data-cooking-close>Exit cooking mode</button></div>
+          <p class="item-detail" data-cooking-progress role="status">0 of ${steps.length} steps complete</p>
+          <h4>Ingredients</h4><ul class="cooking-ingredients">${recipe.ingredients.map(item => `<li><label class="cooking-check-row">
+            <input type="checkbox" data-cooking-ingredient><span><span data-base-quantity="${h(item.quantity)}">${h(item.quantity)}</span>
+            ${h(item.unit)} ${h(item.name)}</span></label></li>`).join('')}</ul>
+          <h4>Instructions</h4>${steps.length ? `<ol class="cooking-steps">${steps.map(step => `<li><label class="cooking-check-row">
+            <input type="checkbox" data-cooking-step><span>${h(step)}</span></label></li>`).join('')}</ol>`
+            : '<p class="empty">No instructions saved for this recipe.</p>'}
+        </section>`;
+      })() : ''}
     </details>`).join('') : ''}</div>
     <p class="empty" id="recipe-empty" ${recipes?.length ? 'hidden' : ''}>No recipes saved yet.</p>
-    <p class="empty" id="recipe-no-results" hidden>No recipes match those filters.</p>`;
+    <p class="empty" id="recipe-no-results" hidden>No recipes match those filters.</p></div>`;
 }
 
 export function ingredientFields(item = {}) {
