@@ -243,6 +243,17 @@ def grocery_targets(connection, household, start, end):
     return totals
 
 
+def available_inventory(connection, household, as_of):
+    stock = {}
+    for item in statement(connection, """SELECT i.title AS name,s.quantity,s.unit FROM items i
+        JOIN inventory_stock s ON s.id=i.id AND s.household_id=i.household_id
+        WHERE i.household_id=:h AND i.kind='inventory' AND i.deleted_at IS NULL
+        AND (s.expires_on IS NULL OR s.expires_on>=:as_of)""", h=household, as_of=as_of).mappings():
+        key = json.dumps([item["name"].casefold(), item["unit"].casefold()], separators=(",", ":"))
+        stock[key] = stock.get(key, Decimal(0)) + Decimal(item["quantity"])
+    return stock
+
+
 def sync_groceries(connection, user, data):
     household, actor = user["household_id"], user["id"]
     start, end = week(parse_date(data.get("date")))
@@ -255,8 +266,13 @@ def sync_groceries(connection, user, data):
         JOIN items i ON i.id=gs.item_id AND i.household_id=gs.household_id AND i.kind='shopping'
         WHERE gs.household_id=:h AND gs.list_key=:list_key AND gs.week_start=:start""", **params).mappings()}
     totals = grocery_targets(connection, household, start, end)
+    stock = available_inventory(connection, household, today(user).isoformat())
+    for key, ingredient in totals.items():
+        ingredient["total"] = max(Decimal(0), ingredient["total"] - stock.get(key, Decimal(0)))
     result = {"created": 0, "updated": 0, "removed": 0}
     for key, ingredient in totals.items():
+        if ingredient["total"] <= 0:
+            continue
         amount = ingredient["total"].quantize(Decimal(".0001"), rounding=ROUND_HALF_UP) or Decimal(".0001")
         quantity = " ".join(filter(None, [format(amount.normalize(), "f"), ingredient["unit"]]))
         fields = {"title": ingredient["name"], "quantity": quantity, "category": ingredient["category"]}
