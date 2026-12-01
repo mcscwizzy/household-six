@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, habits, inventory, meals, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, habits, inventory, meals, permissions, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -720,6 +720,16 @@ def require_permission(user, permission):
 
 
 def write_permission(operation, role):
+    if operation == "devotional.progress":
+        return "reading.progress.self"
+    if operation == "devotional.note":
+        return "devotional.note.self"
+    if operation.startswith("devotional.plan.") or operation in {"devotional.create", "devotional.update", "devotional.archive"}:
+        return "devotional.manage"
+    if operation == "prayer.create":
+        return "prayer.create.self"
+    if operation in {"prayer.update", "prayer.answer", "prayer.archive"}:
+        return "prayer.manage.self" if role == "child" else "devotional.manage"
     if operation.startswith("calendar."):
         return "calendar.write"
     if operation == "chore.complete":
@@ -992,6 +1002,34 @@ for path, method, operation in (
     app.add_api_route("/api/budget" + path, budget_write, methods=[method], name=operation)
 
 
+@app.get("/api/devotional")
+def devotional_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "devotional.private.read")
+    return devotional.load(database.engine(DB_PATH), user)
+
+
+async def devotional_write(request: Request):
+    return await domain_write(request, devotional, "devotional")
+
+
+for path, method, operation in (
+    ("", "POST", "devotional.create"),
+    ("/{target}", "PUT", "devotional.update"),
+    ("/{target}", "DELETE", "devotional.archive"),
+    ("/plans", "POST", "devotional.plan.create"),
+    ("/plans/{target}", "PUT", "devotional.plan.update"),
+    ("/plans/{target}", "DELETE", "devotional.plan.archive"),
+    ("/progress", "POST", "devotional.progress"),
+    ("/notes", "POST", "devotional.note"),
+    ("/prayers", "POST", "prayer.create"),
+    ("/prayers/{target}", "PUT", "prayer.update"),
+    ("/prayers/{target}", "DELETE", "prayer.archive"),
+    ("/prayers/{target}/answer", "POST", "prayer.answer"),
+):
+    app.add_api_route("/api/devotional" + path, devotional_write, methods=[method], name=operation)
+
+
 async def property_care_write(request: Request):
     return await domain_write(request, property_care, "property-care")
 
@@ -1076,7 +1114,7 @@ app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="all
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",

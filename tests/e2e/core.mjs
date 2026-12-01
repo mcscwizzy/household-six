@@ -445,6 +445,45 @@ for (const engine of [chromium, webkit]) {
   screenshots.push(`${engine.name()}-budget.png`);
 
   await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=devotional]:visible').click();
+  await page.getByRole('heading', { name: 'Devotional & prayer' }).waitFor();
+  const devotionalTitle = `Family reading ${engine.name()}`;
+  await page.locator('#devotional-create input[name=title]').fill(devotionalTitle);
+  await page.locator('#devotional-create input[name=scriptureReference]').fill('Psalm 23:1–6');
+  await page.locator('#devotional-create textarea[name=content]').fill('A family supplied reflection.');
+  await page.getByRole('button', { name: 'Save reading', exact: true }).click();
+  const devotionalCard = page.locator('.devotional-card').filter({ hasText: devotionalTitle });
+  await devotionalCard.getByText('A family supplied reflection.').waitFor();
+  await devotionalCard.getByLabel('My private note').fill('A personal thought.');
+  await devotionalCard.getByRole('button', { name: 'Save my note' }).click();
+  await page.getByText('Private note saved.').waitFor();
+  const plan = page.locator('#reading-plan-create');
+  await plan.locator('input[name=title]').fill(`Two day plan ${engine.name()}`);
+  await plan.locator('input[name=reference1]').fill('Psalm 1');
+  await plan.locator('textarea[name=content1]').fill('Read the passage.');
+  await plan.locator('input[name=reference2]').fill('Psalm 2');
+  await plan.locator('textarea[name=content2]').fill('Discuss the passage.');
+  await plan.getByRole('button', { name: 'Save reading plan' }).click();
+  const planCard = page.locator('.devotional-card').filter({ hasText: `Two day plan ${engine.name()}` });
+  await planCard.getByText('Psalm 1', { exact: false }).waitFor();
+  await planCard.locator('button[data-reading-progress]').first().click();
+  await page.getByText('Reading marked complete.').waitFor();
+  await page.locator('#prayer-create input[name=title]').fill(`Safe travels ${engine.name()}`);
+  await page.locator('#prayer-create textarea[name=details]').fill('Keep our family safe.');
+  await page.getByRole('button', { name: 'Add prayer request' }).click();
+  const prayerCard = page.locator('.devotional-card').filter({ hasText: `Safe travels ${engine.name()}` });
+  await prayerCard.getByRole('button', { name: 'Mark answered' }).click();
+  await page.getByText('Prayer response saved.').waitFor();
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} devotional overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-devotional.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-devotional.png`);
+
+  await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=shopping]:visible').click();
   await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);

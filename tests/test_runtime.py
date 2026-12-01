@@ -599,3 +599,56 @@ class RuntimeTest(unittest.TestCase):
             csv = response.read().decode()
         self.assertIn("Paycheck", csv)
         self.assertIn("15.99", csv)
+
+    def test_devotional_http_scopes_private_readings_notes_and_prayer_actions(self):
+        owner, child, display = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        _, child_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child", "role": "child", "password": password,
+        })
+        _, display_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Display", "username": "display", "role": "display", "password": password,
+        })
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
+
+        def write(client, auth, path, fields):
+            return self.request(client, path, {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())})
+
+        self.assertEqual(self.request(display, "/api/devotional")[0], 403)
+        family = write(owner, owner_auth, "/api/devotional", {
+            "title": "Family reading", "scriptureReference": "Psalm 23", "content": "User supplied reflection.", "visibility": "family",
+        })[1]
+        private = write(owner, owner_auth, "/api/devotional", {
+            "title": "Private reading", "scriptureReference": "James 1:5", "content": "Private words.", "visibility": "private",
+        })[1]
+        self.assertEqual(write(child, child_auth, "/api/devotional", {
+            "title": "Not allowed", "scriptureReference": "John 1:1", "content": "Text", "visibility": "family",
+        })[0], 403)
+        self.assertEqual([item["id"] for item in self.request(child, "/api/devotional")[1]["devotionals"]], [family["id"]])
+
+        plan_status, plan = write(owner, owner_auth, "/api/devotional/plans", {
+            "title": "Two days", "startOn": "2026-12-01", "visibility": "family",
+            "days": [{"scriptureReference": "Psalm 1", "content": "Read."}, {"scriptureReference": "Psalm 2", "content": "Reflect."}],
+        })
+        self.assertEqual(plan_status, 201)
+        status, progress = write(child, child_auth, "/api/devotional/progress", {
+            "planId": plan["id"], "dayNumber": 1, "completed": True,
+        })
+        self.assertEqual((status, progress["completed"]), (200, True))
+        status, note = write(child, child_auth, "/api/devotional/notes", {
+            "planDayId": plan["days"][0]["id"], "note": "My private note.",
+        })
+        self.assertEqual((status, note["note"]), (200, "My private note."))
+        self.assertEqual(self.request(owner, "/api/devotional")[1]["notes"], [])
+
+        status, request = write(child, child_auth, "/api/devotional/prayers", {
+            "title": "Safe travels", "details": "Please pray for us.", "visibility": "family",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request(owner, "/api/devotional")[1]["prayers"][0]["id"], request["id"])
+        answer = write(owner, owner_auth, f"/api/devotional/prayers/{request['id']}/answer", {
+            "expectedVersion": request["version"], "answeredOn": "2026-11-30", "answerNote": "Home safely.",
+        })
+        self.assertEqual((answer[0], answer[1]["answeredOn"]), (200, "2026-11-30"))
