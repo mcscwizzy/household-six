@@ -26,6 +26,15 @@ MAX_BATCH = 100
 MAX_ATTEMPTS = 5
 MAX_ACTIVE_HOUSEHOLD_REMINDERS = 200
 MAX_ACTIVE_PERSONAL_REMINDERS = 20
+BUDGET_BILL_SOURCE_PREFIX = "budget.bill:"
+BUDGET_BILL_CATEGORY = "budget.obligation"
+
+
+def _public_category(record):
+    """Expose bill-source reminders distinctly while retaining the v020 DB allowlist."""
+    if str(record.get("source_key") or "").startswith(BUDGET_BILL_SOURCE_PREFIX):
+        return BUDGET_BILL_CATEGORY
+    return record["category"]
 
 
 def _require(actor, permission, message):
@@ -136,7 +145,7 @@ def _advance_occurrence(due, now, recurrence, interval, tz_name):
 
 def _serialize_reminder(record):
     return {"id": record["id"], "title": record["title"], "body": record["body"],
-            "category": record["category"], "dueAt": record["due_at"],
+            "category": _public_category(record), "dueAt": record["due_at"],
             "recurrence": record["recurrence"], "interval": record["interval_count"],
             "memberIds": json.loads(record["member_ids"]), "state": record["state"],
             "version": record["version"], "createdBy": record["created_by"],
@@ -520,7 +529,8 @@ def process_due(database, *, now=None, limit=100):
                             ON CONFLICT(reminder_id,user_id,occurrence_at) DO NOTHING""",
                             id=str(uuid.uuid4()), household=job["household_id"], user=recipient,
                             reminder=job["id"], occurrence=occurrence, available=_iso(available),
-                            category=job["category"], title=job["title"], body=job["body"])
+                            category=_public_category(job),
+                            title=job["title"], body=job["body"])
                         created_for_job += max(0, inserted.rowcount)
                     if job["source_key"] and job["source_key"].startswith("calendar.event:"):
                         from app.calendar_service import sync_event_reminder

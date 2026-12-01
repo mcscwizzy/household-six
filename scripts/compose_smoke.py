@@ -32,6 +32,7 @@ MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
 VEHICLE_NICKNAME = f"compose-vehicle-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
 ALLOWANCE_NOTE = f"compose-allowance-{RUN_ID}"
+BUDGET_BILL_TITLE = f"compose-bill-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
 INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
@@ -124,6 +125,12 @@ def create_and_complete():
     _, allowance_schedule = request("/api/allowance/schedules", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "memberId": child["id"],
         "amount": "3.25", "note": ALLOWANCE_NOTE, "recurrence": "weekly", "startDate": today,
+    })
+    bill_due = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                + timedelta(days=10)).isoformat()
+    _, budget_bill = request("/api/budget/bills", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": BUDGET_BILL_TITLE,
+        "category": "Utilities", "amount": "42.50", "dueOn": bill_due, "frequency": "monthly",
     })
     _, habit = request("/api/habits", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": HABIT_TITLE,
@@ -241,7 +248,9 @@ def create_and_complete():
         raise AssertionError("vehicle service schedule was not saved")
     if allowance_schedule["amountCents"] != 325 or allowance_schedule["nextDue"] != today:
         raise AssertionError("scheduled allowance credit was not saved")
-    print(f"Created disposable planner records, scheduled allowance, low-stock inventory item, maintenance and vehicle schedules, document and reminder: {TITLE}")
+    if budget_bill["title"] != BUDGET_BILL_TITLE:
+        raise AssertionError("budget obligation was not saved")
+    print(f"Created disposable planner records, scheduled allowance, budget obligation, low-stock inventory item, maintenance and vehicle schedules, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -265,6 +274,11 @@ def verify_persisted():
     schedule = next((item for item in allowance_state["schedules"] if item["note"] == ALLOWANCE_NOTE), None)
     if not schedule or schedule["nextDue"] != expected_next_date:
         raise AssertionError("scheduled allowance did not advance its date after restart")
+    budget_month = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().strftime("%Y-%m")
+    _, budget_state = request(f"/api/budget?month={budget_month}")
+    if not any(item["title"] == BUDGET_BILL_TITLE and item["amountCents"] == 4250
+               for item in budget_state["bills"]):
+        raise AssertionError("budget obligation did not survive the container restart")
     _, response = request("/api/items?kind=task")
     found = next((item for item in response["items"] if item["title"] == TITLE), None)
     if not found or found["completed"] != 1:
@@ -329,6 +343,11 @@ def verify_persisted():
                               and reminder["title"] == f"Upcoming event: {CALENDAR_TITLE}"), None)
     if not calendar_reminder or calendar_reminder["memberIds"] != [me["user"]["id"]]:
         raise AssertionError("household-local calendar reminder did not survive restart with adult-only scope")
+    bill_reminder = next((reminder for reminder in reminder_state["reminders"]
+                          if reminder["category"] == "budget.obligation"
+                          and reminder["title"] == f"Bill due: {BUDGET_BILL_TITLE}"), None)
+    if not bill_reminder or bill_reminder["memberIds"] != [me["user"]["id"]]:
+        raise AssertionError("budget obligation reminder did not survive restart with adult-only scope")
     expiry_reminder = next((reminder for reminder in reminder_state["reminders"]
                             if reminder["category"] == "inventory.expiration"
                             and reminder["title"] == f"Inventory expires today: {INVENTORY_TITLE}"), None)
@@ -359,6 +378,9 @@ def verify_persisted():
     request_with(CHILD_CLIENT, "/api/login", "POST", {
         "username": CHILD_USERNAME, "password": CHILD_PASSWORD,
     })
+    _, child_reminder_state = request_with(CHILD_CLIENT, "/api/notifications")
+    if any(item["category"] == "budget.obligation" for item in child_reminder_state["reminders"]):
+        raise AssertionError("budget obligation reminder leaked into the child reminder list")
     deadline = time.monotonic() + 12
     announcement_notice = None
     while time.monotonic() < deadline:
@@ -390,7 +412,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, exact-once allowance credit, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
+    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
 
 
 if __name__ == "__main__":

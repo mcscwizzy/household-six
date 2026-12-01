@@ -7,6 +7,8 @@ const categories = [
   ['vehicle', 'Vehicle maintenance'], ['reward.approval', 'Reward approval'],
   ['announcement', 'Announcement'],
 ];
+const categoryLabel = category => category === 'budget.obligation' ? 'Budget obligation'
+  : (categories.find(([id]) => id === category) || ['', category])[1];
 
 function dateTime(value) {
   const date = new Date(value);
@@ -28,13 +30,13 @@ export function notificationsView(data, role, members, memberId) {
   const active = members.filter(member => !member.disabled_at && member.role !== 'display');
   const allowedMembers = personal ? active.filter(member => member.id === memberId) : active;
   const notifications = data.notifications?.length ? data.notifications.map(item => `<article class="card notification-row ${item.readAt ? 'read' : 'unread'}">
-    <div class="item-main"><span class="badge">${h((categories.find(([id]) => id === item.category) || ['', item.category])[1])}</span>
+    <div class="item-main"><span class="badge">${h(categoryLabel(item.category))}</span>
       <strong>${h(item.title)}</strong>${item.body ? `<p class="item-detail">${h(item.body)}</p>` : ''}
       <span class="item-detail">Available ${h(dateTime(item.availableAt))}</span></div>
     ${item.readAt ? '<span class="badge">Read</span>' : `<button class="secondary" type="button" data-notification-read="${h(item.id)}">Mark read</button>`}
   </article>`).join('') : '<p class="empty">You have no notifications.</p>';
   const reminders = data.reminders?.length ? data.reminders.map(reminder => `<article class="card row notification-row">
-    <div class="item-main"><strong>${h(reminder.title)}</strong><span class="badge">${h((categories.find(([id]) => id === reminder.category) || ['', reminder.category])[1])}</span>
+    <div class="item-main"><strong>${h(reminder.title)}</strong><span class="badge">${h(categoryLabel(reminder.category))}</span>
       <span class="item-detail">${h(dateTime(reminder.dueAt))} · ${h(reminder.recurrence)}${reminder.interval > 1 ? ` every ${reminder.interval}` : ''}</span>
       <span class="item-detail">For ${h(reminder.memberIds.map(id => active.find(member => member.id === id)?.display_name || 'Household member').join(', '))}</span></div>
     ${adult || reminder.createdBy === memberId ? `<button class="secondary" type="button" data-reminder-cancel="${h(reminder.id)}" data-version="${reminder.version}">Cancel</button>` : ''}

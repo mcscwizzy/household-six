@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_LIVE") == "1", "requires loopback sockets")
@@ -966,6 +966,22 @@ class RuntimeTest(unittest.TestCase):
         status, budget = self.request(owner, url)
         self.assertEqual((status, budget["summary"]["surplusCents"]), (200, 123406))
         self.assertEqual(self.request(child, "/api/budget/export?month=2026-11")[0], 403)
+        bill_status, bill = self.request(owner, "/api/budget/bills", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Private utility bill", "category": "Utilities", "amount": "42.50",
+            "dueOn": (date.today() + timedelta(days=2)).isoformat(), "frequency": "monthly",
+        })
+        self.assertEqual(bill_status, 201)
+        owner_notifications = self.request(owner, "/api/notifications")[1]
+        child_notifications = self.request(child, "/api/notifications")[1]
+        self.assertTrue(any(item["category"] == "budget.obligation" for item in owner_notifications["reminders"]))
+        self.assertFalse(any(item["category"] == "budget.obligation" for item in child_notifications["reminders"]))
+        rejected = self.request(owner, "/api/reminders", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Manual private reminder", "category": "budget.obligation",
+            "dueAt": (date.today() + timedelta(days=2)).isoformat() + "T09:00:00+00:00",
+        })
+        self.assertEqual(rejected[0], 422)
         with owner.open(self.base + "/api/budget/export?month=2026-11", timeout=5) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("no-store", response.headers.get("Cache-Control", ""))

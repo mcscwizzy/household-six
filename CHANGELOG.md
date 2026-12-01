@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Active budget bills now create household-local 9 a.m. due reminders for active adults only. Bill create/edit/payment/archive reconciles the source job transactionally, and startup backfills existing active bills. The generated category cannot be created as a manual reminder.
 - Added migration 032 for server-stored Today dashboard section preferences. Owner, administrator, adult and child profiles can choose their own visible sections with expected-version and idempotent updates; display profiles cannot edit preferences, and settings are not cached offline.
 - Added migration 031 for recurring allowance credits. Adults can create and cancel weekly or monthly schedules; the local bounded worker posts exact-cent credits once, preserves monthly day anchors, and skips missed credits while a member is disabled. Existing allowance ledger rows remain untouched.
 - Added migration 030 for custom habit intervals. Members can schedule a habit every 2–52 days from a household-local start date; check-ins, scheduled streaks and source-linked 9 a.m. reminders follow the fixed anchor, and schedule edits/archive reconcile the reminder.

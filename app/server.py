@@ -725,6 +725,7 @@ def secure_cookie():
 @asynccontextmanager
 async def lifespan(_):
     await run_in_threadpool(migrate)
+    await run_in_threadpool(budget.reconcile_bill_reminders, database.engine(DB_PATH))
     stop = await run_in_threadpool(assistant.start_worker, database.engine(DB_PATH)) if assistant.enabled() else None
     reminder_stop = await run_in_threadpool(notifications.start_worker, database.engine(DB_PATH),
         on_delivery=lambda household: EVENTS.publish(household, {"kind": "notification", "action": "delivered"}))

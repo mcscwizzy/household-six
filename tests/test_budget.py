@@ -1,10 +1,12 @@
 """Exact-currency household budgets and adult-only authorization."""
 import importlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from app import database
+from app import notifications
 
 
 class BudgetTest(unittest.TestCase):
@@ -18,7 +20,7 @@ class BudgetTest(unittest.TestCase):
         database.migrate(self.path)
         self.engine = database.engine(self.path)
         with self.engine.begin() as con:
-            con.exec_driver_sql("INSERT INTO households(id,name) VALUES('home','Home'),('other','Other')")
+            con.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('home','Home','UTC'),('other','Other','UTC')")
             con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
                 VALUES('owner','home','owner','unused','Owner','owner'),
                       ('adult','home','adult','unused','Adult','adult'),
@@ -83,6 +85,90 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(first[1], replay[1])
         self.assertFalse(replay[1]["active"])
         self.assertEqual(len(self.budget.load(self.engine, self.actor(), "2026-11")["billPayments"]), 1)
+
+    def test_bill_creates_household_scoped_adult_only_due_reminder(self):
+        bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
+            self.mutation(14, title="Electric service", category="Utilities", amount="80.25",
+                          dueOn="2026-12-02", frequency="monthly"))[1]
+        owner_reminders = notifications.load(self.engine, self.actor(), now="2026-12-01T00:00:00+00:00")["reminders"]
+        reminder = owner_reminders[0]
+        self.assertEqual(reminder["category"], "budget.obligation")
+        self.assertEqual(reminder["title"], "Bill due: Electric service")
+        with self.engine.connect() as con:
+            source = con.exec_driver_sql("""SELECT household_id,source_key,source_signature,due_at,member_ids,body
+                FROM scheduled_reminders WHERE source_key=?""", (f"budget.bill:{bill['id']}",)).mappings().one()
+        self.assertEqual(source["household_id"], "home")
+        self.assertEqual(source["source_signature"], "date:2026-12-02")
+        self.assertEqual(source["due_at"], "2026-12-02T09:00:00+00:00")
+        self.assertEqual(set(json.loads(source["member_ids"])), {"owner", "adult"})
+        self.assertNotIn("80.25", source["body"])
+        self.assertEqual(notifications.load(self.engine, self.actor("child"))["reminders"], [])
+        with self.assertRaises(notifications.DomainError) as display_denied:
+            notifications.load(self.engine, self.actor("display"))
+        self.assertEqual(display_denied.exception.status, 403)
+
+    def test_bill_reminder_tracks_edit_and_recurring_payment_then_archive_cancels(self):
+        bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
+            self.mutation(15, title="Water", category="Utilities", amount="30.00",
+                          dueOn="2026-12-31", frequency="monthly"))[1]
+        edited = self.budget.write(self.engine, self.actor(), "budget.bill.update", bill["id"],
+            self.mutation(16, expectedVersion=1, title="Water bill", category="Utilities", amount="31.00",
+                          dueOn="2027-01-31", frequency="monthly"))[1]
+        reminder_key = f"budget.bill:{bill['id']}"
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT due_at,source_signature,title,state FROM scheduled_reminders WHERE source_key=?",
+                                           (reminder_key,)).mappings().one()
+        self.assertEqual(reminder["due_at"], "2027-01-31T09:00:00+00:00")
+        self.assertEqual(reminder["source_signature"], "date:2027-01-31")
+        self.assertEqual(reminder["title"], "Bill due: Water bill")
+        paid = self.budget.write(self.engine, self.actor(), "budget.bill.pay", bill["id"],
+            self.mutation(17, expectedVersion=edited["version"], paidOn="2027-01-30", amount="31.00"))[1]
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT due_at,source_signature,state FROM scheduled_reminders WHERE source_key=?",
+                                           (reminder_key,)).mappings().one()
+        self.assertEqual(reminder["due_at"], "2027-02-28T09:00:00+00:00")
+        self.assertEqual(reminder["source_signature"], f"date:{paid['dueOn']}")
+        archived = self.budget.write(self.engine, self.actor(), "budget.bill.archive", bill["id"],
+            self.mutation(18, expectedVersion=paid["version"]))[1]
+        self.assertFalse(archived["active"])
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT source_signature,state FROM scheduled_reminders WHERE source_key=?",
+                                           (reminder_key,)).mappings().one()
+        self.assertIsNone(reminder["source_signature"])
+        self.assertEqual(reminder["state"], "cancelled")
+
+    def test_bill_reminder_delivery_is_adult_only_and_generated_category_is_not_user_creatable(self):
+        self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
+            self.mutation(19, title="Insurance", category="Home", amount="90.00",
+                          dueOn="2026-12-02", frequency="once"))
+        delivered = notifications.process_due(self.engine, now="2026-12-02T09:00:01+00:00")
+        self.assertEqual(delivered["notificationsCreated"], 2)
+        owner_inbox = notifications.load(self.engine, self.actor(), now="2026-12-02T10:00:00+00:00")
+        adult_inbox = notifications.load(self.engine, self.actor("adult"), now="2026-12-02T10:00:00+00:00")
+        child_inbox = notifications.load(self.engine, self.actor("child"), now="2026-12-02T10:00:00+00:00")
+        self.assertEqual(owner_inbox["notifications"][0]["category"], "budget.obligation")
+        self.assertEqual(adult_inbox["notifications"][0]["title"], "Bill due: Insurance")
+        self.assertEqual(child_inbox["notifications"], [])
+        with self.assertRaises(self.budget.DomainError) as rejected:
+            notifications.create_reminder(self.engine, self.actor(), {
+                **self.mutation(20), "title": "Private bill", "category": "budget.obligation",
+                "dueAt": "2026-12-02T10:00:00+00:00",
+            })
+        self.assertEqual(rejected.exception.status, 422)
+
+    def test_startup_reconciliation_backfills_existing_active_bills_without_duplicates(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO budget_bills
+                (id,household_id,title,category,amount_cents,due_on,frequency,created_by)
+                VALUES('before-reminders','home','Existing power bill','Utilities',7300,'2026-12-05','monthly','owner')""")
+        self.budget.reconcile_bill_reminders(self.engine)
+        self.budget.reconcile_bill_reminders(self.engine)
+        with self.engine.connect() as con:
+            sources = con.exec_driver_sql("""SELECT source_key,source_signature,due_at
+                FROM scheduled_reminders WHERE source_key='budget.bill:before-reminders'""").mappings().all()
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["source_signature"], "date:2026-12-05")
+        self.assertEqual(sources[0]["due_at"], "2026-12-05T09:00:00+00:00")
 
     def test_savings_deposits_are_idempotent_and_cannot_exceed_goal(self):
         goal = self.budget.write(self.engine, self.actor(), "budget.goal.create", None,

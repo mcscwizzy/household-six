@@ -6,7 +6,7 @@ import io
 import re
 import uuid
 
-from app import permissions
+from app import notifications, permissions
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
 MAX_CENTS = 999_999_999
@@ -167,6 +167,37 @@ def _bill_json(record):
             "frequency": record["frequency"], "version": record["version"], "active": bool(record["active"])}
 
 
+def _sync_bill_reminder(connection, user, bill):
+    household = row(connection, "SELECT timezone FROM households WHERE id=:household",
+                     household=user["household_id"])
+    if not household:
+        raise DomainError(404, "This household profile was not found.")
+    actor = {"id": user["id"], "household_id": user["household_id"], "timezone": household["timezone"]}
+    # The v020 reminder category CHECK predates budget alerts; the public category is
+    # derived from this source key without rebuilding the reminder/notification tables.
+    notifications.sync_date_reminder(
+        connection, actor, key=f"budget.bill:{bill['id']}", category="maintenance",
+        title=f"Bill due: {bill['title']}",
+        body="A household bill is due. Review the obligation in Budget.",
+        local_date=bill["due_on"] if bill["active"] else None,
+        recipient_roles=ADULT_ROLES,
+    )
+
+
+def reconcile_bill_reminders(database):
+    """Backfill and refresh source reminders for active bills during app startup."""
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        bills = statement(connection, """SELECT b.*,b.created_by actor_id,h.timezone
+            FROM budget_bills b JOIN households h ON h.id=b.household_id
+            WHERE b.active=1 ORDER BY b.household_id,b.id""").mappings().all()
+        for bill in bills:
+            actor = {"id": bill["actor_id"], "household_id": bill["household_id"], "role": "owner"}
+            _sync_bill_reminder(connection, actor, dict(bill))
+        connection.commit()
+    return len(bills)
+
+
 def _goal_json(record):
     return {"id": record["id"], "title": record["title"], "targetCents": record["target_cents"],
             "savedCents": record["saved_cents"], "targetDate": record["target_date"],
@@ -223,9 +254,12 @@ def write(database, user, operation, target, data):
                 statement(connection, """INSERT INTO budget_bills(id,household_id,title,category,amount_cents,due_on,
                     frequency,created_by) VALUES(:id,:h,:title,:category,:amount,:due,:frequency,:actor)""",
                     id=entity, h=household, actor=actor, **fields)
+                current = row(connection, "SELECT * FROM budget_bills WHERE id=:id AND household_id=:h",
+                              id=entity, h=household)
+                _sync_bill_reminder(connection, user, dict(current))
                 mutation.finish(entity, 1)
                 connection.commit()
-                return 201, _bill_json(_bill(connection, user, entity)), entity
+                return 201, _bill_json(dict(current)), entity
             bill = _bill(connection, user, target, active=operation != "budget.bill.archive" and not mutation.replay_id)
             if mutation.replay_id:
                 return 200, _bill_json(bill), None
@@ -265,10 +299,12 @@ def write(database, user, operation, target, data):
                               due=next_due, version=version, h=household, id=target)
             else:
                 raise DomainError(404, "This budget operation was not found.")
+            current = dict(row(connection, "SELECT * FROM budget_bills WHERE id=:id AND household_id=:h",
+                               id=target, h=household))
+            _sync_bill_reminder(connection, user, current)
             mutation.finish(target, version)
             connection.commit()
-            current = row(connection, "SELECT * FROM budget_bills WHERE id=:id AND household_id=:h", id=target, h=household)
-            return 200, _bill_json(dict(current)), target
+            return 200, _bill_json(current), target
 
         if operation == "budget.expense.create":
             if mutation.replay_id:

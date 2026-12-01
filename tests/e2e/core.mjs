@@ -636,6 +636,16 @@ for (const engine of [chromium, webkit]) {
   const billCard = page.locator('.main .list article.card.domain-row').filter({ hasText: `Electric ${engine.name()}` });
   await billCard.getByRole('button', { name: 'Record payment' }).click();
   await page.getByText('Bill payment recorded.').waitFor();
+  const nextObligationDate = new Date(`${localToday}T12:00:00`);
+  nextObligationDate.setDate(nextObligationDate.getDate() + 3);
+  const nextObligationDay = [nextObligationDate.getFullYear(), String(nextObligationDate.getMonth() + 1).padStart(2, '0'),
+    String(nextObligationDate.getDate()).padStart(2, '0')].join('-');
+  await page.locator('#budget-bill-form input[name=title]').fill(`Water ${engine.name()}`);
+  await page.locator('#budget-bill-form input[name=category]').fill('Utilities');
+  await page.locator('#budget-bill-form input[name=amount]').fill('28.00');
+  await page.locator('#budget-bill-form input[name=dueOn]').fill(nextObligationDay);
+  await page.getByRole('button', { name: 'Save bill' }).click();
+  await page.getByText(`Water ${engine.name()}`, { exact: true }).waitFor();
   await page.locator('details[data-panel="budget-expenses"] summary').click();
   await page.locator('#budget-expense-form input[name=date]').fill(localToday);
   await page.locator('#budget-expense-form input[name=category]').fill('Food');
@@ -896,6 +906,8 @@ for (const engine of [chromium, webkit]) {
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=notifications]:visible').click();
   await page.getByRole('heading', { name: 'Reminders & notifications' }).waitFor();
+  await page.getByText('Budget obligation', { exact: true }).first().waitFor();
+  await page.getByText(`Bill due: Water ${engine.name()}`, { exact: true }).waitFor();
   const reminderTitle = `Browser reminder ${engine.name()}`;
   const reminderForm = page.locator('#reminder-form');
   await reminderForm.locator('input[name=title]').fill(reminderTitle);
