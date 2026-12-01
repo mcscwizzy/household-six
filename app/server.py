@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, calendar_service, chores, dashboard, database, habits, inventory, meals, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, habits, inventory, meals, permissions, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -748,6 +748,8 @@ def write_permission(operation, role):
         return "maintenance.manage"
     if operation.startswith("vehicle."):
         return "vehicles.manage"
+    if operation.startswith("budget."):
+        return "budget.manage"
     if operation.startswith("meal.") or operation.startswith("recipe."):
         return "meals.manage"
     if operation.startswith("six."):
@@ -951,6 +953,45 @@ def vehicles_read(request: Request):
     return property_care.load(database.engine(DB_PATH), user)
 
 
+@app.get("/api/budget")
+def budget_read(request: Request, month: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "budget.read")
+    return budget.load(database.engine(DB_PATH), user, month)
+
+
+@app.get("/api/budget/export")
+def budget_export(request: Request, month: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "budget.read")
+    content = budget.csv_export(database.engine(DB_PATH), user, month)
+    return Response(content, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="household-budget.csv"',
+                             "Cache-Control": "no-store, private"})
+
+
+async def budget_write(request: Request):
+    return await domain_write(request, budget, "budget")
+
+
+for path, method, operation in (
+    ("/income", "POST", "budget.income.record"),
+    ("/bills", "POST", "budget.bill.create"),
+    ("/bills/{target}", "PUT", "budget.bill.update"),
+    ("/bills/{target}", "DELETE", "budget.bill.archive"),
+    ("/bills/{target}/pay", "POST", "budget.bill.pay"),
+    ("/expenses", "POST", "budget.expense.create"),
+    ("/targets", "POST", "budget.target.create"),
+    ("/targets/{target}", "PUT", "budget.target.update"),
+    ("/targets/{target}", "DELETE", "budget.target.archive"),
+    ("/goals", "POST", "budget.goal.create"),
+    ("/goals/{target}", "PUT", "budget.goal.update"),
+    ("/goals/{target}", "DELETE", "budget.goal.archive"),
+    ("/goals/{target}/deposit", "POST", "budget.goal.deposit"),
+):
+    app.add_api_route("/api/budget" + path, budget_write, methods=[method], name=operation)
+
+
 async def property_care_write(request: Request):
     return await domain_write(request, property_care, "property-care")
 
@@ -1035,7 +1076,7 @@ app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="all
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",

@@ -2,7 +2,7 @@
 
 **Your household. Your hardware. Your data.**
 
-Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chore and reward approvals, meal planning, shared shopping and pantry inventory, announcements, habits, allowance, a read-only display, household member administration, home maintenance and vehicle service records. Six and private MCP are optional.
+Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chore and reward approvals, meal planning, shared shopping and pantry inventory, announcements, habits, allowance, a read-only display, household member administration, home maintenance, vehicle service records and an adult-only manual budget. Six and private MCP are optional.
 
 See [implementation status](IMPLEMENTATION_STATUS.md) and the [feature matrix](docs/FEATURE_PARITY.md) for tested workflows and the remaining product backlog.
 
@@ -89,6 +89,6 @@ Uvicorn serves the FastAPI application. SQLAlchemy configures local SQLite conne
 
 `requirements.lock` pins and hashes the runtime dependency tree for Python 3.12. `requirements-optional.lock` also includes the MCP SDK. Browser test dependencies are installed with `npm ci`. Set `HOUSEHOLD_SIX_LIVE=1` when running the test suite on a machine that can bind a loopback socket.
 
-The v1.0 release candidate has not been prepared. Invitations, parent PIN/shared-device switching, secure household document storage, emergency records, budgeting, devotional and prayer tracking, photo albums, a durable general reminder scheduler, expanded offline viewing and several planner/calendar integrations remain incomplete. Physical NAS and iPhone acceptance have not been performed. Do not treat the current branch as a production release.
+The v1.0 release candidate has not been prepared. Invitations, parent PIN/shared-device switching, secure household document storage, emergency records, devotional and prayer tracking, photo albums, a durable general reminder scheduler, expanded offline viewing and several planner/calendar integrations remain incomplete. The budget is a manual adult-only module and has no institution integrations. Physical NAS and iPhone acceptance have not been performed. Do not treat the current branch as a production release.
 
 See [implementation status](IMPLEMENTATION_STATUS.md), [known limitations](docs/KNOWN_LIMITATIONS.md), [architecture](docs/ARCHITECTURE.md), and [ADR 0001](docs/adr/0001-approved-runtime-and-data-store.md).

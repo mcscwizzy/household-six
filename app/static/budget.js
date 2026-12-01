@@ -1,0 +1,96 @@
+import { escapeHtml as h } from './html.js';
+
+const currency = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' });
+const dollars = cents => currency.format((Number(cents) || 0) / 100);
+const amount = cents => `${Math.trunc(cents / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
+
+function monthSelect(data) {
+  return `<label class="field budget-month">Month<input id="budget-month" type="month" value="${h(data?.month || '')}"></label>`;
+}
+
+function panel(title, content, id) {
+  return `<details class="card domain-details" data-panel="budget-${id}"><summary>${h(title)}</summary><div class="list">${content}</div></details>`;
+}
+
+export function budgetView(data) {
+  const summary = data?.summary || {};
+  const incomeForm = `<form class="form form-card budget-form" id="budget-income-form">
+    <h3>Record monthly income</h3>
+    <input type="hidden" name="month" value="${h(data?.month || '')}">
+    <label class="field">Source<input name="source" maxlength="100" required></label>
+    <label class="field">Amount in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label>
+    <button class="primary">Add income</button></form>`;
+  const billForm = `<form class="form form-card budget-form" id="budget-bill-form">
+    <h3>Add recurring bill or obligation</h3>
+    <label class="field">Name<input name="title" maxlength="100" required></label>
+    <label class="field">Category<input name="category" maxlength="60" required placeholder="Utilities"></label>
+    <label class="field">Amount in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label>
+    <label class="field">Next due<input name="dueOn" type="date" required></label>
+    <label class="field">Repeats<select name="frequency"><option value="monthly">Monthly</option><option value="yearly">Yearly</option><option value="once">One time</option></select></label>
+    <button class="primary">Save bill</button></form>`;
+  const expenseForm = `<form class="form form-card budget-form" id="budget-expense-form">
+    <h3>Record an expense</h3><label class="field">Date<input name="date" type="date" required></label>
+    <label class="field">Category<input name="category" maxlength="60" required placeholder="Food"></label>
+    <label class="field">Description<input name="description" maxlength="180" required></label>
+    <label class="field">Amount in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label>
+    <button class="primary">Add expense</button></form>`;
+  const targetForm = `<form class="form form-card budget-form" id="budget-target-form">
+    <h3>Set a monthly target</h3><input type="hidden" name="month" value="${h(data?.month || '')}">
+    <label class="field">Category<input name="category" maxlength="60" required></label>
+    <label class="field">Target in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label>
+    <button class="primary">Save target</button></form>`;
+  const goalForm = `<form class="form form-card budget-form" id="budget-goal-form">
+    <h3>Create a savings goal</h3><label class="field">Goal<input name="title" maxlength="100" required></label>
+    <label class="field">Target in USD<input name="targetAmount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label>
+    <label class="field">Target date<input name="targetDate" type="date"></label>
+    <label class="field">Notes<textarea name="notes" maxlength="500"></textarea></label>
+    <button class="primary">Save goal</button></form>`;
+  return `<header class="greeting"><div><div class="eyebrow">Private household finances</div><h1>Budget</h1>
+    <p class="subtle">Manual records only. Allowance remains separate.</p></div>
+    <a class="secondary button-link" href="/api/budget/export?month=${encodeURIComponent(data?.month || '')}">Export month as CSV</a></header>
+    <div class="budget-period">${monthSelect(data)}</div>
+    <section class="budget-summary" aria-label="Monthly summary">
+      <article class="card"><span class="item-detail">Income</span><strong>${dollars(summary.incomeCents)}</strong></article>
+      <article class="card"><span class="item-detail">Planned bills</span><strong>${dollars(summary.billCents)}</strong></article>
+      <article class="card"><span class="item-detail">Expenses</span><strong>${dollars(summary.expenseCents)}</strong></article>
+      <article class="card"><span class="item-detail">Surplus / deficit</span><strong>${dollars(summary.surplusCents)}</strong></article>
+    </section>
+    ${panel('Monthly income', `${incomeForm}${data?.income?.length ? data.income.map(entry => `<article class="card row dashboard-shopping"><span>${h(entry.source)}</span><strong>${dollars(entry.amountCents)}</strong></article>`).join('') : '<p class="empty">No income recorded for this month.</p>'}`, 'income')}
+    ${panel('Bills and upcoming obligations', `${billForm}${data?.bills?.length ? data.bills.map(bill => `<article class="card domain-row">
+      <div class="actions"><strong>${h(bill.title)}</strong><span class="badge">${dollars(bill.amountCents)} · ${h(bill.frequency)}</span></div>
+      <p class="item-detail">${h(bill.category)} · Due ${h(bill.dueOn)}</p>
+      <div class="actions"><button class="secondary" data-budget-bill-pay="${h(bill.id)}">Record payment</button>
+      <button class="secondary danger" data-budget-bill-archive="${h(bill.id)}">Archive</button></div>
+      <details data-panel="budget-edit-bill-${h(bill.id)}"><summary>Edit bill</summary><form class="form budget-form" data-budget-bill-edit="${h(bill.id)}">
+        <input type="hidden" name="expectedVersion" value="${bill.version}">
+        <label class="field">Name<input name="title" maxlength="100" value="${h(bill.title)}" required></label>
+        <label class="field">Category<input name="category" maxlength="60" value="${h(bill.category)}" required></label>
+        <label class="field">Amount in USD<input name="amount" type="number" min="0.01" step="0.01" value="${amount(bill.amountCents)}" required></label>
+        <label class="field">Next due<input name="dueOn" type="date" value="${h(bill.dueOn)}" required></label>
+        <label class="field">Repeats<select name="frequency">${[['monthly','Monthly'],['yearly','Yearly'],['once','One time']].map(([value,label])=>`<option value="${value}" ${value===bill.frequency?'selected':''}>${label}</option>`).join('')}</select></label>
+        <button class="secondary">Save bill</button></form></details>
+    </article>`).join('') : '<p class="empty">No active bills or obligations.</p>'}
+    ${data?.upcoming?.length ? `<p class="item-detail">Due in the next 30 days: ${h(data.upcoming.map(bill => `${bill.title} · ${bill.dueOn}`).join(' · '))}</p>` : ''}`, 'bills')}
+    ${panel('Expenses', `${expenseForm}${data?.expenses?.length ? data.expenses.map(entry => `<article class="card row dashboard-shopping"><div><strong>${h(entry.description)}</strong><div class="item-detail">${h(entry.category)} · ${h(entry.date)}</div></div><strong>${dollars(entry.amountCents)}</strong></article>`).join('') : '<p class="empty">No expenses for this month.</p>'}`, 'expenses')}
+    ${panel('Spending by category', `${data?.categorySummaries?.length ? data.categorySummaries.map(item => `<article class="card row dashboard-shopping">
+      <div><strong>${h(item.category)}</strong><div class="item-detail">Spent ${dollars(item.expenseCents)}${item.targetCents === null ? '' : ` · Target ${dollars(item.targetCents)}`}</div></div>
+      ${item.remainingCents === null ? '' : `<strong>${dollars(item.remainingCents)} remaining</strong>`}</article>`).join('') : '<p class="empty">Category summaries appear when you add expenses or monthly targets.</p>'}`, 'category-summary')}
+    ${panel('Category targets', `${targetForm}${data?.targets?.length ? data.targets.map(target => `<article class="card domain-row"><div class="row dashboard-shopping"><div><strong>${h(target.category)}</strong><div class="item-detail">Target for ${h(target.month)}</div></div><strong>${dollars(target.amountCents)}</strong></div>
+      <form class="actions budget-form" data-budget-target-edit="${h(target.id)}"><input type="hidden" name="expectedVersion" value="${target.version}">
+        <label class="field">Update target<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" value="${amount(target.amountCents)}" required></label><button class="secondary">Save target</button>
+        <button class="secondary danger" type="button" data-budget-target-archive="${h(target.id)}">Archive</button></form></article>`).join('') : '<p class="empty">No monthly targets set.</p>'}`, 'targets')}
+    ${panel('Savings goals', `${goalForm}${data?.goals?.length ? data.goals.map(goal => `<article class="card domain-row"><div class="actions"><strong>${h(goal.title)}</strong><span class="badge">${dollars(goal.savedCents)} / ${dollars(goal.targetCents)}</span></div>
+      <progress max="${goal.targetCents}" value="${Math.min(goal.savedCents, goal.targetCents)}" aria-label="Progress for ${h(goal.title)}"></progress>
+      ${goal.targetDate ? `<p class="item-detail">Target date ${h(goal.targetDate)}</p>` : ''}
+      <form class="actions budget-form" data-budget-goal-edit="${h(goal.id)}"><input type="hidden" name="expectedVersion" value="${goal.version}">
+        <label class="field">Goal<input name="title" maxlength="100" value="${h(goal.title)}" required></label>
+        <label class="field">Target in USD<input name="targetAmount" type="number" min="0.01" step="0.01" value="${amount(goal.targetCents)}" required></label>
+        <label class="field">Target date<input name="targetDate" type="date" value="${h(goal.targetDate || '')}"></label>
+        <label class="field">Notes<textarea name="notes" maxlength="500">${h(goal.notes)}</textarea></label><button class="secondary">Save goal</button>
+        <button class="secondary danger" type="button" data-budget-goal-archive="${h(goal.id)}">Archive</button></form>
+      <form class="actions budget-form" data-budget-deposit="${h(goal.id)}"><input type="hidden" name="expectedVersion" value="${goal.version}">
+        <label class="field">Add savings<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label><button class="secondary">Record deposit</button></form></article>`).join('') : '<p class="empty">No savings goals yet.</p>'}`, 'goals')}
+    ${panel('Six-month comparison', `<div class="budget-history">${(data?.history || []).map(month => `<article class="card"><strong>${h(month.month)}</strong>
+      <div class="item-detail">Income ${dollars(month.incomeCents)} · Expenses ${dollars(month.expenseCents)}</div>
+      <div class="item-detail">Surplus / deficit ${dollars(month.surplusCents)}</div></article>`).join('')}</div>`, 'history')}`;
+}

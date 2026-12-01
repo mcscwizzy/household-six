@@ -141,6 +141,7 @@ for (const engine of [chromium, webkit]) {
   assert.equal(disabledLogin.status(), 401, 'disabled members cannot start a session');
   await disabledContext.close();
   await memberCard.getByRole('button', { name: 'Reactivate account' }).click();
+  await page.getByText('Account reactivated.').waitFor();
   await memberCard.locator('details').nth(1).locator('summary').click();
   await memberCard.locator('form[data-member-reset] input[name=newPassword]').waitFor({ state: 'visible' });
   await memberCard.locator('form[data-member-reset]').locator('input[name=newPassword]').fill(memberResetPassword);
@@ -390,6 +391,58 @@ for (const engine of [chromium, webkit]) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-vehicles.png`, fullPage: true });
   screenshots.push(`${engine.name()}-vehicles.png`);
+
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=budget]:visible').click();
+  await page.getByRole('heading', { name: 'Budget' }).waitFor();
+  const budgetMonth = localToday.slice(0, 7);
+  await page.locator('details[data-panel="budget-income"] summary').click();
+  await page.getByLabel('Source').fill(`Paycheck ${engine.name()}`);
+  await page.locator('#budget-income-form input[name=amount]').fill('3000.00');
+  await page.getByRole('button', { name: 'Add income' }).click();
+  await page.getByText(`Paycheck ${engine.name()}`, { exact: true }).waitFor();
+  await page.locator('details[data-panel="budget-bills"] > summary').click();
+  await page.locator('#budget-bill-form input[name=title]').fill(`Electric ${engine.name()}`);
+  await page.locator('#budget-bill-form input[name=category]').fill('Utilities');
+  await page.locator('#budget-bill-form input[name=amount]').fill('120.50');
+  await page.locator('#budget-bill-form input[name=dueOn]').fill(localToday);
+  await page.getByRole('button', { name: 'Save bill' }).click();
+  const billCard = page.locator('.main .list article.card.domain-row').filter({ hasText: `Electric ${engine.name()}` });
+  await billCard.getByRole('button', { name: 'Record payment' }).click();
+  await page.getByText('Bill payment recorded.').waitFor();
+  await page.locator('details[data-panel="budget-expenses"] summary').click();
+  await page.locator('#budget-expense-form input[name=date]').fill(localToday);
+  await page.locator('#budget-expense-form input[name=category]').fill('Food');
+  await page.locator('#budget-expense-form input[name=description]').fill(`Groceries ${engine.name()}`);
+  await page.locator('#budget-expense-form input[name=amount]').fill('15.99');
+  await page.getByRole('button', { name: 'Add expense' }).click();
+  await page.getByText(`Groceries ${engine.name()}`, { exact: true }).waitFor();
+  await page.locator('details[data-panel="budget-targets"] summary').click();
+  await page.locator('#budget-target-form input[name=category]').fill('Dining out');
+  await page.locator('#budget-target-form input[name=amount]').fill('100.00');
+  await page.locator('#budget-target-form').getByRole('button', { name: 'Save target' }).click();
+  await page.locator('details[data-panel="budget-targets"]').getByText('Dining out', { exact: true }).waitFor();
+  await page.locator('details[data-panel="budget-goals"] summary').click();
+  await page.locator('#budget-goal-form input[name=title]').fill(`Vacation ${engine.name()}`);
+  await page.locator('#budget-goal-form input[name=targetAmount]').fill('500.00');
+  await page.locator('#budget-goal-form').getByRole('button', { name: 'Save goal' }).click();
+  const goalCard = page.locator('.main .list article.card.domain-row').filter({ hasText: `Vacation ${engine.name()}` });
+  await goalCard.locator('input[name=amount]').fill('25.00');
+  await goalCard.getByRole('button', { name: 'Record deposit' }).click();
+  await page.getByText('Savings deposit recorded.').waitFor();
+  const [csvDownload] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('link', { name: 'Export month as CSV' }).click(),
+  ]);
+  assert.match(csvDownload.suggestedFilename(), /household-budget\.csv/);
+  assert.equal(await page.locator('#budget-month').inputValue(), budgetMonth);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} budget overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-budget.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-budget.png`);
 
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=shopping]:visible').click();

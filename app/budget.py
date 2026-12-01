@@ -1,0 +1,408 @@
+"""Adult-only manual budgets backed by exact integer cents."""
+from calendar import monthrange
+from datetime import date, timedelta
+import csv
+import io
+import re
+import uuid
+
+from app import permissions
+from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
+
+MAX_CENTS = 999_999_999
+ADULT_ROLES = {"owner", "admin", "adult"}
+
+
+def amount_in_cents(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,2})?", value):
+        raise DomainError(422, "Enter an amount with up to two decimal places.")
+    whole, _, fraction = value.partition(".")
+    cents = int(whole) * 100 + int((fraction + "00")[:2])
+    if not 0 < cents <= MAX_CENTS:
+        raise DomainError(422, "Enter an amount within the supported range.")
+    return cents
+
+
+def validate_month(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}", value):
+        raise DomainError(422, "Choose a valid budget month.")
+    try:
+        date.fromisoformat(value + "-01")
+    except ValueError:
+        raise DomainError(422, "Choose a valid budget month.") from None
+    return value
+
+
+def validate_date(value, field="date"):
+    if not isinstance(value, str):
+        raise DomainError(422, f"Choose a valid {field}.")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise DomainError(422, f"Choose a valid {field}.") from None
+    if parsed.isoformat() != value:
+        raise DomainError(422, f"Choose a valid {field}.")
+    return parsed
+
+
+def _next_month(period):
+    year, month = map(int, period.split("-"))
+    return f"{year + (month == 12):04d}-{1 if month == 12 else month + 1:02d}"
+
+
+def _month_for_day(day):
+    return day[:7]
+
+
+def _add_period(day, frequency):
+    current = validate_date(day)
+    months = 1 if frequency == "monthly" else 12
+    absolute = current.year * 12 + current.month - 1 + months
+    year, month0 = divmod(absolute, 12)
+    month = month0 + 1
+    return current.replace(year=year, month=month, day=min(current.day, monthrange(year, month)[1])).isoformat()
+
+
+def _adult(user):
+    if not permissions.allowed(user["role"], "budget.read"):
+        raise DomainError(403, "This account cannot access household budget records.")
+
+
+def _summary(connection, user, period):
+    household = user["household_id"]
+    next_period = _next_month(period)
+    income = row(connection, "SELECT COALESCE(SUM(amount_cents),0) total FROM budget_income WHERE household_id=:h AND month=:month",
+                 h=household, month=period)["total"]
+    expenses = row(connection, """SELECT COALESCE(SUM(amount_cents),0) total FROM budget_expenses
+        WHERE household_id=:h AND expense_on>=:start AND expense_on<:end""",
+                   h=household, start=period + "-01", end=next_period + "-01")["total"]
+    bills = [dict(item) for item in statement(connection, "SELECT * FROM budget_bills WHERE household_id=:h AND active=1",
+                                             h=household).mappings()]
+    planned_bills = 0
+    for bill in bills:
+        if bill["frequency"] == "monthly":
+            planned_bills += bill["amount_cents"]
+        elif _month_for_day(bill["due_on"]) == period:
+            planned_bills += bill["amount_cents"]
+    payments = row(connection, """SELECT COALESCE(SUM(amount_cents),0) total FROM budget_bill_payments
+        WHERE household_id=:h AND paid_on>=:start AND paid_on<:end""",
+                   h=household, start=period + "-01", end=next_period + "-01")["total"]
+    return {"incomeCents": income, "billCents": planned_bills, "paidBillCents": payments,
+            "expenseCents": expenses, "surplusCents": income - planned_bills - expenses}
+
+
+def load(database, user, month=None):
+    _adult(user)
+    period = validate_month(month or date.today().strftime("%Y-%m"))
+    start, end = period + "-01", _next_month(period) + "-01"
+    with database.connect() as connection:
+        summary = _summary(connection, user, period)
+        income = [dict(record) for record in statement(connection, """SELECT id,month,source,amount_cents AS amountCents,created_at AS createdAt
+            FROM budget_income WHERE household_id=:h AND month=:month ORDER BY created_at DESC,id""",
+            h=user["household_id"], month=period).mappings()]
+        bills = [dict(record) for record in statement(connection, """SELECT id,title,category,amount_cents AS amountCents,due_on AS dueOn,
+            frequency,version,active FROM budget_bills WHERE household_id=:h AND active=1 ORDER BY due_on,title,id""",
+            h=user["household_id"]).mappings()]
+        payments = [dict(record) for record in statement(connection, """SELECT p.id,p.bill_id AS billId,b.title,p.due_on AS dueOn,
+            p.paid_on AS paidOn,p.amount_cents AS amountCents FROM budget_bill_payments p JOIN budget_bills b
+            ON b.id=p.bill_id AND b.household_id=p.household_id WHERE p.household_id=:h AND p.paid_on>=:start AND p.paid_on<:end
+            ORDER BY p.paid_on DESC,p.id""", h=user["household_id"], start=start, end=end).mappings()]
+        expenses = [dict(record) for record in statement(connection, """SELECT id,expense_on AS date,category,description,
+            amount_cents AS amountCents FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+            ORDER BY expense_on DESC,created_at DESC,id LIMIT 500""",
+            h=user["household_id"], start=start, end=end).mappings()]
+        targets = [dict(record) for record in statement(connection, """SELECT id,month,category,amount_cents AS amountCents,version
+            FROM budget_targets WHERE household_id=:h AND month=:month AND active=1 ORDER BY category,id""",
+            h=user["household_id"], month=period).mappings()]
+        spent_by_category = {record["category"]: record["amountCents"] for record in statement(connection, """SELECT category,
+            SUM(amount_cents) AS amountCents FROM budget_expenses WHERE household_id=:h AND expense_on>=:start
+            AND expense_on<:end GROUP BY category""", h=user["household_id"], start=start, end=end).mappings()}
+        target_by_category = {record["category"]: record["amountCents"] for record in targets}
+        category_summaries = [{"category": category, "expenseCents": spent_by_category.get(category, 0),
+                               "targetCents": target_by_category.get(category),
+                               "remainingCents": target_by_category[category] - spent_by_category.get(category, 0)
+                               if category in target_by_category else None}
+                              for category in sorted(set(spent_by_category) | set(target_by_category), key=str.casefold)]
+        goals = [dict(record) for record in statement(connection, """SELECT id,title,target_cents AS targetCents,
+            saved_cents AS savedCents,target_date AS targetDate,notes,version FROM budget_goals
+            WHERE household_id=:h AND active=1 ORDER BY target_date,title,id""", h=user["household_id"]).mappings()]
+        today = date.today()
+        upcoming = [bill for bill in bills if today <= validate_date(bill["dueOn"]) <= today + timedelta(days=30)]
+        history_periods = []
+        cursor = period
+        for _ in range(6):
+            current_summary = summary if cursor == period else _summary(connection, user, cursor)
+            history_periods.append({"month": cursor, **current_summary})
+            year, month_number = map(int, cursor.split("-"))
+            cursor = f"{year - (month_number == 1):04d}-{12 if month_number == 1 else month_number - 1:02d}"
+        return {"month": period, "summary": summary, "income": income, "bills": bills,
+                "billPayments": payments, "expenses": expenses, "targets": targets, "goals": goals,
+                "categorySummaries": category_summaries,
+                "upcoming": upcoming, "history": list(reversed(history_periods))}
+
+
+def _bill(connection, user, identifier, *, active=True):
+    query = "SELECT * FROM budget_bills WHERE id=:id AND household_id=:h"
+    if active:
+        query += " AND active=1"
+    record = row(connection, query, id=identifier, h=user["household_id"])
+    if not record:
+        raise DomainError(404, "This budget bill was not found.")
+    return dict(record)
+
+
+def _goal(connection, user, identifier, *, active=True):
+    query = "SELECT * FROM budget_goals WHERE id=:id AND household_id=:h"
+    if active:
+        query += " AND active=1"
+    record = row(connection, query, id=identifier, h=user["household_id"])
+    if not record:
+        raise DomainError(404, "This savings goal was not found.")
+    return dict(record)
+
+
+def _bill_json(record):
+    return {"id": record["id"], "title": record["title"], "category": record["category"],
+            "amountCents": record["amount_cents"], "dueOn": record["due_on"],
+            "frequency": record["frequency"], "version": record["version"], "active": bool(record["active"])}
+
+
+def _goal_json(record):
+    return {"id": record["id"], "title": record["title"], "targetCents": record["target_cents"],
+            "savedCents": record["saved_cents"], "targetDate": record["target_date"],
+            "notes": record["notes"], "version": record["version"]}
+
+
+def _category(value):
+    return clean(value, 60, required=True)
+
+
+def _target(connection, user, identifier, *, active=True):
+    query = "SELECT * FROM budget_targets WHERE id=:id AND household_id=:h"
+    if active:
+        query += " AND active=1"
+    record = row(connection, query, id=identifier, h=user["household_id"])
+    if not record:
+        raise DomainError(404, "This monthly category target was not found.")
+    return dict(record)
+
+
+def write(database, user, operation, target, data):
+    _adult(user)
+    if not permissions.allowed(user["role"], "budget.manage"):
+        raise DomainError(403, "This account cannot change household budget records.")
+    household, actor = user["household_id"], user["id"]
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        mutation = Mutation(connection, user, operation, data, target)
+        entity = mutation.replay_id or target or str(uuid.uuid4())
+        if operation == "budget.income.record":
+            if mutation.replay_id:
+                record = row(connection, "SELECT * FROM budget_income WHERE id=:id AND household_id=:h", id=entity, h=household)
+                return 201, {"id": entity, "month": record["month"], "source": record["source"], "amountCents": record["amount_cents"]}, None
+            month = validate_month(data.get("month"))
+            record = {"month": month, "source": clean(data.get("source"), 100, required=True),
+                      "amount": amount_in_cents(data.get("amount"))}
+            statement(connection, """INSERT INTO budget_income(id,household_id,month,source,amount_cents,recorded_by)
+                VALUES(:id,:h,:month,:source,:amount,:actor)""", id=entity, h=household, actor=actor, **record)
+            mutation.finish(entity, 1)
+            connection.commit()
+            return 201, {"id": entity, "month": month, "source": record["source"], "amountCents": record["amount"]}, entity
+
+        if operation.startswith("budget.bill."):
+            if operation == "budget.bill.create":
+                if mutation.replay_id:
+                    return 201, _bill_json(_bill(connection, user, entity, active=False)), None
+                fields = {"title": clean(data.get("title"), 100, required=True),
+                          "category": _category(data.get("category")),
+                          "amount": amount_in_cents(data.get("amount")),
+                          "due": validate_date(data.get("dueOn"), "due date").isoformat(),
+                          "frequency": data.get("frequency")}
+                if fields["frequency"] not in {"once", "monthly", "yearly"}:
+                    raise DomainError(422, "Choose a supported bill frequency.")
+                statement(connection, """INSERT INTO budget_bills(id,household_id,title,category,amount_cents,due_on,
+                    frequency,created_by) VALUES(:id,:h,:title,:category,:amount,:due,:frequency,:actor)""",
+                    id=entity, h=household, actor=actor, **fields)
+                mutation.finish(entity, 1)
+                connection.commit()
+                return 201, _bill_json(_bill(connection, user, entity)), entity
+            bill = _bill(connection, user, target, active=operation != "budget.bill.archive" and not mutation.replay_id)
+            if mutation.replay_id:
+                return 200, _bill_json(bill), None
+            version = expected_version(data)
+            if version != bill["version"]:
+                raise DomainError(409, "This bill changed. Refresh and try again.")
+            if operation == "budget.bill.update":
+                fields = {"title": clean(data.get("title"), 100, required=True),
+                          "category": _category(data.get("category")),
+                          "amount": amount_in_cents(data.get("amount")),
+                          "due": validate_date(data.get("dueOn"), "due date").isoformat(),
+                          "frequency": data.get("frequency")}
+                if fields["frequency"] not in {"once", "monthly", "yearly"}:
+                    raise DomainError(422, "Choose a supported bill frequency.")
+                version += 1
+                statement(connection, """UPDATE budget_bills SET title=:title,category=:category,amount_cents=:amount,
+                    due_on=:due,frequency=:frequency,version=:version WHERE household_id=:h AND id=:id""",
+                    **fields, version=version, h=household, id=target)
+            elif operation == "budget.bill.archive":
+                version += 1
+                statement(connection, "UPDATE budget_bills SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            elif operation == "budget.bill.pay":
+                paid_on = validate_date(data.get("paidOn"), "payment date").isoformat()
+                paid_amount = amount_in_cents(data.get("amount"))
+                statement(connection, """INSERT INTO budget_bill_payments(id,household_id,bill_id,due_on,paid_on,
+                    amount_cents,mutation_id,recorded_by) VALUES(:payment,:h,:bill,:due,:paid,:amount,:mutation,:actor)""",
+                    payment=str(uuid.uuid4()), h=household, bill=target, due=bill["due_on"], paid=paid_on,
+                    amount=paid_amount, mutation=mutation.values["mutation"], actor=actor)
+                version += 1
+                if bill["frequency"] == "once":
+                    statement(connection, "UPDATE budget_bills SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                              version=version, h=household, id=target)
+                else:
+                    next_due = _add_period(bill["due_on"], bill["frequency"])
+                    statement(connection, "UPDATE budget_bills SET due_on=:due,version=:version WHERE household_id=:h AND id=:id",
+                              due=next_due, version=version, h=household, id=target)
+            else:
+                raise DomainError(404, "This budget operation was not found.")
+            mutation.finish(target, version)
+            connection.commit()
+            current = row(connection, "SELECT * FROM budget_bills WHERE id=:id AND household_id=:h", id=target, h=household)
+            return 200, _bill_json(dict(current)), target
+
+        if operation == "budget.expense.create":
+            if mutation.replay_id:
+                record = row(connection, "SELECT * FROM budget_expenses WHERE id=:id AND household_id=:h", id=entity, h=household)
+                return 201, {"id": entity, "date": record["expense_on"], "category": record["category"],
+                             "description": record["description"], "amountCents": record["amount_cents"]}, None
+            fields = {"day": validate_date(data.get("date")).isoformat(), "category": _category(data.get("category")),
+                      "description": clean(data.get("description"), 180, required=True),
+                      "amount": amount_in_cents(data.get("amount"))}
+            statement(connection, """INSERT INTO budget_expenses(id,household_id,expense_on,category,description,
+                amount_cents,mutation_id,recorded_by) VALUES(:id,:h,:day,:category,:description,:amount,:mutation,:actor)""",
+                id=entity, h=household, actor=actor, mutation=mutation.values["mutation"], **fields)
+            mutation.finish(entity, 1)
+            connection.commit()
+            return 201, {"id": entity, "date": fields["day"], "category": fields["category"],
+                         "description": fields["description"], "amountCents": fields["amount"]}, entity
+
+        if operation.startswith("budget.target."):
+            if operation == "budget.target.create":
+                if mutation.replay_id:
+                    record = _target(connection, user, entity)
+                    return 201, {"id": entity, "month": record["month"], "category": record["category"],
+                                 "amountCents": record["amount_cents"], "version": record["version"]}, None
+                fields = {"month": validate_month(data.get("month")), "category": _category(data.get("category")),
+                          "amount": amount_in_cents(data.get("amount"))}
+                if row(connection, "SELECT 1 FROM budget_targets WHERE household_id=:h AND month=:month AND category=:category",
+                       h=household, month=fields["month"], category=fields["category"]):
+                    raise DomainError(409, "A target already exists for this category and month.")
+                statement(connection, """INSERT INTO budget_targets(id,household_id,month,category,amount_cents,created_by)
+                    VALUES(:id,:h,:month,:category,:amount,:actor)""", id=entity, h=household, actor=actor, **fields)
+                mutation.finish(entity, 1)
+                connection.commit()
+                return 201, {"id": entity, "month": fields["month"], "category": fields["category"],
+                             "amountCents": fields["amount"], "version": 1}, entity
+            record = _target(connection, user, target, active=not mutation.replay_id and operation != "budget.target.archive")
+            if mutation.replay_id:
+                return 200, {"id": target, "month": record["month"], "category": record["category"],
+                             "amountCents": record["amount_cents"], "version": record["version"]}, None
+            if expected_version(data) != record["version"]:
+                raise DomainError(409, "This monthly target changed. Refresh and try again.")
+            version = record["version"] + 1
+            if operation == "budget.target.update":
+                amount = amount_in_cents(data.get("amount"))
+                statement(connection, "UPDATE budget_targets SET amount_cents=:amount,version=:version WHERE household_id=:h AND id=:id",
+                          amount=amount, version=version, h=household, id=target)
+            elif operation == "budget.target.archive":
+                statement(connection, "UPDATE budget_targets SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            else:
+                raise DomainError(404, "This budget operation was not found.")
+            mutation.finish(target, version)
+            connection.commit()
+            return 200, {"id": target, "month": record["month"], "category": record["category"],
+                         "amountCents": amount if operation == "budget.target.update" else record["amount_cents"],
+                         "version": version}, target
+
+        if operation.startswith("budget.goal."):
+            if operation == "budget.goal.create":
+                if mutation.replay_id:
+                    return 201, _goal_json(_goal(connection, user, entity)), None
+                fields = {"title": clean(data.get("title"), 100, required=True),
+                          "target": amount_in_cents(data.get("targetAmount")),
+                          "saved": amount_in_cents(data["savedAmount"]) if data.get("savedAmount") else 0,
+                          "target_date": validate_date(data["targetDate"], "goal date").isoformat() if data.get("targetDate") else None,
+                          "notes": clean(data.get("notes", ""), 500)}
+                statement(connection, """INSERT INTO budget_goals(id,household_id,title,target_cents,saved_cents,
+                    target_date,notes,created_by) VALUES(:id,:h,:title,:target,:saved,:target_date,:notes,:actor)""",
+                    id=entity, h=household, actor=actor, **fields)
+                mutation.finish(entity, 1)
+                connection.commit()
+                return 201, _goal_json(_goal(connection, user, entity)), entity
+            goal = _goal(connection, user, target, active=operation != "budget.goal.archive")
+            if mutation.replay_id:
+                return 200, _goal_json(goal), None
+            if expected_version(data) != goal["version"]:
+                raise DomainError(409, "This savings goal changed. Refresh and try again.")
+            version = goal["version"] + 1
+            if operation == "budget.goal.update":
+                title = clean(data.get("title"), 100, required=True)
+                target_cents = amount_in_cents(data.get("targetAmount"))
+                target_date = validate_date(data["targetDate"], "goal date").isoformat() if data.get("targetDate") else None
+                notes = clean(data.get("notes", ""), 500)
+                statement(connection, """UPDATE budget_goals SET title=:title,target_cents=:target,target_date=:target_date,
+                    notes=:notes,version=:version WHERE household_id=:h AND id=:id""",
+                    title=title, target=target_cents, target_date=target_date, notes=notes, version=version, h=household, id=target)
+            elif operation == "budget.goal.deposit":
+                deposit = amount_in_cents(data.get("amount"))
+                saved = goal["saved_cents"] + deposit
+                if saved > MAX_CENTS:
+                    raise DomainError(422, "This savings balance is outside the supported range.")
+                statement(connection, "UPDATE budget_goals SET saved_cents=:saved,version=:version WHERE household_id=:h AND id=:id",
+                          saved=saved, version=version, h=household, id=target)
+            elif operation == "budget.goal.archive":
+                statement(connection, "UPDATE budget_goals SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            else:
+                raise DomainError(404, "This budget operation was not found.")
+            mutation.finish(target, version)
+            connection.commit()
+            return 200, _goal_json(_goal(connection, user, target, active=False)), target
+
+        raise DomainError(404, "This budget operation was not found.")
+
+
+def csv_export(database, user, month):
+    data = load(database, user, month)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["Household Six budget", data["month"]])
+    writer.writerow(["Section", "Date or month", "Description", "Category", "Frequency", "Amount USD"])
+    for income in data["income"]:
+        writer.writerow(["Income", income["month"], _csv_text(income["source"]), "", "", _usd(income["amountCents"])])
+    for bill in data["bills"]:
+        writer.writerow(["Bill", bill["dueOn"], _csv_text(bill["title"]), _csv_text(bill["category"]), bill["frequency"], _usd(bill["amountCents"])])
+    for payment in data["billPayments"]:
+        writer.writerow(["Bill payment", payment["paidOn"], _csv_text(payment["title"]),
+                         _csv_text(f"Due {payment['dueOn']}"), "", _usd(payment["amountCents"])])
+    for expense in data["expenses"]:
+        writer.writerow(["Expense", expense["date"], _csv_text(expense["description"]), _csv_text(expense["category"]), "", _usd(expense["amountCents"])])
+    for target in data["targets"]:
+        writer.writerow(["Target", target["month"], "", _csv_text(target["category"]), "", _usd(target["amountCents"])])
+    for goal in data["goals"]:
+        writer.writerow(["Savings goal", goal["targetDate"] or "", _csv_text(goal["title"]), "", "", _usd(goal["targetCents"])])
+    writer.writerow(["Summary", data["month"], "Income", "", "", _usd(data["summary"]["incomeCents"])])
+    writer.writerow(["Summary", data["month"], "Surplus or deficit", "", "", _usd(data["summary"]["surplusCents"])])
+    return output.getvalue()
+
+
+def _usd(cents):
+    sign = "-" if cents < 0 else ""
+    absolute = abs(cents)
+    return f"{sign}{absolute // 100}.{absolute % 100:02d}"
+
+
+def _csv_text(value):
+    text = str(value or "")
+    return "'" + text if text[:1] in {"=", "+", "-", "@", "\t", "\r"} else text

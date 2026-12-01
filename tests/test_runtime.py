@@ -568,3 +568,34 @@ class RuntimeTest(unittest.TestCase):
             "csrf": child_auth["csrf"], "targetId": owner_auth["user"]["id"],
         }, method="POST")
         self.assertEqual(denied[0], 403)
+
+    def test_budget_http_is_adult_only_and_csv_is_authorized(self):
+        owner, child = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        _, member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child", "role": "child", "password": password,
+        })
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        url = "/api/budget?month=2026-11"
+        self.assertEqual(self.request(child, url)[0], 403)
+        status, income = self.request(owner, "/api/budget/income", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "month": "2026-11", "source": "Paycheck", "amount": "1250.05",
+        })
+        self.assertEqual((status, income["amountCents"]), (201, 125005))
+        status, expense = self.request(owner, "/api/budget/expenses", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": "2026-11-10", "category": "Food", "description": "Groceries", "amount": "15.99",
+        })
+        self.assertEqual((status, expense["amountCents"]), (201, 1599))
+        status, budget = self.request(owner, url)
+        self.assertEqual((status, budget["summary"]["surplusCents"]), (200, 123406))
+        self.assertEqual(self.request(child, "/api/budget/export?month=2026-11")[0], 403)
+        with owner.open(self.base + "/api/budget/export?month=2026-11", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+            self.assertIn("text/csv", response.headers["Content-Type"])
+            csv = response.read().decode()
+        self.assertIn("Paycheck", csv)
+        self.assertIn("15.99", csv)

@@ -107,4 +107,17 @@ button:disabled { opacity:.65; cursor:default; }
 .wall-card p { margin:4px 0; }
 
 .allowance-record { margin-top:14px; }
+.budget-period { display:flex; justify-content:flex-end; margin:12px 0; }
+.budget-month { max-width:190px; }
+.budget-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr)); gap:9px; margin:12px 0; }
+.budget-summary .card { display:grid; gap:4px; }
+.budget-summary strong { font-size:1.25rem; color:var(--forest); }
+.budget-history { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:8px; }
+.budget-history .card { display:grid; gap:4px; }
+.budget-form { min-width:0; }
+.budget-form h3 { margin:0; font-size:1rem; }
+.budget-form .field { min-width:0; }
+.budget-form input, .budget-form textarea, .budget-form select { min-width:0; }
+.button-link { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; min-height:44px; padding:9px 14px; border-radius:10px; border:1px solid var(--line); color:var(--ink); background:var(--card); }
+@media(max-width:520px) { .budget-period { justify-content:stretch; } .budget-month { max-width:none; width:100%; } }
 .allowance-record h2 { margin:0; font-size:1.1rem; }
