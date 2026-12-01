@@ -13,6 +13,7 @@ class NotificationSchedulerTest(unittest.TestCase):
     def setUpClass(cls):
         cls.notifications = importlib.import_module("app.notifications")
         cls.inventory = importlib.import_module("app.inventory")
+        cls.announcements = importlib.import_module("app.announcements")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="household-six-notifications-")
@@ -47,6 +48,48 @@ class NotificationSchedulerTest(unittest.TestCase):
         return self.inventory.write(self.engine, actor, operation, target, {
             **fields, "mutationId": str(uuid.uuid4()),
         })
+
+    def test_announcement_notifications_follow_audience_and_archive_cancels_pending_job(self):
+        actor = self.inventory_actor("owner")
+
+        def publish(fields):
+            return self.announcements.write(self.engine, actor, "announcement.create", None, {
+                "mutationId": str(uuid.uuid4()), "title": "Private family notice",
+                "details": "Sensitive text is not copied to notification previews.",
+                "pinned": False, "expiresOn": "", **fields,
+            })
+
+        _, targeted, _ = publish({"memberIds": ["child"]})
+        with self.engine.connect() as con:
+            targeted_job = con.exec_driver_sql("""SELECT id,due_at,member_ids FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"announcement:{targeted['id']}",)).mappings().one()
+        self.assertEqual(targeted_job["member_ids"], '["child"]')
+        self.notifications.process_due(self.engine, now=targeted_job["due_at"])
+        with self.engine.connect() as con:
+            targeted_notifications = con.exec_driver_sql("""SELECT user_id,title,body FROM notifications
+                WHERE household_id='home' AND reminder_id=?""", (targeted_job["id"],)).mappings().all()
+        self.assertEqual({item["user_id"] for item in targeted_notifications}, {"child"})
+        self.assertEqual(len(targeted_notifications), 1)
+        self.assertNotIn("Sensitive text", targeted_notifications[0]["title"] + targeted_notifications[0]["body"])
+
+        _, family_wide, _ = publish({"memberIds": []})
+        with self.engine.connect() as con:
+            family_job = con.exec_driver_sql("""SELECT id,due_at,member_ids FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"announcement:{family_wide['id']}",)).mappings().one()
+        self.assertEqual(family_job["member_ids"], '["adult","child","owner"]')
+        self.notifications.process_due(self.engine, now=family_job["due_at"])
+        with self.engine.connect() as con:
+            family_notifications = con.exec_driver_sql("SELECT user_id FROM notifications WHERE reminder_id=?",
+                                                       (family_job["id"],)).all()
+        self.assertEqual({item[0] for item in family_notifications}, {"owner", "adult", "child"})
+
+        _, pending, _ = publish({"memberIds": ["adult"]})
+        self.announcements.write(self.engine, actor, "announcement.archive", pending["id"], {
+            "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        })
+        with self.engine.connect() as con:
+            self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE source_key=?",
+                                                 (f"announcement:{pending['id']}",)).scalar_one(), "cancelled")
 
     def test_inventory_expiration_uses_household_local_time_and_archive_cancels_job(self):
         with self.engine.begin() as con:

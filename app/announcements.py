@@ -1,8 +1,9 @@
 """Household announcements and versioned member acknowledgments."""
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 from zoneinfo import ZoneInfo
 
+from app import notifications
 from app.calendar_service import parse_date
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
@@ -137,6 +138,10 @@ def write(database, user, operation, target, data):
             elif operation == "announcement.archive":
                 statement(connection, "UPDATE items SET deleted_at=CURRENT_TIMESTAMP,version=:v WHERE id=:id AND household_id=:h",
                           **keys, v=version)
+                notifications.sync_source_reminder(
+                    connection, user, key=f"announcement:{entity}", category="announcement",
+                    signature=None, title="New family announcement", body="", due_at=None,
+                )
             else:
                 pinned = data.get("pinned", False)
                 expiry = data.get("expiresOn", "")
@@ -160,6 +165,13 @@ def write(database, user, operation, target, data):
                 for member_id in member_ids:
                     statement(connection, """INSERT INTO announcement_targets(household_id,announcement_id,member_id)
                         VALUES(:h,:id,:member)""", h=household, id=entity, member=member_id)
+                notifications.sync_source_reminder(
+                    connection, user, key=f"announcement:{entity}", category="announcement",
+                    signature="published", title="New family announcement",
+                    body="Open Announcements to read a new message.",
+                    due_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                    recipient_ids=member_ids if member_ids else None, preserve_due_when_same=True,
+                )
             mutation.finish(entity, version)
             connection.commit()
         event = None if mutation.replay_id else entity

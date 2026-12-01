@@ -2,10 +2,12 @@
 
 ## Unreleased
 
+- New household-wide or targeted announcements enqueue a persistent in-app alert for their active non-display audience. The notification uses generic text, so it does not copy announcement details into the inbox; archiving cancels delivery that has not happened yet.
 - Extended the durable reminder scheduler to active maintenance due dates, vehicle registration renewals and current service-date intervals. Odometer-based service reminders trigger when an adult records a current reading at/above the target. These source-linked jobs go only to active adult roles and synchronize on record edits, completion or archive; newer same-type service records replace older job sources.
+- Added persistent generic in-app notifications for new household-wide or targeted announcements. Jobs use the current active non-display audience, keep announcement details out of notification previews, and cancel pending delivery when a post is archived.
 - Added migration 028 for source-linked inventory reminders. Expiration jobs are scheduled at 9 a.m. household local time; low-stock alerts are emitted when an item is created at or below threshold or stock first crosses into low stock. They respect member notification preferences and quiet hours, are withdrawn when restocked or archived, and do not consume the manual reminder limit.
 - Added migration 027 for optional inventory barcodes with manual entry and local camera scanning in browsers that provide `BarcodeDetector`. Scanning begins only after the user taps the control; camera data stays in the browser and no external barcode lookup is performed.
-- Added migration 026 for household-scoped announcement audiences. Adults can target active members; child views and acknowledgments are audience-scoped, and read-only display sessions receive household-wide announcements only. No targeted notification delivery is implied.
+- Added migration 026 for household-scoped announcement audiences. Adults can target active members; child views and acknowledgments are audience-scoped, and read-only display sessions receive household-wide announcements only.
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
 - Added migration 025 for recipe tags and independent per-member favorites. Recipe search covers names, instructions, ingredients and tags; child members can favorite but not edit recipes, and display roles cannot change favorites.
 - Updated deterministic grocery generation to subtract matching unexpired inventory across pantry, refrigerator and freezer locations. Matching uses case-insensitive ingredient names and exact units; it does not guess unit conversions, and covered uncompleted generated items are removed on the next sync.
@@ -35,4 +37,4 @@
 - Bound document-upload mutation receipts to the SHA-256 of the file bytes, so reusing an upload operation ID with altered content returns a conflict.
 - Expanded Chromium/WebKit UI coverage for account administration, invitations, managed child switching, property-care screens, responsive widths and signed-out offline reload. Added the new app module to the versioned PWA shell cache.
 - Added migration 015 for household-scoped budget records, with exact integer-cent storage, scoped HTTP routes, export cache restrictions and adult-only authorization.
-- Kept the v1.0 release candidate unprepared: photos, automatic reminder sources, provider integrations and other feature gaps remain. Devotional reminders and additional plan editing remain incomplete. No physical NAS/iPhone verification is claimed.
+- Kept the v1.0 release candidate unprepared: photos, automatic reminder sources for calendar, chores, routines, habits, meals and reward approvals, provider integrations and other feature gaps remain. Devotional reminders and additional plan editing remain incomplete. No physical NAS/iPhone verification is claimed.

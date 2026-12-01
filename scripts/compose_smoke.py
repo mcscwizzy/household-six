@@ -19,6 +19,8 @@ BASE = os.environ.get("HOUSEHOLD_SIX_URL", "http://127.0.0.1:18088").rstrip("/")
 RUN_ID = os.environ["CI_RUN_ID"]
 USERNAME = f"ci-{RUN_ID[:24]}"
 PASSWORD = f"CI-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID).hex}-Safe-Passphrase"
+CHILD_USERNAME = f"child-{RUN_ID[:24]}"
+CHILD_PASSWORD = f"Child-{uuid.uuid5(uuid.NAMESPACE_DNS, RUN_ID).hex}-Passphrase"
 TITLE = f"compose-persistence-{RUN_ID}"
 CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
@@ -37,17 +39,24 @@ DOCUMENT_CONTENT = bytes.fromhex(
 )
 SESSION_PATH = Path(os.environ.get("CI_SESSION_FILE", Path(tempfile.gettempdir()) /
                          f"household-six-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID)}.cookies"))
+CHILD_SESSION_PATH = SESSION_PATH.with_name(SESSION_PATH.name + ".child")
 JAR = http.cookiejar.LWPCookieJar(SESSION_PATH)
 CLIENT = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(JAR))
+CHILD_JAR = http.cookiejar.LWPCookieJar(CHILD_SESSION_PATH)
+CHILD_CLIENT = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CHILD_JAR))
 
 
-def request(path: str, method="GET", body=None):
+def request_with(client, path: str, method="GET", body=None):
     data = None if body is None else json.dumps(body).encode()
     headers = {"Content-Type": "application/json"} if body is not None else {}
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
-    with CLIENT.open(req, timeout=8) as response:
+    with client.open(req, timeout=8) as response:
         raw = response.read()
         return response.status, json.loads(raw) if raw else None
+
+
+def request(path: str, method="GET", body=None):
+    return request_with(CLIENT, path, method, body)
 
 
 def upload_document(csrf: str):
@@ -78,8 +87,8 @@ def create_and_complete():
     })
     csrf = setup["csrf"]
     _, child = request("/api/members", "POST", {
-        "csrf": csrf, "displayName": "CI Child", "username": f"child-{RUN_ID[:24]}",
-        "role": "child", "password": f"Child-{uuid.uuid5(uuid.NAMESPACE_DNS, RUN_ID).hex}-Passphrase",
+        "csrf": csrf, "displayName": "CI Child", "username": CHILD_USERNAME,
+        "role": "child", "password": CHILD_PASSWORD,
     })
     _, announcement = request("/api/announcements", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": ANNOUNCEMENT_TITLE,
@@ -280,9 +289,26 @@ def verify_persisted():
         time.sleep(.25)
     if not low_stock_notice:
         raise AssertionError("inventory low-stock job was not delivered after restart")
+    request_with(CHILD_CLIENT, "/api/login", "POST", {
+        "username": CHILD_USERNAME, "password": CHILD_PASSWORD,
+    })
+    deadline = time.monotonic() + 12
+    announcement_notice = None
+    while time.monotonic() < deadline:
+        _, child_inbox = request_with(CHILD_CLIENT, "/api/notifications")
+        announcement_notice = next((item for item in child_inbox["notifications"]
+                                    if item["category"] == "announcement"
+                                    and item["title"] == "New family announcement"), None)
+        if announcement_notice:
+            break
+        time.sleep(.25)
+    if (not announcement_notice
+            or "Targeted announcement persistence check." in announcement_notice["body"]):
+        raise AssertionError("targeted announcement did not deliver a generic in-app notification to its member")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
+    CHILD_SESSION_PATH.unlink(missing_ok=True)
     print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode and reminders, document and manual reminder after restart: {TITLE}")
 
 

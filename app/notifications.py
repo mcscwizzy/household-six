@@ -150,25 +150,44 @@ def _serialize_notification(record):
 
 
 def sync_source_reminder(connection, actor, *, key, category, signature, title, body, due_at,
-                         recipient_roles=None, preserve_due_when_same=False):
+                         recipient_roles=None, recipient_ids=None, preserve_due_when_same=False):
     household = actor["household_id"]
     existing = row(connection, """SELECT * FROM scheduled_reminders
         WHERE household_id=:household AND source_key=:key""", household=household, key=key)
     recipients = []
     if signature is not None:
-        params = {"household": household}
-        if recipient_roles is None:
-            role_clause = "role!='display'"
+        if recipient_ids is not None:
+            requested = sorted(set(recipient_ids))
+            if any(not isinstance(member_id, str) or not member_id for member_id in requested):
+                raise DomainError(422, "Choose valid reminder recipients.")
+            if requested:
+                params = {"household": household}
+                placeholders = []
+                for index, member_id in enumerate(requested):
+                    key_name = f"member_{index}"
+                    params[key_name] = member_id
+                    placeholders.append(f":{key_name}")
+                eligible = statement(connection, f"""SELECT id,role,disabled_at FROM users
+                    WHERE household_id=:household AND id IN ({','.join(placeholders)})""",
+                    **params).mappings().all()
+                by_id = {member["id"]: member for member in eligible}
+                if set(by_id) != set(requested) or any(member["role"] == "display" for member in eligible):
+                    raise DomainError(404, "A selected reminder recipient was not found.")
+                recipients = [member_id for member_id in requested if by_id[member_id]["disabled_at"] is None]
         else:
-            roles = sorted(set(recipient_roles))
-            if roles:
-                params.update({f"role_{index}": role for index, role in enumerate(roles)})
-                role_clause = "role IN (" + ",".join(f":role_{index}" for index in range(len(roles))) + ")"
+            params = {"household": household}
+            if recipient_roles is None:
+                role_clause = "role!='display'"
             else:
-                role_clause = "0"
-        recipients = [member[0] for member in statement(connection, f"""SELECT id FROM users
-            WHERE household_id=:household AND disabled_at IS NULL AND {role_clause} ORDER BY id""",
-            **params).all()]
+                roles = sorted(set(recipient_roles))
+                if roles:
+                    params.update({f"role_{index}": role for index, role in enumerate(roles)})
+                    role_clause = "role IN (" + ",".join(f":role_{index}" for index in range(len(roles))) + ")"
+                else:
+                    role_clause = "0"
+            recipients = [member[0] for member in statement(connection, f"""SELECT id FROM users
+                WHERE household_id=:household AND disabled_at IS NULL AND {role_clause} ORDER BY id""",
+                **params).all()]
         if not recipients:
             signature = None
     if signature is None:

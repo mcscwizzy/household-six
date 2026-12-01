@@ -11,7 +11,7 @@
 
 ## Announcements
 
-An announcement is household-wide by default. When publishing or editing one, adults can select active member profiles; child accounts see household-wide announcements and notices addressed to them, while read-only display sessions see household-wide notices only. If an addressed account is disabled, its saved audience is retained when editing. The form offers an explicit control to remove unavailable recipients; clearing the last recipient makes that notice household-wide. Audience targeting controls in-app visibility and does not send a separate notification.
+An announcement is household-wide by default. When publishing or editing one, adults can select active member profiles; child accounts see household-wide announcements and notices addressed to them, while read-only display sessions see household-wide notices only. If an addressed account is disabled, its saved audience is retained when editing. The form offers an explicit control to remove unavailable recipients; clearing the last recipient makes that notice household-wide. Publishing queues a generic in-app notification for each active non-display audience member; it does not include the announcement text. Archiving cancels notifications that are still pending.
 
 ## Reminders and notifications
 
