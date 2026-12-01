@@ -299,13 +299,23 @@ def recurrence_position(event, occurrence):
         start = datetime.combine(date.fromisoformat(event["start"]), time.min)
     else:
         event_zone = ZoneInfo(event["timezone"])
-        start = attach_zone(datetime.fromisoformat(event["start"]), event_zone)
+        local_start = datetime.fromisoformat(event["start"])
+        local_end = datetime.fromisoformat(event["end"])
+        duration = local_end - local_start
+        start = attach_zone(local_start, event_zone)
     recurrence = rrulestr(event["rule"], dtstart=start)
     candidates = recurrence.xafter(start - timedelta(microseconds=1), count=MAX_SERIES_SPLIT_SCAN + 1, inc=True)
     for index, candidate in enumerate(candidates):
         if index >= MAX_SERIES_SPLIT_SCAN and candidate.date() <= occurrence:
             raise DomainError(422, "This repeating series is too long to split safely.")
         if candidate.date() == occurrence:
+            if not event["allDay"]:
+                try:
+                    candidate_local = candidate.replace(tzinfo=None)
+                    attach_zone(candidate_local, event_zone)
+                    attach_zone(candidate_local + duration, event_zone)
+                except DomainError:
+                    raise DomainError(409, "This calendar occurrence changed. Refresh and try again.") from None
             return index, candidate
         if candidate.date() > occurrence:
             break

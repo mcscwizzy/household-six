@@ -216,6 +216,25 @@ class CalendarEventRemindersTest(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
 
+    def test_modified_occurrence_cannot_target_a_daylight_saving_gap(self):
+        ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0",
+            "BEGIN:VEVENT", "UID:weekly-gap", "SUMMARY:Early practice",
+            "DTSTART;TZID=America/Chicago:20270307T023000", "DTEND;TZID=America/Chicago:20270307T033000",
+            "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:weekly-gap", "RECURRENCE-ID;TZID=America/Chicago:20270314T023000",
+            "SUMMARY:Moved practice", "DTSTART;TZID=America/Chicago:20270314T040000",
+            "DTEND;TZID=America/Chicago:20270314T050000", "END:VEVENT",
+            "END:VCALENDAR", "",
+        ))
+
+        with self.assertRaises(self.calendar.DomainError) as rejected:
+            self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                self.mutation(73, ics=ics))
+        self.assertEqual(rejected.exception.status, 409)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
+
     def test_same_imported_uid_is_household_scoped(self):
         ics = "\r\n".join((
             "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:shared-calendar-id",
