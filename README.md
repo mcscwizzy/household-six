@@ -81,7 +81,7 @@ APP_URL=http://127.0.0.1:3000 DATA_DIR=/tmp/household-six-e2e \
 npm run test:e2e
 ```
 
-The checked-in Compose smoke script creates synthetic data, an exact-cent scheduled allowance, shared wall-display settings, a family devotional plan with a daily reminder, a budget bill, a checklist chore, low-stock/expiring inventory, a maintenance schedule, a vehicle with registration and service dates, an inventory barcode, a document and a recurring calendar series with a detached occurrence and future split. It verifies session, records, exact-once allowance credit, scoped source reminders and file/calendar persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
+For the 100-fixture live Six evaluation, use local Ollama and a fresh disposable `DATA_DIR` for each 50-job batch; merge the two reports with `scripts/merge_six_evaluations.py`. See [AI evaluation](docs/AI_EVALUATION.md) for the exact configuration, measured results and limitations. The checked-in Compose smoke script creates synthetic data, an exact-cent scheduled allowance, shared wall-display settings, a family devotional plan with a daily reminder, a budget bill, a checklist chore, low-stock/expiring inventory, a maintenance schedule, a vehicle with registration and service dates, an inventory barcode, a document and a recurring calendar series with a detached occurrence and future split. It verifies session, records, exact-once allowance credit, scoped source reminders and file/calendar persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
 
 ## Architecture note
 

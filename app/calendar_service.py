@@ -433,12 +433,44 @@ def write(database, user, operation, target, data):
             if replay:
                 return 201, {"created": int(replay)}, None
             created = 0
-            for uid, fields in imported:
+            for uid, fields, overrides in imported:
                 if row(connection, EVENTS_SQL + " AND COALESCE(c.ics_uid,i.id || '@household-six.local')=:uid",
                        h=household, uid=uid):
                     continue
-                save_event(connection, user, str(uuid.uuid4()), validate(connection, household, fields, zone), 1, uid)
+                override_dates = {item["occurrenceDate"] for item in overrides}
+                master_exceptions = list(fields["exceptions"])
+                master = {**fields, "exceptions": [day for day in master_exceptions if day not in override_dates]}
+                series_id = str(uuid.uuid4())
+                save_event(connection, user, series_id, validate(connection, household, master, zone), 1, uid)
                 created += 1
+                if not overrides:
+                    continue
+                series_row = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=series_id)
+                series = event_data(series_row, zone)
+                for override in overrides:
+                    occurrence = parse_date(override["occurrenceDate"])
+                    _, scheduled = recurrence_position(series, occurrence)
+                    recurrence_id = override["recurrenceId"]
+                    if series["allDay"]:
+                        if recurrence_id != occurrence.isoformat():
+                            raise DomainError(422, "This iCalendar file has an unsupported modified occurrence.")
+                    else:
+                        scheduled_local = scheduled.replace(tzinfo=None).isoformat()
+                        if recurrence_id != scheduled_local:
+                            raise DomainError(422, "This iCalendar file has an unsupported modified occurrence.")
+                    fields = {**override["fields"], "assignedTo": "", "repeat": "", "rule": None,
+                              "exceptions": []}
+                    override_id = str(uuid.uuid4())
+                    save_event(connection, user, override_id, validate(connection, household, fields, zone), 1)
+                    statement(connection, """INSERT INTO calendar_occurrence_overrides
+                        (override_item_id,household_id,series_item_id,occurrence_date)
+                        VALUES(:override,:h,:series,:occurrence)""", override=override_id, h=household,
+                              series=series_id, occurrence=occurrence.isoformat())
+                    created += 1
+                statement(connection, """UPDATE calendar_events SET exceptions=:exceptions
+                    WHERE household_id=:h AND item_id=:id""", exceptions=json.dumps(sorted(set(master_exceptions) | override_dates)),
+                          h=household, id=series_id)
+                sync_event_reminder(connection, user, series_id)
             mutation.finish(str(created), 1)
             connection.commit()
             return 201, {"created": created}, "import" if created else None
@@ -493,9 +525,10 @@ def read_ics(raw, zone):
         parts = calendar.walk("VEVENT")
         if not 1 <= len(parts) <= 100:
             raise DomainError(422, "Import between 1 and 100 events at a time.")
-        records = []
+        records = {}
         for part in parts:
-            if any(field in part for field in ("RDATE", "EXRULE", "RECURRENCE-ID")):
+            recurrence_id = part.get("RECURRENCE-ID")
+            if any(field in part for field in ("RDATE", "EXRULE")) or recurrence_id and "RRULE" in part:
                 raise DomainError(422, "This iCalendar file uses recurrence features beyond skipped dates.")
             start = part.decoded("DTSTART")
             all_day = not isinstance(start, datetime)
@@ -532,13 +565,42 @@ def read_ics(raw, zone):
                     point = local(item.dt)
                     excluded.append((point.date() if isinstance(point, datetime) else point).isoformat())
             uid = clean(str(part.get("UID", "")), 255, required=True)
-            records.append((uid, {
-                "title": str(part.get("SUMMARY", "Untitled event")), "details": str(part.get("DESCRIPTION", "")),
+            fields = {
+                "title": clean(str(part.get("SUMMARY", "Untitled event")), 120, required=True),
+                "details": clean(str(part.get("DESCRIPTION", "")), 1000),
                 "allDay": all_day, "start": local(start).isoformat(), "end": local(end).isoformat(),
                 "timezone": source_zone.key,
-                "rule": rule.to_ical().decode("ascii") if rule else None, "exceptions": excluded,
-            }))
-        return records
+                "rule": rule.to_ical().decode("ascii") if rule else None,
+                "exceptions": excluded,
+            }
+            record = records.setdefault(uid, {"master": None, "overrides": []})
+            if recurrence_id:
+                if "EXDATE" in part:
+                    raise DomainError(422, "This iCalendar file uses recurrence features beyond skipped dates.")
+                point = local(recurrence_id.dt)
+                if not isinstance(point, (date, datetime)):
+                    raise ValueError
+                occurrence = point.date().isoformat() if isinstance(point, datetime) else point.isoformat()
+                if any(item["occurrenceDate"] == occurrence for item in record["overrides"]):
+                    raise DomainError(422, "This iCalendar file contains duplicate modified occurrences.")
+                recurrence_key = point.isoformat()
+                record["overrides"].append({"occurrenceDate": occurrence, "recurrenceId": recurrence_key,
+                                            "fields": fields})
+            else:
+                if record["master"] is not None:
+                    raise DomainError(422, "This iCalendar file contains duplicate event masters.")
+                record["master"] = fields
+        result = []
+        for uid, record in records.items():
+            if record["master"] is None:
+                raise DomainError(422, "Import each modified occurrence with its recurring event.")
+            if record["overrides"] and not record["master"]["rule"]:
+                raise DomainError(422, "Modified iCalendar occurrences need a recurring event.")
+            if record["overrides"] and any(item["fields"]["allDay"] != record["master"]["allDay"]
+                                           for item in record["overrides"]):
+                raise DomainError(422, "Modified occurrences must keep the event date type.")
+            result.append((uid, record["master"], record["overrides"]))
+        return result
     except DomainError:
         raise
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
@@ -550,37 +612,67 @@ def export_ics(database, user):
     calendar = Calendar()
     calendar.add("prodid", "-//Household Six//Calendar//EN")
     calendar.add("version", "2.0")
-    # Include the household timezone so LAN and standalone calendar clients can resolve wall times.
     added_zones = {"UTC"}
     components = []
     with database.connect() as connection:
-        for record in statement(connection, EVENTS_SQL, h=user["household_id"]).mappings():
+        records = statement(connection, EVENTS_SQL, h=user["household_id"]).mappings().all()
+        by_id = {record["id"]: record for record in records}
+        override_dates = {}
+        for record in records:
+            if record["series_item_id"]:
+                override_dates.setdefault(record["series_item_id"], set()).add(record["occurrence_date"])
+
+        def add_zone(event):
+            if event["allDay"]:
+                return
+            source = ZoneInfo(event["timezone"])
+            if source.key not in added_zones:
+                calendar.add_component(Timezone.from_tzinfo(
+                    source, first_date=date(1900, 1, 1), last_date=date(2101, 1, 1),
+                ))
+                added_zones.add(source.key)
+
+        def add_stamp(component):
+            component.add("dtstamp", datetime.now(timezone.utc))
+
+        def time_fields(event):
+            add_zone(event)
+            if event["allDay"]:
+                return tuple(date.fromisoformat(event[field]) for field in ("start", "end"))
+            source = ZoneInfo(event["timezone"])
+            return tuple(datetime.fromisoformat(event[field]).replace(tzinfo=source) for field in ("start", "end"))
+
+        for record in records:
             event = event_data(record, zone)
             if not event["start"]:
                 continue
             component = Event()
-            component.add("uid", record["ics_uid"] or f"{event['id']}@household-six.local")
             component.add("summary", event["title"])
             component.add("description", event["details"])
-            component.add("dtstamp", datetime.now(timezone.utc))
-            if event["allDay"]:
-                start, end = (date.fromisoformat(event[field]) for field in ("start", "end"))
+            add_stamp(component)
+            start, end = time_fields(event)
+            if record["series_item_id"]:
+                master_record = by_id.get(record["series_item_id"])
+                if not master_record:
+                    continue
+                master = event_data(master_record, zone)
+                occurrence = parse_date(record["occurrence_date"])
+                candidate_series = {**master, "exceptions": [day for day in master["exceptions"]
+                                                                  if day != occurrence.isoformat()]}
+                _, recurrence_point = recurrence_position(candidate_series, occurrence)
+                component.add("uid", master_record["ics_uid"] or f"{master_record['id']}@household-six.local")
+                component.add("recurrence-id", occurrence if master["allDay"] else recurrence_point)
             else:
-                source = ZoneInfo(event["timezone"])
-                if source.key not in added_zones:
-                    calendar.add_component(Timezone.from_tzinfo(
-                        source, first_date=date(1900, 1, 1), last_date=date(2101, 1, 1),
-                    ))
-                    added_zones.add(source.key)
-                start, end = (datetime.fromisoformat(event[field]).replace(tzinfo=source) for field in ("start", "end"))
+                component.add("uid", record["ics_uid"] or f"{event['id']}@household-six.local")
+                if event["rule"]:
+                    component.add("rrule", event["rule"])
+                    excluded = set(event["exceptions"]) - override_dates.get(event["id"], set())
+                    for value in sorted(excluded):
+                        day = date.fromisoformat(value)
+                        exception = datetime.combine(day, start.timetz()) if isinstance(start, datetime) else day
+                        component.add("exdate", exception)
             component.add("dtstart", start)
             component.add("dtend", end)
-            if event["rule"]:
-                component.add("rrule", event["rule"])
-                for value in event["exceptions"]:
-                    day = date.fromisoformat(value)
-                    exception = datetime.combine(day, start.timetz()) if isinstance(start, datetime) else day
-                    component.add("exdate", exception)
             components.append(component)
     for component in components:
         calendar.add_component(component)

@@ -541,14 +541,15 @@ class RuntimeTest(unittest.TestCase):
             return self.request(owner, path, {**fields, "csrf": auth["csrf"], "mutationId": request_id or str(uuid.uuid4())})
 
         cases = [
-            ("grocery", "Add 2 bags of rolled oats to groceries.", "proposal"),
-            ("calendar", "Schedule Library visit tomorrow from 09:00 to 10:00.", "proposal"),
-            ("chore", "Every morning starting tomorrow, feed the cat.", "proposal"),
-            ("question", "How many items are on the shopping list?", "result"),
-            ("recipe", "Banana oats. Serves 2. Ingredients: 1 cup oats; 2 bananas. Bring to a simmer and serve.", "proposal"),
-            ("document", "Library reminder: book club meets on the first Friday. Bring your library card.", "result"),
+            ("grocery", "Add 2 bags of rolled oats to groceries.", "proposal", "deterministic"),
+            ("calendar", "Schedule Library visit tomorrow from 09:00 to 10:00.", "proposal", "local_model"),
+            ("calendar", "Create two events: school concert on 2027-03-09 and class trip on 2027-03-11.", "proposal", "deterministic"),
+            ("chore", "Every morning starting tomorrow, feed the cat.", "proposal", "local_model"),
+            ("question", "How many items are on the shopping list?", "result", "local_model"),
+            ("recipe", "Banana oats. Serves 2. Ingredients: 1 cup oats; 2 bananas. Bring to a simmer and serve.", "proposal", "local_model"),
+            ("document", "Library reminder: book club meets on the first Friday. Bring your library card.", "result", "deterministic"),
         ]
-        for kind, prompt, expected in cases:
+        for kind, prompt, expected, mode in cases:
             with self.subTest(kind=kind):
                 status, created = write("/api/six", {"kind": kind, "text": prompt})
                 self.assertEqual(status, 202)
@@ -559,6 +560,17 @@ class RuntimeTest(unittest.TestCase):
                         break
                     time.sleep(.5)
                 self.assertEqual(job["state"], expected, job["result"])
+                self.assertEqual(job["result"]["processingMode"], mode)
+                if kind == "calendar" and "two events:" in prompt:
+                    events = job["result"]["data"]["events"]
+                    self.assertEqual(len(events), 2)
+                    self.assertFalse(self.request(owner, "/api/calendar?from=2027-03-09&to=2027-03-12")[1]["events"])
+                    status, applied = write(f"/api/six/{job['id']}/decision", {
+                        "confirm": True, "expectedVersion": job["version"],
+                    })
+                    self.assertEqual((status, applied["state"]), (200, "applied"))
+                    _, saved = self.request(owner, "/api/calendar?from=2027-03-09&to=2027-03-12")
+                    self.assertEqual([event["title"] for event in saved["events"]], ["school concert", "class trip"])
                 if kind == "grocery":
                     self.assertEqual(self.request(owner, "/api/shopping")[1]["items"], [])
                     proposal_id = f"/api/six/{job['id']}/decision"
@@ -798,6 +810,7 @@ class RuntimeTest(unittest.TestCase):
                     time.sleep(.5)
                 self.assertEqual(job["state"], "result", job["result"])
                 self.assertIn(expected, job["result"]["extracted_text"].lower())
+                self.assertEqual(job["result"]["processingMode"], "local_model" if mime == "image/png" else "deterministic")
 
     def test_habit_streaks_and_immutable_allowance(self):
         owner, child = self.client(), self.client()

@@ -125,6 +125,54 @@ class CalendarEventRemindersTest(unittest.TestCase):
         self.assertEqual(imported_job["member_ids"], '["adult","child","owner"]')
         self.assertEqual(imported_job["due_at"], (start + timedelta(days=1, minutes=-15)).isoformat())
 
+    def test_imported_modified_instance_is_linked_to_its_recurring_source(self):
+        ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0",
+            "BEGIN:VEVENT", "UID:weekly-library", "SUMMARY:Library visit",
+            "DTSTART;TZID=America/Chicago:20261208T090000", "DTEND;TZID=America/Chicago:20261208T100000",
+            "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT",
+            "BEGIN:VEVENT", "UID:weekly-library", "RECURRENCE-ID;TZID=America/Chicago:20261215T090000",
+            "SUMMARY:Library visit moved", "DESCRIPTION:Use the side entrance.",
+            "DTSTART;TZID=America/Chicago:20261216T103000", "DTEND;TZID=America/Chicago:20261216T113000",
+            "END:VEVENT", "END:VCALENDAR", "",
+        ))
+
+        _, imported, _ = self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                             self.mutation(67, ics=ics))
+        self.assertEqual(imported["created"], 2)
+        loaded = self.calendar.load(self.engine, self.actor(), "2026-12-08", "2026-12-24")
+        originals = [event for event in loaded["events"] if event["title"] == "Library visit"]
+        moved = [event for event in loaded["events"] if event["title"] == "Library visit moved"]
+        self.assertEqual([event["occurrenceDate"] for event in originals], ["2026-12-08", "2026-12-22"])
+        self.assertEqual(len(moved), 1)
+        self.assertEqual((moved[0]["start"], moved[0]["end"]),
+                         ("2026-12-16T10:30:00", "2026-12-16T11:30:00"))
+        self.assertEqual(moved[0]["sourceOccurrenceDate"], "2026-12-15")
+        self.assertEqual(moved[0]["details"], "Use the side entrance.")
+        exported = self.calendar.Calendar.from_ical(self.calendar.export_ics(self.engine, self.actor()))
+        exported_events = exported.walk("VEVENT")
+        matching = [part for part in exported_events if str(part.get("UID")) == "weekly-library"]
+        self.assertEqual(len(matching), 2)
+        master = next(part for part in matching if "RECURRENCE-ID" not in part)
+        detached = next(part for part in matching if "RECURRENCE-ID" in part)
+        self.assertEqual(detached.decoded("RECURRENCE-ID").date().isoformat(), "2026-12-15")
+        self.assertNotIn("EXDATE", master)
+
+    def test_modified_instance_without_master_is_rejected_without_partial_import(self):
+        ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:orphan-series",
+            "RECURRENCE-ID;TZID=America/Chicago:20261215T090000", "SUMMARY:Moved",
+            "DTSTART;TZID=America/Chicago:20261216T103000", "DTEND;TZID=America/Chicago:20261216T113000",
+            "END:VEVENT", "END:VCALENDAR", "",
+        ))
+
+        with self.assertRaises(self.calendar.DomainError) as rejected:
+            self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                self.mutation(68, ics=ics))
+        self.assertEqual(rejected.exception.status, 422)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
+
     def test_short_notice_does_not_claim_the_event_is_fifteen_minutes_away(self):
         event = self.create_event(datetime.now(timezone.utc) + timedelta(minutes=5), suffix=9)
         job = self.source_job(event["id"])

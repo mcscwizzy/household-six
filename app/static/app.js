@@ -1034,7 +1034,7 @@ app.addEventListener('submit', event => {
 app.addEventListener('change', event => {
   if (event.target.form?.id === 'six-form' && event.target.name === 'kind') {
     const fields = document.querySelector('#six-attachment-field');
-    fields.hidden = !['recipe','document'].includes(event.target.value);
+    fields.hidden = !['recipe','document','calendar'].includes(event.target.value);
     if (fields.hidden) fields.querySelector('input').value = '';
   }
 });

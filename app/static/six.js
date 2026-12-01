@@ -1,9 +1,9 @@
 import { escapeHtml as h } from './html.js';
 
-const TYPES = [['grocery','Grocery list'], ['calendar','Calendar event'], ['chore','Chore'],
+const TYPES = [['grocery','Grocery list'], ['calendar','Calendar events'], ['chore','Chore'],
   ['question','Household question'], ['recipe','Recipe extraction'], ['document','Document or image extraction']];
 const STATUS = { queued: 'Queued', running: 'Processing', proposal: 'Review before saving', result: 'Result',
-  applied: 'Saved', dismissed: 'Dismissed', failed: 'Could not process' };
+  clarification: 'Need more information', applied: 'Saved', dismissed: 'Dismissed', failed: 'Could not process' };
 
 function preview(result) {
   if (!result) return '';
@@ -15,6 +15,8 @@ function preview(result) {
   const fields = result.data;
   if (!fields) return '';
   if (result.kind === 'grocery') return `<ul>${fields.items.map(item => `<li>${h(item.title)} ${h(item.quantity)}</li>`).join('')}</ul>`;
+  if (result.kind === 'calendar' && Array.isArray(fields.events)) return `<ul>${fields.events.map(item =>
+    `<li><strong>${h(item.title)}</strong> · ${h(item.start)}${item.end ? `–${h(item.end)}` : ''}</li>`).join('')}</ul>`;
   const details = [fields.start, fields.end, fields.repeat, fields.routine,
     fields.servings ? `${fields.servings} servings` : ''].filter(Boolean);
   return `<h3>${h(fields.title)}</h3><p>${h(details.join(' · '))}</p>
