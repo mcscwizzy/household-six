@@ -160,6 +160,13 @@ for (const engine of [chromium, webkit]) {
   assert.equal(member.status(), 201);
   const memberRecord = await member.json();
   const childName = `Child ${engine.name()}`;
+  const displayUsername = `display-${engine.name()}-${Date.now()}`;
+  const displayPassword = `Display-${crypto.randomUUID()}-Test-Password`;
+  const displayMember = await page.request.post(`${baseURL}/api/members`, { data: {
+    csrf: ownerSession.csrf, displayName: `Wall ${engine.name()}`, role: 'display',
+    username: displayUsername, password: displayPassword,
+  } });
+  assert.equal(displayMember.status(), 201);
   const memberResetPassword = `Reset-${crypto.randomUUID()}-Safe-Passphrase`;
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=members]:visible').click();
@@ -372,12 +379,73 @@ for (const engine of [chromium, webkit]) {
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=announcements]:visible').click();
   await page.getByRole('button', { name: 'New announcement' }).click();
+  await page.getByRole('group', { name: 'Audience' }).getByText('Leave every member unchecked to show this to the whole household.').waitFor();
   const announcement = `Weekend plans ${engine.name()}`;
   await page.getByLabel('Title', { exact: true }).fill(announcement);
   await page.getByLabel('Message').fill('Meet at the kitchen table.');
   await page.getByLabel('Pin to household display').check();
   await page.getByRole('button', { name: 'Publish announcement' }).click();
   await page.getByRole('heading', { name: announcement }).waitFor();
+
+  await page.getByRole('button', { name: 'New announcement' }).click();
+  const targetedAnnouncement = `Child-only reminder ${engine.name()}`;
+  await page.getByLabel('Title', { exact: true }).fill(targetedAnnouncement);
+  await page.getByLabel('Message').fill('Pack your library book.');
+  await page.getByLabel('Pin to household display').check();
+  await page.locator(`#announcement-form input[name=memberIds][value="${memberRecord.id}"]`).check();
+  await page.getByRole('button', { name: 'Publish announcement' }).click();
+  await page.getByRole('heading', { name: targetedAnnouncement }).waitFor();
+  await page.getByText(`For ${childName}`, { exact: true }).waitFor();
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-announcements-audience.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-announcements-audience.png`);
+
+  const audienceChildContext = await browser.newContext();
+  const audienceChildPage = await audienceChildContext.newPage();
+  await audienceChildPage.goto(baseURL);
+  await audienceChildPage.locator('#auth-form').getByLabel('Username').fill(memberUsername);
+  await audienceChildPage.locator('#auth-form').getByLabel('Password').fill(memberResetPassword);
+  await audienceChildPage.getByRole('button', { name: 'Sign in' }).click();
+  await audienceChildPage.locator('button[data-nav=more]:visible').click();
+  await audienceChildPage.locator('button[data-nav=announcements]:visible').click();
+  await audienceChildPage.getByRole('heading', { name: targetedAnnouncement }).waitFor();
+  await audienceChildPage.getByRole('heading', { name: announcement }).waitFor();
+  assert.equal(await audienceChildPage.getByRole('heading', { name: targetedAnnouncement }).count(), 1,
+    'the selected child sees the targeted announcement');
+  await audienceChildContext.close();
+
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=members]:visible').click();
+  page.once('dialog', dialog => dialog.accept());
+  await memberCard.getByRole('button', { name: 'Disable account' }).click();
+  await memberCard.getByText('Disabled', { exact: true }).waitFor();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=announcements]:visible').click();
+  const targetedCard = page.locator('.announcement-list article').filter({ hasText: targetedAnnouncement });
+  await targetedCard.getByRole('button', { name: 'Edit' }).click();
+  await page.locator(`#announcement-form input[name=memberIds][value="${memberRecord.id}"]`).waitFor();
+  assert.equal(await page.locator(`#announcement-form input[name=memberIds][value="${memberRecord.id}"]`).isChecked(), true,
+    'editing retains a selected member after that account is disabled');
+  await page.locator('#announcement-form input[name=clearInactiveTargets]').waitFor();
+  await page.getByRole('button', { name: 'Publish announcement' }).click();
+  await page.getByRole('heading', { name: targetedAnnouncement }).waitFor();
+
+  const displayContext = await browser.newContext();
+  const displayPage = await displayContext.newPage();
+  await displayPage.goto(baseURL);
+  await displayPage.locator('#auth-form').getByLabel('Username').fill(displayUsername);
+  await displayPage.locator('#auth-form').getByLabel('Password').fill(displayPassword);
+  await displayPage.getByRole('button', { name: 'Sign in' }).click();
+  await displayPage.getByRole('heading', { name: 'Pinned announcements' }).waitFor();
+  await displayPage.getByText(announcement, { exact: true }).waitFor();
+  assert.equal(await displayPage.getByText(targetedAnnouncement, { exact: true }).count(), 0,
+    'the read-only display does not show targeted announcements');
+  await displayContext.close();
+
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=members]:visible').click();
+  await memberCard.getByRole('button', { name: 'Reactivate account' }).click();
+  await page.getByText('Account reactivated.').waitFor();
+
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=wall]:visible').click();
   await page.getByRole('heading', { name: 'Pinned announcements' }).waitFor();

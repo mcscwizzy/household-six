@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 026 for household-scoped announcement audiences. Adults can target active members; child views and acknowledgments are audience-scoped, and read-only display sessions receive household-wide announcements only. No targeted notification delivery is implied.
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
 - Added migration 025 for recipe tags and independent per-member favorites. Recipe search covers names, instructions, ingredients and tags; child members can favorite but not edit recipes, and display roles cannot change favorites.
 - Updated deterministic grocery generation to subtract matching unexpired inventory across pantry, refrigerator and freezer locations. Matching uses case-insensitive ingredient names and exact units; it does not guess unit conversions, and covered uncompleted generated items are removed on the next sync.

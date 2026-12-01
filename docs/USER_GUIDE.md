@@ -9,6 +9,10 @@
 7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** to choose the days that count toward its streak. A check-in is available only on a scheduled day, and rest days do not break the streak. Consecutive streaks unlock badges at 7, 30 and 100 scheduled check-ins.
 7. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
+## Announcements
+
+An announcement is household-wide by default. When publishing or editing one, adults can select active member profiles; child accounts see household-wide announcements and notices addressed to them, while read-only display sessions see household-wide notices only. If an addressed account is disabled, its saved audience is retained when editing. The form offers an explicit control to remove unavailable recipients; clearing the last recipient makes that notice household-wide. Audience targeting controls in-app visibility and does not send a separate notification.
+
 ## Reminders and notifications
 
 Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Choose the date and time in the device's local timezone. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.

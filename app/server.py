@@ -306,6 +306,8 @@ class RequestContext:
                     "meal": "meals.read", "inventory": "inventory.read", "recipe": "meals.read",
                     "announcement": "announcements.read", "reward": "rewards.read",
                 }[kind])
+                if kind == "announcement":
+                    return self.json(200, announcements.load(database.engine(DB_PATH), user))
                 with connect() as con:
                     rows = list_items(con, user["household_id"], kind, announcements.current_day(user))
                 return self.json(200, {"items": [dict(r) for r in rows]})
@@ -314,7 +316,11 @@ class RequestContext:
                     rows = con.execute("SELECT kind,COUNT(*) total,SUM(CASE WHEN completed=0 THEN 1 ELSE 0 END) open FROM items WHERE household_id=? AND deleted_at IS NULL GROUP BY kind", (user["household_id"],)).fetchall()
                     balances = con.execute("SELECT member_id,SUM(amount) balance FROM points_ledger WHERE household_id=? GROUP BY member_id", (user["household_id"],)).fetchall()
                     members = con.execute("SELECT id,display_name,role,color FROM users WHERE household_id=?", (user["household_id"],)).fetchall()
-                return self.json(200, {"counts": {r["kind"]: {"total": r["total"], "open": r["open"]} for r in rows}, "members": [dict(m, points=next((b["balance"] for b in balances if b["member_id"] == m["id"]), 0)) for m in members]})
+                counts = {r["kind"]: {"total": r["total"], "open": r["open"]} for r in rows}
+                visible_announcements = announcements.load(database.engine(DB_PATH), user)["items"]
+                counts["announcement"] = {"total": len(visible_announcements),
+                                           "open": sum(not item["acknowledged"] for item in visible_announcements)}
+                return self.json(200, {"counts": counts, "members": [dict(m, points=next((b["balance"] for b in balances if b["member_id"] == m["id"]), 0)) for m in members]})
             if path == "/api/events":
                 return self.event_stream(user)
             return self.json(404, {"error": "Page not found."})

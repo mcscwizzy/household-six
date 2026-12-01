@@ -547,6 +547,98 @@ class RuntimeTest(unittest.TestCase):
         self.assertFalse(self.request(owner, "/api/announcements")[1]["items"][0]["acknowledged"])
         self.assertEqual(self.request(owner, "/api/announcements")[1]["items"][0]["ackCount"], 1)
 
+    def test_targeted_announcements_are_scoped_and_display_sees_only_household_wide(self):
+        owner, first_client, second_client, display_client = (self.client() for _ in range(4))
+        owner_auth = self.setup_owner(owner)
+
+        def add_member(name, username, role):
+            return self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": name, "username": username, "role": role,
+                "password": "A disposable passphrase",
+            })[1]
+
+        first = add_member("First child", "first-child", "child")
+        second = add_member("Second child", "second-child", "child")
+        add_member("Wall display", "wall-display", "display")
+        first_auth = self.request(first_client, "/api/login", {
+            "username": "first-child", "password": "A disposable passphrase",
+        })[1]
+        second_auth = self.request(second_client, "/api/login", {
+            "username": "second-child", "password": "A disposable passphrase",
+        })[1]
+        self.request(display_client, "/api/login", {
+            "username": "wall-display", "password": "A disposable passphrase",
+        })
+
+        def write(fields):
+            return self.request(owner, "/api/announcements", {
+                **fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+
+        targeted_status, targeted = write({"title": "First child reminder", "details": "Bring your book.",
+                                           "pinned": True, "expiresOn": "2100-12-01",
+                                           "memberIds": [first["id"]]})
+        self.assertEqual(targeted_status, 201)
+        self.assertEqual(targeted["targetedMemberIds"], [first["id"]])
+        global_status, global_note = write({"title": "Family picnic", "details": "Saturday at noon.",
+                                            "pinned": True, "expiresOn": "2100-12-01", "memberIds": []})
+        self.assertEqual(global_status, 201)
+
+        def visible_ids(client):
+            return {item["id"] for item in self.request(client, "/api/announcements")[1]["items"]}
+
+        def visible_generic_ids(client):
+            return {item["id"] for item in self.request(client, "/api/items?kind=announcement")[1]["items"]}
+
+        self.assertEqual(visible_ids(first_client), {targeted["id"], global_note["id"]})
+        self.assertEqual(visible_ids(second_client), {global_note["id"]})
+        self.assertEqual(visible_ids(display_client), {global_note["id"]})
+        self.assertEqual(visible_ids(owner), {targeted["id"], global_note["id"]})
+        self.assertEqual(visible_generic_ids(second_client), {global_note["id"]})
+        self.assertEqual(visible_generic_ids(display_client), {global_note["id"]})
+        status, legacy_active_edit = self.request(owner, f"/api/announcements/{targeted['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "title": "Updated by an older client", "details": "Keep this restricted.", "pinned": True,
+            "expiresOn": "2100-12-01",
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(legacy_active_edit["targetedMemberIds"], [first["id"]])
+        self.assertEqual(visible_ids(second_client), {global_note["id"]})
+        self.assertEqual(self.request(second_client, f"/api/announcements/{targeted['id']}/ack", {
+            "csrf": second_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+        })[0], 404)
+        self.assertEqual(self.request(first_client, f"/api/announcements/{targeted['id']}/ack", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+        })[0], 200)
+        self.assertEqual(write({"title": "Invalid audience", "details": "Do not save.", "pinned": False,
+                                "expiresOn": "", "memberIds": ["unknown-member"]})[0], 422)
+        self.assertEqual(self.request(owner, "/api/members/status", {
+            "csrf": owner_auth["csrf"], "targetId": first["id"], "disabled": True,
+        })[0], 200)
+        status, legacy_edited = self.request(owner, f"/api/announcements/{targeted['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+            "title": "Updated by an older client", "details": "Keep this restricted.", "pinned": True,
+            "expiresOn": "2100-12-01",
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(legacy_edited["targetedMemberIds"], [first["id"]])
+        status, edited = self.request(owner, f"/api/announcements/{targeted['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 3,
+            "title": "Updated private notice", "details": "Keep this restricted.", "pinned": True,
+            "expiresOn": "2100-12-01", "memberIds": [],
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(edited["targetedMemberIds"], [first["id"]])
+        self.assertEqual(visible_ids(second_client), {global_note["id"]})
+        status, edited = self.request(owner, f"/api/announcements/{targeted['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 4,
+            "title": "Updated private notice", "details": "Intentionally share this.", "pinned": True,
+            "expiresOn": "2100-12-01", "memberIds": [], "clearInactiveTargets": True,
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(edited["targetedMemberIds"], [])
+        self.assertEqual(visible_ids(second_client), {targeted["id"], global_note["id"]})
+
     @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_AI_LIVE") == "1", "requires a configured local Ollama model")
     def test_six_real_attachment_extraction(self):
         import base64

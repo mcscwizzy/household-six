@@ -230,8 +230,8 @@ function render(){if(!me){renderAuth();return}
 }):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory')):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
   :screen==='inventory-form'?inventoryForm(domainDraft, inventoryLocation)
   :screen==='meal-form'?mealForm(domainDraft, recipeData || [], mealDate || householdDate(me.timezone))
-  :screen==='recipe-form'?recipeForm(domainDraft):screen==='announcements'?announcementsView(announcementData,me.role,showExpired)
-  :screen==='announcement-form'?announcementForm(domainDraft)
+  :screen==='recipe-form'?recipeForm(domainDraft):screen==='announcements'?announcementsView(announcementData,me.role,showExpired,members)
+  :screen==='announcement-form'?announcementForm(domainDraft,members)
   :screen==='habits'?habitsView(habitsData)
   :screen==='habit-form'?habitForm(domainDraft, members, canCreateKind('reward'), me.id)
   :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward')):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role))
@@ -1022,7 +1022,8 @@ app.addEventListener('submit', event => {
   event.preventDefault();
   const source = new FormData(form);
   const path = domainDraft ? `/api/announcements/${encodeURIComponent(domainDraft.id)}` : '/api/announcements';
-  void saveDomain(path, domainDraft ? 'PUT' : 'POST', { ...Object.fromEntries(source),
+  void saveDomain(path, domainDraft ? 'PUT' : 'POST', { ...Object.fromEntries(source), memberIds: source.getAll('memberIds'),
+    clearInactiveTargets: source.has('clearInactiveTargets'),
     pinned: source.has('pinned'), expectedVersion: domainDraft?.version }, 'Announcement published.', 'announcements');
 });
 

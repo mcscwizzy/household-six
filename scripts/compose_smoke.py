@@ -25,6 +25,7 @@ DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
+ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
@@ -72,6 +73,15 @@ def create_and_complete():
         "username": USERNAME, "password": PASSWORD,
     })
     csrf = setup["csrf"]
+    _, child = request("/api/members", "POST", {
+        "csrf": csrf, "displayName": "CI Child", "username": f"child-{RUN_ID[:24]}",
+        "role": "child", "password": f"Child-{uuid.uuid5(uuid.NAMESPACE_DNS, RUN_ID).hex}-Passphrase",
+    })
+    _, announcement = request("/api/announcements", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": ANNOUNCEMENT_TITLE,
+        "details": "Targeted announcement persistence check.", "pinned": True, "expiresOn": "",
+        "memberIds": [child["id"]],
+    })
     _, item = request("/api/items", "POST", {"kind": "task", "title": TITLE, "csrf": csrf})
     _, completed = request(f"/api/items/{item['id']}/complete", "POST", {
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
@@ -139,7 +149,9 @@ def create_and_complete():
         raise AssertionError("chore routine order was not saved")
     if not favorite["favorite"] or favorite["tags"] != ["compose", "favorite"]:
         raise AssertionError("recipe tags or favorite state was not saved")
-    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, document and reminder: {TITLE}")
+    if announcement["targetedMemberIds"] != [child["id"]]:
+        raise AssertionError("targeted announcement audience was not saved")
+    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -185,10 +197,16 @@ def verify_persisted():
     recipe = next((entry for entry in recipes["recipes"] if entry["title"] == RECIPE_TITLE), None)
     if not recipe or recipe["tags"] != ["compose", "favorite"] or not recipe["favorite"]:
         raise AssertionError("tagged recipe favorite/search did not survive container restart")
+    _, members = request("/api/members")
+    child = next((member for member in members["members"] if member["display_name"] == "CI Child"), None)
+    _, announcements = request("/api/announcements")
+    targeted = next((item for item in announcements["items"] if item["title"] == ANNOUNCEMENT_TITLE), None)
+    if not child or not targeted or targeted["targetedMemberIds"] != [child["id"]]:
+        raise AssertionError("targeted announcement audience did not survive container restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, document and reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, document and reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

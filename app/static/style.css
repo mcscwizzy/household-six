@@ -36,6 +36,11 @@
 .weekday-picks input { width:20px; height:20px; }
 .weekday-picks[hidden] { display:none; }
 .habit-achievements { display:flex; flex-wrap:wrap; gap:7px; margin-top:9px; }
+.announcement-audience { border:1px solid var(--line); border-radius:14px; padding:12px; display:grid; gap:7px; }
+.announcement-audience legend { padding:0 6px; font-weight:700; }
+.announcement-audience p { margin:0 0 4px; }
+.announcement-audience label { display:flex; align-items:center; gap:9px; min-height:44px; }
+.announcement-audience input { width:20px; height:20px; }
 
 .calendar-controls { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:end; gap:12px; margin:12px 0; }
 .calendar-views { display:flex; gap:6px; flex-wrap:wrap; text-transform:capitalize; }

@@ -1,6 +1,6 @@
 import { escapeHtml as h } from './html.js';
 
-export function announcementsView(data, role, expired) {
+export function announcementsView(data, role, expired, members = []) {
   const adult = ['owner','admin','adult'].includes(role);
   return `<header class="greeting"><h1>Announcements</h1>
     ${adult ? '<button class="primary" data-domain-open="announcement">New announcement</button>' : ''}
@@ -13,6 +13,9 @@ export function announcementsView(data, role, expired) {
         ${isExpired ? '<span class="badge">Expired</span>' : ''}</div>
       <p>${h(item.details)}</p>
       <p class="item-detail">${item.expires_on ? `Through ${h(item.expires_on)}` : ''}${adult ? ` · ${item.ackCount} acknowledged` : ''}</p>
+      ${adult ? `<p class="item-detail">${item.targetedMemberIds?.length
+        ? `For ${item.targetedMemberIds.map(id => members.find(member => member.id === id)?.display_name || 'Household member').map(h).join(', ')}`
+        : 'For everyone in the household'}</p>` : ''}
       <div class="actions">
         ${role !== 'display' && !isExpired ? `<button class="secondary" data-announcement-ack="${h(item.id)}" ${item.acknowledged ? 'disabled' : ''}
           aria-label="Acknowledge ${h(item.title)}">${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button>` : ''}
@@ -22,13 +25,25 @@ export function announcementsView(data, role, expired) {
   }).join('') : '<p class="empty">No announcements.</p>'}</div>`;
 }
 
-export function announcementForm(item) {
+export function announcementForm(item, members = []) {
+  const selected = new Set(item?.targetedMemberIds || []);
+  const eligible = members.filter(member => member.role !== 'display' && (!member.disabled_at || selected.has(member.id)));
+  const listed = new Set(members.map(member => member.id));
+  const unavailableTargets = [...selected].filter(id => !listed.has(id));
   return `<header class="greeting"><h1>${item ? 'Edit announcement' : 'New announcement'}</h1></header>
     <form class="card form form-card" id="announcement-form">
       <label class="field">Title<input name="title" maxlength="120" value="${h(item?.title)}" required></label>
       <label class="field">Message<textarea name="details" maxlength="1000" required>${h(item?.details)}</textarea></label>
       <label class="field">Keep visible through<input name="expiresOn" type="date" value="${h(item?.expires_on)}"></label>
       <label class="calendar-checkbox"><input name="pinned" type="checkbox" ${item?.pinned ? 'checked' : ''}> Pin to household display</label>
+      <fieldset class="announcement-audience"><legend>Audience</legend>
+        <p class="item-detail">Leave every member unchecked to show this to the whole household.</p>
+        ${eligible.map(member => `<label><input type="checkbox" name="memberIds" value="${h(member.id)}" ${selected.has(member.id) ? 'checked' : ''}>
+          ${h(member.display_name)} <span class="item-detail">${h(member.disabled_at ? `${member.role} · disabled` : member.role)}</span></label>`).join('')}
+        ${unavailableTargets.map(id => `<input type="hidden" name="memberIds" value="${h(id)}">`).join('')}
+        ${selected.size && (unavailableTargets.length || eligible.some(member => member.disabled_at && selected.has(member.id)))
+          ? `<label><input type="checkbox" name="clearInactiveTargets" value="true"> Remove unavailable recipients. If none remain selected, this will become a household-wide announcement.</label>` : ''}
+      </fieldset>
       <div class="actions"><button class="primary">Publish announcement</button>
         <button class="secondary" type="button" data-nav="announcements">Cancel</button>
         ${item ? '<button type="button" class="secondary danger" data-announcement-archive>Archive</button>' : ''}</div>
