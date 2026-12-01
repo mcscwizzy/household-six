@@ -1,5 +1,5 @@
 """Schedule chores and review individual completion occurrences."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -319,8 +319,9 @@ def review(connection, user, target, data):
 
 
 def sync_approval_reminder(connection, user, occurrence_id):
-    record = row(connection, """SELECT c.status,i.title FROM chore_completions c
+    record = row(connection, """SELECT c.status,i.title,ch.created_by FROM chore_completions c
         JOIN items i ON i.id=c.id AND i.household_id=c.household_id
+        JOIN chores ch ON ch.id=c.chore_id AND ch.household_id=c.household_id
         WHERE c.id=:occurrence AND c.household_id=:household""",
         occurrence=occurrence_id, household=user["household_id"])
     pending = bool(record and record["status"] == "pending")
@@ -330,7 +331,56 @@ def sync_approval_reminder(connection, user, occurrence_id):
         title=f"Chore approval needed: {record['title']}" if record else "Chore approval needed",
         body="An assigned chore is waiting for an adult decision." if pending else "",
         due_at=(datetime.now(timezone.utc).isoformat(timespec="microseconds") if pending else None),
-        recipient_roles=ADULT_ROLES, preserve_due_when_same=True,
+        recipient_roles=ADULT_ROLES, created_by=record["created_by"] if record else user["id"],
+        preserve_due_when_same=True,
+    )
+
+
+def sync_due_reminder(connection, user, chore_id):
+    household = user["household_id"]
+    chore = row(connection, """SELECT * FROM chores
+        WHERE id=:chore AND household_id=:household""", chore=chore_id, household=household)
+    assignments = []
+    if chore and not chore["archived_at"]:
+        assignments = [item["member_id"] for item in statement(connection, """SELECT member_id
+            FROM chore_assignments WHERE household_id=:household AND chore_id=:chore ORDER BY member_id""",
+            household=household, chore=chore_id).mappings()]
+
+    due_day = None
+    if chore and not chore["archived_at"]:
+        start = date.fromisoformat(chore["start_date"])
+        today = datetime.now(ZoneInfo(user["timezone"])).date()
+        if chore["repeat"] == "once":
+            due_day = start if start >= today else None
+        elif chore["repeat"] == "daily":
+            due_day = max(start, today)
+        elif chore["repeat"] == "weekly":
+            elapsed = max(0, (today - start).days)
+            due_day = start + timedelta(days=((elapsed + 6) // 7) * 7)
+
+    if due_day and chore["repeat"] == "once":
+        completed = row(connection, """SELECT 1 FROM chore_completions
+            WHERE household_id=:household AND chore_id=:chore AND due_date=:due_date
+              AND status IN ('pending','approved') LIMIT 1""", household=household,
+            chore=chore_id, due_date=due_day.isoformat())
+        if completed:
+            due_day = None
+
+    signature = None
+    due_at = None
+    recurrence = "once"
+    if due_day:
+        signature = f"{chore['version']}:{chore['start_date']}:{chore['repeat']}:{chore['title']}:{','.join(assignments)}"
+        zone = ZoneInfo(user["timezone"])
+        due_at = datetime.combine(due_day, datetime_time(9, 0), tzinfo=zone).isoformat()
+        recurrence = chore["repeat"] if chore["repeat"] in ("daily", "weekly") else "once"
+    notifications.sync_source_reminder(
+        connection, user, key=f"chore.due:{chore_id}", category="chore", signature=signature,
+        title=f"Chore due: {chore['title']}" if chore else "Chore due",
+        body="A scheduled household chore is due today.", due_at=due_at,
+        recipient_ids=assignments if assignments else None, recurrence=recurrence,
+        created_by=chore["created_by"] if chore else user["id"],
+        preserve_due_when_same=True,
     )
 
 
@@ -354,6 +404,8 @@ def write(database, user, operation, target, data):
                 entity, version = result
             else:
                 entity, version = save_template(connection, user, operation, target, data)
+            if operation in {"chore.create", "chore.update", "chore.archive", "chore.complete"}:
+                sync_due_reminder(connection, user, target if operation != "chore.create" else entity)
             if operation in {"chore.complete", "chore.review"}:
                 sync_approval_reminder(connection, user, entity)
             mutation.finish(entity, version)

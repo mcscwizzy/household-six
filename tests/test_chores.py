@@ -2,7 +2,7 @@
 import importlib
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -164,18 +164,28 @@ class ChoreChecklistTest(unittest.TestCase):
             con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
                 VALUES('adult','home','adult','unused','Adult','adult'),
                       ('display','home','display','unused','Display','display')""")
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
         chore = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
-            26, title="Clean the table", start="2026-12-01", repeat="once", routine="anytime",
+            26, title="Clean the table", start=today, repeat="once", routine="anytime",
             assignees=["child"], points=2, approvalRequired=True, checklist=[]))[1]
         _, pending, _ = self.chores.write(self.engine, self.actor("child"), "chore.complete", chore["id"],
-            self.mutation(27, expectedVersion=1, date="2026-12-01", assignedTo="child",
+            self.mutation(27, expectedVersion=1, date=today, assignedTo="child",
                           expectedScheduleVersion=1))
 
         with self.engine.connect() as con:
+            due_state, due_signature = con.exec_driver_sql("""SELECT state,source_signature FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"chore.due:{chore['id']}",)).one()
             job = con.exec_driver_sql("""SELECT id,due_at,member_ids,state FROM scheduled_reminders
                 WHERE household_id='home' AND source_key=?""", (f"reward.approval:{pending['id']}",)).mappings().one()
+        self.assertEqual((due_state, due_signature), ("cancelled", None))
         self.assertEqual(job["member_ids"], '["adult","owner"]')
         self.assertEqual(job["state"], "active")
+        self.assertNotIn(job["id"], {item["id"] for item in
+                                      self.notifications.load(self.engine, self.actor("child"))["reminders"]})
+        with self.assertRaises(self.notifications.DomainError) as child_cancel:
+            self.notifications.cancel_reminder(self.engine, self.actor("child"), job["id"],
+                self.mutation(37, expectedVersion=1))
+        self.assertEqual(child_cancel.exception.status, 404)
 
         result = self.notifications.process_due(self.engine, now=job["due_at"])
         self.assertEqual(result["notificationsCreated"], 2)
@@ -192,10 +202,10 @@ class ChoreChecklistTest(unittest.TestCase):
         self.assertIsNone(signature)
 
         next_chore = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
-            29, title="Set the table", start="2026-12-01", repeat="once", routine="anytime",
+            29, title="Set the table", start=today, repeat="once", routine="anytime",
             assignees=["child"], points=1, approvalRequired=True, checklist=[]))[1]
         _, next_pending, _ = self.chores.write(self.engine, self.actor("child"), "chore.complete", next_chore["id"],
-            self.mutation(30, expectedVersion=1, date="2026-12-01", assignedTo="child",
+            self.mutation(30, expectedVersion=1, date=today, assignedTo="child",
                           expectedScheduleVersion=1))
         with self.engine.connect() as con:
             next_job = con.exec_driver_sql("""SELECT id,due_at,state FROM scheduled_reminders
@@ -206,6 +216,66 @@ class ChoreChecklistTest(unittest.TestCase):
             self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
                                                  (next_job["id"],)).scalar_one(), "cancelled")
         self.assertEqual(self.notifications.process_due(self.engine, now=next_job["due_at"])["processed"], 0)
+
+    def test_chore_schedule_creates_completion_aware_recurring_reminder(self):
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
+        chore = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
+            32, title="Feed the cat", start=today, repeat="daily", routine="anytime",
+            assignees=["child"], points=0, checklist=[]))[1]
+        with self.engine.connect() as con:
+            job = con.exec_driver_sql("""SELECT id,due_at,recurrence,member_ids,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"chore.due:{chore['id']}",)).mappings().one()
+        self.assertEqual((job["recurrence"], job["member_ids"], job["state"]),
+                         ("daily", '["child"]', "active"))
+
+        self.chores.write(self.engine, self.actor("child"), "chore.complete", chore["id"], self.mutation(
+            33, expectedVersion=1, date=today, assignedTo="child", expectedScheduleVersion=1))
+        first_delivery = self.notifications.process_due(self.engine, now=job["due_at"])
+        self.assertEqual(first_delivery["notificationsCreated"], 0)
+        with self.engine.connect() as con:
+            next_due = con.exec_driver_sql("SELECT due_at FROM scheduled_reminders WHERE id=?", (job["id"],)).scalar_one()
+            self.assertEqual(con.exec_driver_sql("SELECT COUNT(*) FROM notifications WHERE reminder_id=?",
+                                                 (job["id"],)).scalar_one(), 0)
+
+        next_delivery = self.notifications.process_due(self.engine, now=next_due)
+        self.assertEqual(next_delivery["notificationsCreated"], 1)
+        with self.engine.connect() as con:
+            recipient, category = con.exec_driver_sql("SELECT user_id,category FROM notifications WHERE reminder_id=?",
+                                                      (job["id"],)).one()
+        self.assertEqual((recipient, category), ("child", "chore"))
+
+    def test_chore_due_reminder_tracks_schedule_edits_and_archive(self):
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('adult','home','adult','unused','Adult','adult')""")
+        chore = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
+            34, title="Take out bins", start=today, repeat="weekly", routine="anytime",
+            assignees=["child"], points=0, checklist=[]))[1]
+        source_key = f"chore.due:{chore['id']}"
+        with self.engine.connect() as con:
+            original_due, original_recipients = con.exec_driver_sql(
+                "SELECT due_at,member_ids FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                (source_key,)).one()
+        self.assertEqual(original_recipients, '["child"]')
+
+        next_weekday = (datetime.now(ZoneInfo("UTC")).date() + timedelta(days=1)).isoformat()
+        updated = self.chores.write(self.engine, self.actor(), "chore.update", chore["id"], self.mutation(
+            35, expectedVersion=1, title="Take out bins", start=next_weekday, repeat="weekly", routine="anytime",
+            assignees=["adult"], points=0, checklist=[]))[1]
+        with self.engine.connect() as con:
+            updated_due, updated_recipients, state = con.exec_driver_sql(
+                "SELECT due_at,member_ids,state FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                (source_key,)).one()
+        self.assertNotEqual(original_due, updated_due)
+        self.assertEqual((updated_recipients, state), ('["adult"]', "active"))
+
+        self.chores.write(self.engine, self.actor(), "chore.archive", chore["id"], self.mutation(
+            36, expectedVersion=updated["version"]))
+        with self.engine.connect() as con:
+            state = con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                                        (source_key,)).scalar_one()
+        self.assertEqual(state, "cancelled")
 
     def test_checklist_mutation_rejects_unknown_steps_and_stale_versions(self):
         chore = self.create_chore(checklist=["Put books away"])

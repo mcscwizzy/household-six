@@ -150,8 +150,14 @@ def _serialize_notification(record):
 
 
 def sync_source_reminder(connection, actor, *, key, category, signature, title, body, due_at,
-                         recipient_roles=None, recipient_ids=None, preserve_due_when_same=False):
+                         recipient_roles=None, recipient_ids=None, recurrence="once", interval=1,
+                         created_by=None, preserve_due_when_same=False):
     household = actor["household_id"]
+    created_by = created_by or actor["id"]
+    if recurrence not in RECURRENCES or type(interval) is not int or not 1 <= interval <= 365:
+        raise DomainError(422, "Choose a supported reminder schedule.")
+    if recurrence == "once" and interval != 1:
+        raise DomainError(422, "One-time reminders use a single interval.")
     existing = row(connection, """SELECT * FROM scheduled_reminders
         WHERE household_id=:household AND source_key=:key""", household=household, key=key)
     recipients = []
@@ -202,29 +208,33 @@ def sync_source_reminder(connection, actor, *, key, category, signature, title, 
         statement(connection, """INSERT INTO scheduled_reminders
             (id,household_id,created_by,title,body,category,due_at,recurrence,interval_count,
              member_ids,state,source_key,source_signature)
-            VALUES(:id,:household,:created_by,:title,:body,:category,:due,'once',1,:members,
+            VALUES(:id,:household,:created_by,:title,:body,:category,:due,:recurrence,:interval,:members,
                    'active',:key,:signature)""",
-            id=str(uuid.uuid4()), household=household, created_by=actor["id"], title=title,
-            body=body, category=category, due=due_at, members=members_json,
+            id=str(uuid.uuid4()), household=household, created_by=created_by, title=title,
+            body=body, category=category, due=due_at, recurrence=recurrence, interval=interval, members=members_json,
             key=key, signature=signature)
         return
 
     if existing["source_signature"] == signature:
         keep_due = existing["due_at"] if preserve_due_when_same else due_at
         if existing["state"] == "active" and (
-            existing["title"] != title or existing["body"] != body
+            existing["created_by"] != created_by or existing["title"] != title or existing["body"] != body
             or existing["member_ids"] != members_json or existing["due_at"] != keep_due
+            or existing["recurrence"] != recurrence or existing["interval_count"] != interval
         ):
-            statement(connection, """UPDATE scheduled_reminders SET title=:title,body=:body,
-                member_ids=:members,due_at=:due,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-                title=title, body=body, members=members_json, due=keep_due, id=existing["id"])
+            statement(connection, """UPDATE scheduled_reminders SET created_by=:created_by,title=:title,body=:body,
+                member_ids=:members,due_at=:due,recurrence=:recurrence,interval_count=:interval,
+                version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                created_by=created_by, title=title, body=body, members=members_json, due=keep_due,
+                recurrence=recurrence, interval=interval, id=existing["id"])
         return
 
     statement(connection, """UPDATE scheduled_reminders SET created_by=:created_by,title=:title,body=:body,
-        category=:category,due_at=:due,recurrence='once',interval_count=1,member_ids=:members,state='active',
+        category=:category,due_at=:due,recurrence=:recurrence,interval_count=:interval,member_ids=:members,state='active',
         attempts=0,retry_at=NULL,last_error=NULL,source_signature=:signature,version=version+1,
         updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-        created_by=actor["id"], title=title, body=body, category=category, due=due_at,
+        created_by=created_by, title=title, body=body, category=category, due=due_at,
+        recurrence=recurrence, interval=interval,
         members=members_json, signature=signature, id=existing["id"])
 
 
@@ -485,6 +495,8 @@ def process_due(database, *, now=None, limit=100):
                 with connection.begin_nested():
                     recipients = json.loads(job["member_ids"])
                     for recipient in recipients:
+                        if _chore_occurrence_completed(connection, job, recipient, occurrence):
+                            continue
                         member = row(connection, """SELECT u.id,h.timezone FROM users u
                             JOIN households h ON h.id=u.household_id
                             WHERE u.id=:user AND u.household_id=:household AND u.disabled_at IS NULL AND u.role!='display'""",
@@ -519,7 +531,7 @@ def process_due(database, *, now=None, limit=100):
                             due=_iso(next_due), id=job["id"])
                 result["processed"] += 1
                 result["notificationsCreated"] += created_for_job
-                if recipients and job["household_id"] not in result["households"]:
+                if created_for_job and job["household_id"] not in result["households"]:
                     result["households"].append(job["household_id"])
             except Exception:
                 attempts = job["attempts"] + 1
@@ -535,6 +547,22 @@ def process_due(database, *, now=None, limit=100):
                 result["failures"] += 1
         connection.commit()
     return result
+
+
+def _chore_occurrence_completed(connection, job, recipient, occurrence):
+    source_key = job["source_key"]
+    if not source_key or not source_key.startswith("chore.due:"):
+        return False
+    chore_id = source_key.removeprefix("chore.due:")
+    due_date = _parse_time(occurrence).astimezone(_zone(job["household_timezone"])).date().isoformat()
+    return row(connection, """SELECT 1 FROM chore_completions c
+        WHERE c.household_id=:household AND c.chore_id=:chore AND c.due_date=:due_date
+          AND c.status IN ('pending','approved')
+          AND (c.beneficiary=:recipient OR NOT EXISTS (
+              SELECT 1 FROM chore_assignments a
+              WHERE a.household_id=c.household_id AND a.chore_id=c.chore_id))
+        LIMIT 1""", household=job["household_id"], chore=chore_id,
+        due_date=due_date, recipient=recipient) is not None
 
 
 def start_worker(database, poll_seconds=None, on_delivery=None):
