@@ -830,6 +830,47 @@ class RuntimeTest(unittest.TestCase):
         }, method="DELETE")
         self.assertEqual((status, cancelled["state"]), (200, "cancelled"))
 
+    def test_today_preferences_are_persistent_versioned_and_self_scoped(self):
+        owner, child, display = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        for name, role in (("child", "child"), ("display", "display")):
+            self.assertEqual(self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": name.title(), "username": name,
+                "role": role, "password": password,
+            })[0], 201)
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
+
+        _, defaults = self.request(owner, "/api/dashboard/preferences")
+        all_sections = [
+            "appointments", "upcoming", "meals", "chores", "overdue", "unscheduled",
+            "maintenance", "vehicles", "shopping", "rewards",
+        ]
+        self.assertEqual(defaults["visibleSections"], all_sections)
+        selection = ["appointments", "chores", "shopping"]
+        status, saved = self.request(owner, "/api/dashboard/preferences", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": defaults["version"],
+            "visibleSections": selection,
+        }, method="PUT")
+        self.assertEqual((status, saved["visibleSections"], saved["version"]), (200, selection, 1))
+        self.assertEqual(self.request(owner, "/api/dashboard")[1]["preferences"]["visibleSections"], selection)
+        self.assertEqual(self.request(child, "/api/dashboard/preferences")[1]["visibleSections"], all_sections)
+        self.assertEqual(self.request(child, "/api/dashboard/preferences", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": 0, "visibleSections": ["meals"],
+        }, method="PUT")[0], 200)
+        self.assertEqual(self.request(display, "/api/dashboard/preferences")[0], 403)
+        self.assertNotIn("preferences", self.request(display, "/api/dashboard")[1])
+        self.assertEqual(self.request(display, "/api/dashboard/preferences", {
+            "csrf": display_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": 0, "visibleSections": [],
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(owner, "/api/dashboard/preferences", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": 0, "visibleSections": ["chores"],
+        }, method="PUT")[0], 409)
+
     def test_property_care_http_permissions_schedules_and_vehicle_history(self):
         owner, child = self.client(), self.client()
         owner_auth = self.setup_owner(owner)

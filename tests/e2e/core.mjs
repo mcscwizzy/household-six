@@ -232,6 +232,17 @@ for (const engine of [chromium, webkit]) {
   await secondOwnerPage.locator('button[data-nav=more]:visible').click();
   await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
   await secondOwnerPage.getByText('This device', { exact: false }).waitFor();
+  const todayPrefs = secondOwnerPage.locator('#today-preferences-form');
+  await todayPrefs.getByLabel('Upcoming events').uncheck();
+  await todayPrefs.getByRole('button', { name: 'Save sections' }).click();
+  await secondOwnerPage.getByText('Today dashboard sections saved.').waitFor();
+  await secondOwnerPage.locator('.nav-item[data-nav=today]:visible').click();
+  await secondOwnerPage.getByRole('heading', { name: 'Upcoming events', exact: true }).waitFor({ state: 'detached' });
+  await secondOwnerPage.locator('button[data-nav=more]:visible').click();
+  await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
+  await secondOwnerPage.locator('#today-preferences-form [data-restore-today]').click();
+  await secondOwnerPage.getByText('Today dashboard sections saved.').waitFor();
+  await secondOwnerPage.getByText('This device', { exact: false }).waitFor();
   secondOwnerPage.once('dialog', dialog => dialog.accept());
   await secondOwnerPage.locator('article.card').filter({ hasText: 'This device' })
     .getByRole('button', { name: 'Revoke' }).click();

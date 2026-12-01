@@ -6,7 +6,9 @@ from types import MappingProxyType
 _ALL_READ = {
     "calendar.read", "chores.read", "meals.read", "shopping.read", "rewards.read",
     "announcements.read", "habits.read", "display.read", "members.read", "profile.self.edit",
+    "dashboard.preferences.read.self",
 }
+_SELF_WRITE = {"dashboard.preferences.update.self"}
 _ADULT_READ = _ALL_READ | {
     "inventory.read", "allowance.read", "budget.read", "maintenance.read", "vehicles.read",
     "devotional.private.read", "emergency.read", "documents.read", "sessions.manage.self",
@@ -18,7 +20,7 @@ _ADULT_WRITE = {
     "budget.manage", "maintenance.manage", "vehicles.manage", "devotional.manage",
     "emergency.manage", "documents.manage", "reading.progress.self", "devotional.note.self",
     "prayer.create.self", "prayer.manage.self", "parent_pin.manage",
-    "reminders.manage", "notifications.preferences.self",
+    "reminders.manage", "notifications.preferences.self", *_SELF_WRITE,
 }
 
 ROLE_PERMISSIONS = MappingProxyType({
@@ -37,7 +39,7 @@ ROLE_PERMISSIONS = MappingProxyType({
         "devotional.private.read", "devotional.note.self", "reading.progress.self",
         "prayer.create.self", "prayer.manage.self", "notifications.read.self",
         "notifications.preferences.self", "reminder.create.self",
-    }),
+    } | _SELF_WRITE),
     "display": frozenset({
         "calendar.read", "chores.read", "meals.read", "announcements.read", "members.read", "display.read",
     }),

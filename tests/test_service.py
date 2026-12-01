@@ -199,11 +199,14 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 32)))
+                self.assertEqual(versions, set(range(1, 33)))
                 self.assertIn("auth_rate_limits", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
                 self.assertIn("allowance_schedules", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("dashboard_preferences", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
                 self.assertIn("interval_days", {row[1] for row in upgraded.execute("PRAGMA table_info(habits)")})

@@ -441,6 +441,10 @@ class RequestContext:
                 result = notifications.set_preferences(database.engine(DB_PATH), user,
                     {key: value for key, value in data.items() if key != "csrf"})
                 return self.json(200, result)
+            if operation == "dashboard.preferences.update.self":
+                result = dashboard.update_preferences(database.engine(DB_PATH), user,
+                    {key: value for key, value in data.items() if key != "csrf"})
+                return self.json(200, result)
             if operation == "notifications.read":
                 if set(data) - {"csrf"}:
                     raise DomainError(422, "Check the notification request and try again.")
@@ -836,6 +840,8 @@ def require_permission(user, permission):
 
 
 def write_permission(operation, role):
+    if operation == "dashboard.preferences.update.self":
+        return "dashboard.preferences.update.self"
     if operation == "devotional.progress":
         return "reading.progress.self"
     if operation == "devotional.note":
@@ -970,6 +976,13 @@ def dashboard_read(request: Request):
     user = authorized(RequestContext(request))
     require_permission(user, "display.read")
     return dashboard.load(database.engine(DB_PATH), user)
+
+
+@app.get("/api/dashboard/preferences")
+def dashboard_preferences_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "dashboard.preferences.read.self")
+    return dashboard.get_preferences(database.engine(DB_PATH), user)
 
 
 @app.get("/api/chores")
@@ -1376,6 +1389,8 @@ app.add_api_route("/api/allowance/schedules", allowance_write, methods=["POST"],
                   name="allowance.schedule.create")
 app.add_api_route("/api/allowance/schedules/{target}", allowance_write, methods=["DELETE"],
                   name="allowance.schedule.cancel")
+app.add_api_route("/api/dashboard/preferences", write_api, methods=["PUT"],
+                  name="dashboard.preferences.update.self")
 
 
 STATIC_TYPES = {

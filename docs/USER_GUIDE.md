@@ -9,6 +9,10 @@
 7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** or **Every N days** to set a schedule. Interval habits repeat from their selected household-local start date. A check-in is available only on a scheduled day, and rest days do not break the streak. Consecutive streaks unlock badges at 7, 30 and 100 scheduled check-ins.
 8. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
+## Today dashboard
+
+Open More → Settings and adjust **Today dashboard sections** to hide sections you do not use. Save the selection to keep it with your signed-in profile across devices, or choose **Restore all sections** to return to the defaults. Children may change only their own dashboard. These preferences are stored on the household server and are not available offline; the separate read-only wall display is not configured here.
+
 ## Allowance
 
 Adults can create weekly or monthly allowance credits from More → Allowance by choosing a member, amount and first credit date. Scheduled credits use exact cents and appear in the existing allowance ledger. Monthly credits stay anchored to the selected day (for example, a schedule set for the 31st runs on the month's last day when needed, then returns to the 31st). Adults can cancel a schedule; it does not delete earlier ledger entries. If a beneficiary account is disabled, scheduled dates are skipped without backpay. Children can see only their own schedules and allowance balance; display profiles cannot access allowance records.

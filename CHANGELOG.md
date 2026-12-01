@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 032 for server-stored Today dashboard section preferences. Owner, administrator, adult and child profiles can choose their own visible sections with expected-version and idempotent updates; display profiles cannot edit preferences, and settings are not cached offline.
 - Added migration 031 for recurring allowance credits. Adults can create and cancel weekly or monthly schedules; the local bounded worker posts exact-cent credits once, preserves monthly day anchors, and skips missed credits while a member is disabled. Existing allowance ledger rows remain untouched.
 - Added migration 030 for custom habit intervals. Members can schedule a habit every 2–52 days from a household-local start date; check-ins, scheduled streaks and source-linked 9 a.m. reminders follow the fixed anchor, and schedule edits/archive reconcile the reminder.
 - Added migration 029 for durable, bounded login and invitation throttling. Existing per-username, per-address and per-code thresholds remain; bucket keys are SHA-256 hashed before persistence, concurrent increments use SQLite write transactions, and unseen keys fail closed when the 10,000 active-bucket limit is reached.

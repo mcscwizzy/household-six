@@ -1,11 +1,87 @@
 """Build the household's Today view at the server's local date boundary."""
 from datetime import datetime, timedelta
+import json
 from zoneinfo import ZoneInfo
 
 from app import calendar_service, chores as chore_service
 from app.dates import local_day
 from app.ledger import ADULT_ROLES
-from app.mutations import statement
+from app.mutations import DomainError, Mutation, statement
+from app.permissions import allowed
+
+TODAY_SECTION_OPTIONS = (
+    ("appointments", "Today's appointments"),
+    ("upcoming", "Upcoming events"),
+    ("meals", "Planned meals"),
+    ("chores", "Today's chores"),
+    ("overdue", "Overdue chores"),
+    ("unscheduled", "Chores without a due date"),
+    ("maintenance", "Home maintenance due"),
+    ("vehicles", "Vehicle reminders"),
+    ("shopping", "Shopping summary"),
+    ("rewards", "Reward balances"),
+)
+TODAY_SECTIONS = [section for section, _ in TODAY_SECTION_OPTIONS]
+
+
+def _read_preferences(connection, household, member):
+    record = statement(connection, """SELECT visible_sections,version FROM dashboard_preferences
+        WHERE household_id=:household AND member_id=:member""",
+        household=household, member=member).mappings().first()
+    if not record:
+        return {"visibleSections": TODAY_SECTIONS.copy(), "version": 0}
+    return {"visibleSections": json.loads(record["visible_sections"]), "version": record["version"]}
+
+
+def get_preferences(database, user):
+    if not allowed(user["role"], "dashboard.preferences.read.self"):
+        raise DomainError(403, "This account cannot access Today dashboard preferences.")
+    with database.connect() as connection:
+        return _read_preferences(connection, user["household_id"], user["id"])
+
+
+def update_preferences(database, user, data):
+    if not allowed(user["role"], "dashboard.preferences.update.self"):
+        raise DomainError(403, "This account cannot change Today dashboard preferences.")
+    if not isinstance(data, dict) or set(data) - {"visibleSections", "expectedVersion", "mutationId"}:
+        raise DomainError(422, "Check the Today dashboard preferences and try again.")
+    visible = data.get("visibleSections")
+    expected = data.get("expectedVersion")
+    if (not isinstance(visible, list) or len(visible) > len(TODAY_SECTIONS)
+            or any(not isinstance(section, str) or section not in TODAY_SECTIONS for section in visible)
+            or len(visible) != len(set(visible))):
+        raise DomainError(422, "Choose valid Today dashboard sections.")
+    if type(expected) is not int or expected < 0:
+        raise DomainError(422, "Refresh the Today dashboard preferences and try again.")
+    selected = [section for section in TODAY_SECTIONS if section in set(visible)]
+    encoded = json.dumps(selected, separators=(",", ":"))
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        mutation = Mutation(connection, user, "dashboard.preferences.update.self", data, user["id"])
+        if mutation.replay_id:
+            result = _read_preferences(connection, user["household_id"], user["id"])
+            connection.commit()
+            return result
+        existing = statement(connection, """SELECT version FROM dashboard_preferences
+            WHERE household_id=:household AND member_id=:member""",
+            household=user["household_id"], member=user["id"]).mappings().first()
+        current = existing["version"] if existing else 0
+        if current != expected:
+            raise DomainError(409, "Today dashboard preferences changed. Refresh and try again.")
+        if existing:
+            statement(connection, """UPDATE dashboard_preferences SET visible_sections=:visible,
+                version=version+1,updated_at=CURRENT_TIMESTAMP
+                WHERE household_id=:household AND member_id=:member AND version=:version""",
+                visible=encoded, household=user["household_id"], member=user["id"], version=expected)
+        else:
+            statement(connection, """INSERT INTO dashboard_preferences
+                (household_id,member_id,visible_sections,version)
+                VALUES(:household,:member,:visible,1)""",
+                household=user["household_id"], member=user["id"], visible=encoded)
+        result = _read_preferences(connection, user["household_id"], user["id"])
+        mutation.finish(user["id"], result["version"])
+        connection.commit()
+    return result
 
 
 def load(database, user):
@@ -79,7 +155,12 @@ def load(database, user):
                 ORDER BY registration_due LIMIT 30""", h=household, end=end).mappings()
             care = {"maintenance": [dict(entry) for entry in maintenance],
                     "vehicleReminders": [dict(entry) for entry in list(service_due) + list(registrations)]}
-        return {"date": today, "appointments": appointments, "upcoming": upcoming,
-                "routineOrder": board["routineOrder"],
-                "chores": chores, "overdue": overdue, "scheduledChores": scheduled, "scheduledOverdue": scheduled_overdue, "unscheduled": unscheduled, "meals": meals,
-                "shopping": [dict(entry) for entry in shopping], "balances": [dict(entry) for entry in balances], **care}
+        result = {"date": today, "appointments": appointments, "upcoming": upcoming,
+                  "routineOrder": board["routineOrder"],
+                  "chores": chores, "overdue": overdue, "scheduledChores": scheduled,
+                  "scheduledOverdue": scheduled_overdue, "unscheduled": unscheduled, "meals": meals,
+                  "shopping": [dict(entry) for entry in shopping],
+                  "balances": [dict(entry) for entry in balances], **care}
+        if allowed(user["role"], "dashboard.preferences.read.self"):
+            result["preferences"] = _read_preferences(connection, household, user["id"])
+        return result

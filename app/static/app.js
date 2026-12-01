@@ -6,7 +6,7 @@ import { sixView } from './six.js';
 import { ingredientFields, mealForm, mealView, recipeForm, recipesView } from './meals.js';
 import { choreCard, choreForm, choresView } from './chores.js';
 import { rewardForm, rewardsView } from './rewards.js';
-import { dashboardView } from './dashboard.js';
+import { dashboardView, TODAY_SECTION_OPTIONS, TODAY_SECTIONS } from './dashboard.js';
 import { calendarForm, calendarView, moveCalendar, rangeFor } from './calendar.js';
 import { householdDate, shiftDay } from './dates.js';
 import { shoppingView } from './shopping.js';
@@ -30,6 +30,7 @@ let editingShoppingItem = null;
 let loadSequence = 0;
 let calendarData = null;
 let dashboardData = null;
+let dashboardPreferences = null;
 let calendarState = { anchor: null, view: 'month', member: '' };
 let calendarDraft = null;
 let calendarOccurrence = null;
@@ -86,6 +87,7 @@ function resetPrivateViews() {
   habitsData = null;
   allowanceData = null;
   sessionsData = null;
+  dashboardPreferences = null;
   memberSessionsData = {};
   invitationData = [];
   invitationCode = '';
@@ -211,7 +213,7 @@ function memberView() {
   const addMember = admin ? `<section class="card form"><h2>Add a member with sign-in</h2><form id="member-form" class="form"><label class="field">Name<input name="displayName" required></label><label class="field">Username<input name="username" minlength="3" required></label><label class="field">Role<select name="role">${(me.role === 'owner' ? ['admin', 'adult', 'child', 'display'] : ['adult', 'child', 'display']).map(role => `<option value="${role}">${role === 'admin' ? 'Administrator' : role === 'child' ? 'Child with sign-in' : role === 'display' ? 'Read-only display' : 'Adult'}</option>`).join('')}</select></label><label class="field">Member color<select name="color"><option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option><option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option></select></label><label class="field">Password (12+ characters)<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><button class="primary">Add household member</button></form></section>` : '';
   return `<div class="greeting"><div><div class="eyebrow">Household profiles</div><h1>Members</h1><div class="subtle">Profiles stay inside this household.</div></div></div>${parentSwitch}<div class="list">${cards || '<p class="empty">No household members found.</p>'}</div>${parentPin}${managedChild}${invites}${addMember}`;
 }
-function settingsView(){return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div><div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`}
+function settingsView(){const visible=new Set(dashboardPreferences?.visibleSections||TODAY_SECTIONS);return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div><form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today. This preference is saved to your profile and follows you across devices.</p><fieldset class="form">${TODAY_SECTION_OPTIONS.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore all sections</button></div></form><div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`}
 function render(){if(!me){renderAuth();return}
   if (screen === 'wall') {
     renderedScreen = 'wall';
@@ -310,7 +312,8 @@ async function loadData({ background = false } = {}) {
         ...(['owner','admin'].includes(me.role) ? ['/api/invitations'] : []),
         ...(['owner','admin','adult'].includes(me.role) ? ['/api/parent-pin/status'] : []),
       ]
-    : view === 'settings' ? ['/api/sessions'] : kinds.map(kind => `/api/items?kind=${kind}`))];
+    : view === 'settings' ? [...(['owner','admin','adult'].includes(me.role) ? ['/api/sessions'] : []),
+      '/api/dashboard/preferences'] : kinds.map(kind => `/api/items?kind=${kind}`))];
   try {
     const responses = await Promise.all(paths.map(path => typeof path === 'string' ? api(path) : api(path.path, path.options)));
     if (!current()) return;
@@ -363,7 +366,9 @@ async function loadData({ background = false } = {}) {
       documentTargets = records[1]?.targets || [];
       items = [];
     } else if (view === 'settings') {
-      [sessionsData] = [records[0]?.sessions || []];
+      sessionsData = records.find(record => Array.isArray(record.sessions))?.sessions || [];
+      dashboardPreferences = records.find(record => Array.isArray(record.visibleSections))
+        || { visibleSections: [...TODAY_SECTIONS], version: 0 };
       items = [];
     } else if (view === 'members') {
       let record = 0;
@@ -1130,11 +1135,26 @@ app.addEventListener('click', event => {
     { expectedVersion: selected.version, date: habitsData.date }, 'Habit checked in.');
 });
 
-app.addEventListener('submit', event => {
+app.addEventListener('submit', async event => {
   const form = event.target;
-  if (!['habit-form','allowance-form','allowance-schedule-form'].includes(form.id)) return;
+  if (!['habit-form','allowance-form','allowance-schedule-form','today-preferences-form'].includes(form.id)) return;
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form));
+  if (form.id === 'today-preferences-form') {
+    const payload = { csrf, mutationId: crypto.randomUUID(),
+      expectedVersion: dashboardPreferences?.version || 0,
+      visibleSections: new FormData(form).getAll('visibleSections') };
+    try {
+      const response = await api('/api/dashboard/preferences', { method: 'PUT', body: JSON.stringify(payload) });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || 'Today dashboard preferences could not be saved.');
+      dashboardPreferences = result;
+      message = 'Today dashboard sections saved.';
+      error = '';
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+    return;
+  }
   if (form.id === 'allowance-schedule-form') {
     document.activeElement?.blur();
     void saveDomain('/api/allowance/schedules', 'POST', data, 'Allowance schedule saved.', 'allowance');
@@ -1322,6 +1342,14 @@ app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;
   if (!action || !me) return;
+  if (action.restoreToday !== undefined) {
+    const form = document.querySelector('#today-preferences-form');
+    if (form) {
+      for (const checkbox of form.querySelectorAll('[name="visibleSections"]')) checkbox.checked = true;
+      form.requestSubmit();
+    }
+    return;
+  }
   if (action.propertyOpen === 'maintenance') return openDomainForm('maintenance');
   if (action.propertyOpen === 'vehicle') return openDomainForm('vehicle');
   if (action.maintTemplate) return openDomainForm('maintenance', { templateTitle: action.maintTemplate });

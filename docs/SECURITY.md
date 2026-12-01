@@ -4,7 +4,7 @@
 - The service hashes passwords with scrypt and stores only a SHA-256 digest of random session IDs and CSRF tokens.
 - Cookies are HttpOnly and SameSite=Strict, and are marked Secure when `APP_URL` is HTTPS.
 - Mutations validate Origin and a session-bound CSRF value. Database lookups for household records include the authenticated household ID.
-- Server permissions are declared for owner, administrator, adult, child and display roles. The child role has a deliberately narrow set of chore, shopping, reward, personal routine, reading-progress, private-note, prayer and household-document read actions; display accounts have read-only display surfaces and cannot read devotional, emergency, budget or document records. Budget, property-care, emergency information, document management and family devotional management require adult permissions.
+- Server permissions are declared for owner, administrator, adult, child and display roles. The child role has a deliberately narrow set of chore, shopping, reward, personal routine, reading-progress, private-note, prayer and household-document read actions; display accounts have read-only display surfaces and cannot read devotional, emergency, budget or document records. Today section preferences are self-only for owner, administrator, adult and child roles; display accounts cannot read or update them. Budget, property-care, emergency information, document management and family devotional management require adult permissions.
 - Announcement audiences are stored per household. Adults can select active member profiles, child sessions see only household-wide notices or notices addressed to their own member ID, and display sessions see household-wide notices only. Target IDs are returned only to adults; generic item and summary routes use the same audience-filtered view. Targeting affects in-app visibility and does not create notification jobs.
 - Only the owner can add an administrator. Administrators can add adult, child and display profiles; ordinary adults, children and display sessions cannot create members. This rule is enforced by the service as well as reflected in the form.
 - Role matrix (all entries are enforced by the server):
@@ -21,6 +21,7 @@
   | Manage budget, maintenance, vehicles, emergency records, documents or family devotional content | Yes | Yes | Yes | No | No |
   | Perform limited child actions (own task, assigned chore, shopping, reward request, own habit/progress/prayer) | As household manager | As household manager | As household manager | Yes, within each domain rule | No |
   | Read own notifications and change own notification preferences | Yes | Yes | Yes | Yes | No |
+  | Read and update own Today section visibility | Yes | Yes | Yes | Yes | No |
   | Create household reminder / personal child reminder | Yes | Yes | Yes | Personal chore/routine/habit/meal only | No |
 
   The owner alone can create administrators. Managed profiles are child accounts with no direct sign-in; a linked adult PIN gates switching.
