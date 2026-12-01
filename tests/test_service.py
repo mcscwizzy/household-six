@@ -64,6 +64,24 @@ class HouseholdServiceTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in s.list_items(self.con,"home","task")],["mine"])
         self.assertEqual(s.complete_item(self.con,"private","home","parent","owner"),None)
 
+    def test_household_revision_advances_with_data_and_rolls_back_atomically(self):
+        before = {row["household_id"]: row["revision"] for row in self.con.execute(
+            "SELECT household_id,revision FROM household_revisions")}
+        self.con.execute("BEGIN IMMEDIATE")
+        self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('rolled-back','home','task','Temporary','parent')")
+        during = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        self.assertGreater(during, before["home"])
+        self.con.rollback()
+        after_rollback = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        self.assertEqual(after_rollback, before["home"])
+
+        self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('committed','home','task','Saved','parent')")
+        self.con.commit()
+        after_commit = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        other_after = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='other'").fetchone()[0]
+        self.assertGreater(after_commit, before["home"])
+        self.assertEqual(other_after, before["other"])
+
     def test_repeated_completion_awards_points_once(self):
         s=self.service
         self.con.execute("INSERT INTO items(id,household_id,kind,title,assigned_to,value,created_by) VALUES('chore','home','task','Feed the cat','child',4,'parent')")
@@ -199,7 +217,7 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 37)))
+                self.assertEqual(versions, set(range(1, 38)))
                 self.assertIn("auth_rate_limits", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
@@ -215,6 +233,11 @@ class HouseholdServiceTest(unittest.TestCase):
                 self.assertIn("photos", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
+                self.assertIn("household_revisions", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertGreater(upgraded.execute(
+                    "SELECT revision FROM household_revisions WHERE household_id='legacy-home'").fetchone()[0], 0)
                 self.assertIn("photo_preferences", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })

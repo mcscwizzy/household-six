@@ -314,6 +314,18 @@ def verify_persisted():
     _, me = request("/api/me")
     if not me["user"] or me["user"]["username"] != USERNAME or not me["csrf"]:
         raise AssertionError("authenticated session did not survive restart")
+    stream_request = urllib.request.Request(BASE + "/api/events", headers={"Last-Event-ID": "0"})
+    with CLIENT.open(stream_request, timeout=8) as stream:
+        if stream.readline() != b"retry: 3000\n" or stream.readline() != b"\n":
+            raise AssertionError("SSE did not start after restart")
+        revision_line = stream.readline()
+        if not revision_line.startswith(b"id: ") or stream.readline() != b"event: household-change\n":
+            raise AssertionError("stale SSE client did not receive a revision replay")
+        replay = json.loads(stream.readline()[6:])
+        if replay.get("kind") != "sync" or int(revision_line[4:]) != replay.get("revision"):
+            raise AssertionError("persisted household revision did not survive restart")
+        if stream.readline() != b"\n":
+            raise AssertionError("SSE revision replay was incomplete")
     _, wall_settings = request("/api/dashboard/display-preferences")
     if wall_settings != {**WALL_DISPLAY_SETTINGS, "version": 1}:
         raise AssertionError("household wall display settings did not survive restart")

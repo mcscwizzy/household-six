@@ -16,7 +16,7 @@ JSON routes are same-origin. Except setup/login/health, routes require the HTTP-
 | `POST /api/items` | Create event/task/shopping/meal/recipe/inventory/reward/announcement record |
 | `POST /api/items/{id}/complete` | Complete an item with required `expectedVersion` and `mutationId`; household/actor-scoped receipt makes exact operation replay idempotent. Returns 401 for an expired session, 403 for denied role, 404 for missing item, 409 for a stale version, or 422 for an invalid operation. |
 | `GET /api/summary` | Household counts and derived point balances |
-| `GET /api/events` | Authenticated household-scoped Server-Sent Events; clients refetch state after a change or reconnect |
+| `GET /api/events` | Authenticated household-scoped Server-Sent Events with durable per-household revision IDs; clients refetch after a change, replay a safe sync signal when `Last-Event-ID` is stale, and recover missed fanout changes |
 
 This is the existing alpha API, not OpenAPI-complete and not a stable integration contract. There is no pagination cursor or edit/delete endpoint yet. Live HTTP tests exercise the authenticated routes, including household-scoped chore routine settings and role denial.
 

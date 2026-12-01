@@ -127,6 +127,12 @@ def connect():
     return database.LegacyConnection(DB_PATH)
 
 
+def household_revision(household_id):
+    with connect() as con:
+        row = con.execute("SELECT revision FROM household_revisions WHERE household_id=?", (household_id,)).fetchone()
+    return int(row[0]) if row else 0
+
+
 def migrate():
     database.migrate(DB_PATH)
 
@@ -327,6 +333,13 @@ class RequestContext:
     def event_stream(self, user):
         household_id = user["household_id"]
         session_hash = user["id_hash"]
+        resume_header = self.request.headers.get("last-event-id")
+        try:
+            resume_revision = int(resume_header) if resume_header is not None else None
+            if resume_revision is not None and not 0 <= resume_revision < 2**63:
+                resume_revision = None
+        except ValueError:
+            resume_revision = None
 
         def still_signed_in():
             with connect() as con:
@@ -337,9 +350,16 @@ class RequestContext:
             channel = EVENTS.subscribe(household_id)
             try:
                 yield "retry: 3000\n\n"
+                current_revision = await run_in_threadpool(household_revision, household_id)
+                last_sent_revision = current_revision
+                if resume_header is not None and resume_revision != current_revision:
+                    payload = json.dumps({"kind": "sync", "revision": current_revision}, separators=(",", ":"))
+                    yield f"id: {current_revision}\nevent: household-change\ndata: {payload}\n\n"
                 heartbeat = time.monotonic() + 15
+                revision_check = time.monotonic() + 2
                 while True:
-                    if time.monotonic() >= heartbeat:
+                    now = time.monotonic()
+                    if now >= heartbeat:
                         if not await run_in_threadpool(still_signed_in):
                             return
                         yield ": heartbeat\n\n"
@@ -348,8 +368,20 @@ class RequestContext:
                         payload = channel.get_nowait()
                     except queue.Empty:
                         await asyncio.sleep(.15)
+                        if time.monotonic() >= revision_check:
+                            current_revision = await run_in_threadpool(household_revision, household_id)
+                            if current_revision > last_sent_revision:
+                                data = json.dumps({"kind": "sync", "revision": current_revision}, separators=(",", ":"))
+                                yield f"id: {current_revision}\nevent: household-change\ndata: {data}\n\n"
+                                last_sent_revision = current_revision
+                            revision_check = time.monotonic() + 2
                         continue
-                    yield f"event: household-change\ndata: {payload}\n\n"
+                    current_revision = await run_in_threadpool(household_revision, household_id)
+                    data = payload if current_revision > last_sent_revision else json.dumps(
+                        {"kind": "sync", "revision": current_revision}, separators=(",", ":"))
+                    yield f"id: {current_revision}\nevent: household-change\ndata: {data}\n\n"
+                    last_sent_revision = max(last_sent_revision, current_revision)
+                    revision_check = time.monotonic() + 2
             finally:
                 EVENTS.unsubscribe(household_id, channel)
 

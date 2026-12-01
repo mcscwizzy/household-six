@@ -955,7 +955,9 @@ for (const engine of [chromium, webkit]) {
   const enablePhotos = page.waitForResponse(response => response.url().endsWith('/api/dashboard/display-preferences')
     && response.request().method() === 'PUT');
   await photoWallSettings.getByRole('button', { name: 'Save display settings' }).click();
-  assert.equal((await enablePhotos).status(), 200);
+  const enablePhotosResponse = await enablePhotos;
+  assert.equal(enablePhotosResponse.status(), 200,
+    `${engine.name()} photo display settings request ${enablePhotosResponse.request().postData()} failed: ${await enablePhotosResponse.text()}`);
   await page.getByText('Household display settings saved.').waitFor();
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=wall]:visible').click();
