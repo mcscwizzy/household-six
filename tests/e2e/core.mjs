@@ -359,8 +359,32 @@ for (const engine of [chromium, webkit]) {
   await page.locator('#inventory-form select[name=location]').selectOption('refrigerator');
   await page.getByLabel('Quantity').fill('2');
   await page.getByLabel('Low-stock threshold').fill('1');
+  const barcode = 'UPC-A:0036000291452';
+  await page.evaluate(() => Object.defineProperty(window, 'BarcodeDetector', { value: undefined, configurable: true }));
+  await page.getByRole('button', { name: 'Scan barcode' }).click();
+  await page.getByText(/Barcode scanning is unavailable.*Enter the barcode manually\./).waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'BarcodeDetector', {
+      configurable: true,
+      value: class { async detect() { return [{ rawValue: 'UPC-A:0036000291452' }]; } },
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => {
+        const stream = new MediaStream();
+        Object.defineProperty(stream, 'getTracks', { value: () => [{ stop() {} }] });
+        return stream;
+      } },
+    });
+    HTMLMediaElement.prototype.play = async function () {};
+  });
+  await page.getByRole('button', { name: 'Scan barcode' }).click();
+  await page.getByLabel('Barcode (optional)').waitFor();
+  await page.waitForFunction(value => document.querySelector('#inventory-form input[name=barcode]')?.value === value, barcode);
+  assert.equal(await page.locator('#inventory-barcode-status').innerText(), 'Barcode captured. Save the item to keep it.');
   await page.getByRole('button', { name: 'Save stock item' }).click();
   const stock = page.locator('article').filter({ hasText: stockName });
+  await stock.locator('.item-detail').filter({ hasText: `Barcode ${barcode}` }).waitFor();
   await stock.getByText('Adjust stock', { exact: true }).click();
   await stock.getByLabel('Amount').fill('1');
   const [movement] = await Promise.all([

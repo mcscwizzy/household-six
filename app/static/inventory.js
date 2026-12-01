@@ -16,7 +16,7 @@ export function inventoryView(data, current, adult) {
       ${item.low ? '<span class="badge">Low stock</span>' : ''}
       ${item.expired ? '<span class="badge">Past expiry</span>' : ''}</div>
     <p class="item-detail">${h([LOCATIONS[item.location], item.quantity != null ? `${item.quantity} ${item.unit}`.trim() : 'Stock details needed',
-      item.expires_on ? `Expires ${item.expires_on}` : '', item.details].filter(Boolean).join(' · '))}</p>
+      item.expires_on ? `Expires ${item.expires_on}` : '', item.barcode ? `Barcode ${item.barcode}` : '', item.details].filter(Boolean).join(' · '))}</p>
     ${adult ? `<div class="actions"><button type="button" class="text-button" data-inventory-edit="${h(item.id)}" aria-label="Edit stock item ${h(item.title)}">Edit</button></div>` : ''}
     ${adult && item.quantity != null ? `<details data-panel="stock-${h(item.id)}"><summary>Adjust stock</summary>
       <form class="actions inventory-stock-form" data-stock-item="${h(item.id)}">
@@ -41,6 +41,13 @@ export function inventoryForm(item, current) {
       <label class="field">Low-stock threshold<input name="threshold" type="number" inputmode="decimal" min="0"
         max="999999.9999" step="0.0001" value="${h(item?.threshold ?? '0')}" required></label>
       <label class="field">Expires on<input name="expiresOn" type="date" value="${h(item?.expires_on)}"></label>
+      <label class="field">Barcode (optional)<input name="barcode" value="${h(item?.barcode)}" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <div class="barcode-actions">
+        <button type="button" class="secondary" data-barcode-scan>Scan barcode</button>
+        <button type="button" class="secondary" data-barcode-stop disabled>Stop scanning</button>
+      </div>
+      <video id="inventory-barcode-preview" class="barcode-preview" playsinline muted hidden aria-label="Local barcode camera preview"></video>
+      <p class="barcode-status" id="inventory-barcode-status" role="status" aria-live="polite">Enter a barcode manually, or scan it locally with a supported browser. No barcode lookup is performed.</p>
       <label class="field">Notes<textarea name="details" maxlength="1000">${h(item?.details)}</textarea></label>
       <div class="actions">
         <button class="primary">Save stock item</button><button type="button" class="secondary" data-nav="inventory">Cancel</button>

@@ -494,6 +494,36 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(inventory["history"][0]["amount"], "0.75")
         self.assertFalse(self.request(owner, "/api/inventory?location=freezer")[1]["items"])
 
+    def test_inventory_barcode_is_saved_and_validated(self):
+        owner = self.client()
+        auth = self.setup_owner(owner)
+
+        def write(path, fields, method="POST"):
+            return self.request(owner, path, {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())},
+                                method=method)
+
+        status, item = write("/api/inventory", {
+            "title": "Cereal", "location": "pantry", "quantity": "1", "unit": "box",
+            "threshold": "0", "barcode": "0036000291452",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(item["barcode"], "0036000291452")
+        status, updated = write(f"/api/inventory/{item['id']}", {
+            "title": "Cereal", "location": "pantry", "quantity": "1", "unit": "box",
+            "threshold": "0", "barcode": "UPC-A:0036000291452", "expectedVersion": 1,
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["barcode"], "UPC-A:0036000291452")
+        self.assertEqual(self.request(owner, "/api/inventory")[1]["items"][0]["barcode"], "UPC-A:0036000291452")
+        self.assertEqual(write("/api/inventory", {
+            "title": "Invalid barcode", "location": "pantry", "quantity": "1", "unit": "box",
+            "threshold": "0", "barcode": "x" * 129,
+        })[0], 422)
+        self.assertEqual(write("/api/inventory", {
+            "title": "Invalid control", "location": "pantry", "quantity": "1", "unit": "box",
+            "threshold": "0", "barcode": "bad\x01code",
+        })[0], 422)
+
     def test_cross_household_api_cannot_read_or_modify_identified_records(self):
         import sqlite3
 

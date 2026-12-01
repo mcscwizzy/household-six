@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 027 for optional inventory barcodes with manual entry and local camera scanning in browsers that provide `BarcodeDetector`. Scanning begins only after the user taps the control; camera data stays in the browser and no external barcode lookup is performed.
 - Added migration 026 for household-scoped announcement audiences. Adults can target active members; child views and acknowledgments are audience-scoped, and read-only display sessions receive household-wide announcements only. No targeted notification delivery is implied.
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
 - Added migration 025 for recipe tags and independent per-member favorites. Recipe search covers names, instructions, ingredients and tags; child members can favorite but not edit recipes, and display roles cannot change favorites.

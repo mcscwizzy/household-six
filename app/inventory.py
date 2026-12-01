@@ -12,7 +12,7 @@ from app.mutations import DomainError, Mutation, clean, expected_version, row, s
 
 LOCATIONS = ("pantry", "refrigerator", "freezer")
 ITEMS = """SELECT i.id,i.title,i.details,i.due_at AS legacy_date,i.version,s.location,s.quantity,s.unit,
-    s.threshold,s.expires_on FROM items i LEFT JOIN inventory_stock s ON s.id=i.id AND s.household_id=i.household_id
+    s.threshold,s.expires_on,s.barcode FROM items i LEFT JOIN inventory_stock s ON s.id=i.id AND s.household_id=i.household_id
     WHERE i.household_id=:h AND i.kind='inventory' AND i.deleted_at IS NULL"""
 
 
@@ -97,19 +97,22 @@ def save(connection, user, operation, target, data):
             raise DomainError(422, "Choose an inventory location.")
         expiry = data.get("expiresOn", "")
         expires_on = parse_date(expiry).isoformat() if expiry else None
+        barcode = clean(data.get("barcode", ""), 128)
+        if any(not character.isprintable() for character in barcode):
+            raise DomainError(422, "Enter a valid barcode.")
         fields = {"title": clean(data.get("title"), 120, required=True), "details": clean(data.get("details", ""), 1000),
                   "location": location, "q": formatted(quantity(data.get("quantity"))),
                   "unit": clean(data.get("unit", ""), 40), "limit": formatted(quantity(data.get("threshold", "0"))),
-                  "expiry": expires_on, "v": version}
+                  "expiry": expires_on, "barcode": barcode or None, "v": version}
         if target:
             statement(connection, """UPDATE items SET title=:title,details=:details,due_at=:expiry,version=:v,
                 updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:h""", **params, **fields)
         else:
             statement(connection, """INSERT INTO items(id,household_id,kind,title,details,due_at,created_by)
                 VALUES(:id,:h,'inventory',:title,:details,:expiry,:actor)""", **params, **fields)
-        statement(connection, """INSERT INTO inventory_stock(id,household_id,location,quantity,unit,threshold,expires_on)
-            VALUES(:id,:h,:location,:q,:unit,:limit,:expiry) ON CONFLICT(id) DO UPDATE SET
-            location=:location,quantity=:q,unit=:unit,threshold=:limit,expires_on=:expiry WHERE household_id=:h""",
+        statement(connection, """INSERT INTO inventory_stock(id,household_id,location,quantity,unit,threshold,expires_on,barcode)
+            VALUES(:id,:h,:location,:q,:unit,:limit,:expiry,:barcode) ON CONFLICT(id) DO UPDATE SET
+            location=:location,quantity=:q,unit=:unit,threshold=:limit,expires_on=:expiry,barcode=:barcode WHERE household_id=:h""",
                   **params, **fields)
     return entity, version
 

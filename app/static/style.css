@@ -134,6 +134,10 @@ button:disabled { opacity:.65; cursor:default; }
 .inventory-filter { max-width:230px; margin-bottom:12px; }
 .inventory-stock-form { margin-top:10px; align-items:end; }
 .inventory-stock-form .field { max-width:145px; }
+.barcode-actions { display:flex; flex-wrap:wrap; gap:9px; }
+.barcode-preview { display:block; width:100%; max-width:480px; max-height:320px; aspect-ratio:4/3; object-fit:cover; border:1px solid var(--line); border-radius:14px; background:#101613; }
+.barcode-preview[hidden] { display:none; }
+.barcode-status { margin:0; color:var(--muted); font-size:12px; line-height:1.5; }
 
 .announcement-list { margin-top:12px; }
 .announcement-list h2 { margin:0; font-size:1.12rem; }

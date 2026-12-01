@@ -1389,7 +1389,7 @@ app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="all
 STATIC_TYPES = {
     "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript", "notifications.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
-    "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
+    "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "barcode.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",
     "logo.svg": "image/svg+xml", "icon.svg": "image/svg+xml",
     **dict.fromkeys(("apple-touch-icon.png", "pwa-192.png", "pwa-512.png", "pwa-maskable-512.png"), "image/png"),

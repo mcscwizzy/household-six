@@ -1,6 +1,7 @@
 import { allowanceView, habitForm, habitsView } from './members-life.js';
 import { announcementsView, announcementForm, wallView } from './announcements.js';
 import { inventoryForm, inventoryView } from './inventory.js';
+import { startBarcodeScanner } from './barcode.js';
 import { sixView } from './six.js';
 import { ingredientFields, mealForm, mealView, recipeForm, recipesView } from './meals.js';
 import { choreCard, choreForm, choresView } from './chores.js';
@@ -48,6 +49,8 @@ let sixData = null;
 let sixPoll = null;
 let inventoryData = null;
 let inventoryLocation = '';
+let inventoryScanner = null;
+let inventoryScanSequence = 0;
 let renderedScreen = null;
 let renderedMarkup = null;
 let refreshTimer = null;
@@ -79,6 +82,7 @@ let routineOrderEditing = false;
 
 
 function resetPrivateViews() {
+  stopInventoryScanner();
   habitsData = null;
   allowanceData = null;
   sessionsData = null;
@@ -550,6 +554,7 @@ app.addEventListener('submit', async event => {
 });
 
 function openDomainForm(kind, draft = null) {
+  if (screen === 'inventory-form') stopInventoryScanner();
   domainDraft = draft;
   screen = `${kind}-form`;
   quickOpen = false;
@@ -919,6 +924,14 @@ app.addEventListener('change', event => {
 app.addEventListener('click', event => {
   const actions = event.target.closest('button')?.dataset;
   if (!actions || screen !== 'inventory' && screen !== 'inventory-form') return;
+  if ('barcodeScan' in actions) {
+    void beginInventoryBarcodeScan();
+    return;
+  }
+  if ('barcodeStop' in actions) {
+    stopInventoryScanner('Camera stopped. Enter the barcode manually.');
+    return;
+  }
   if (actions.inventoryEdit) {
     const item = inventoryData.items.find(entry => entry.id === actions.inventoryEdit);
     if (item) openDomainForm('inventory', item);
@@ -933,6 +946,7 @@ app.addEventListener('submit', event => {
   const form = event.target;
   if (form.id !== 'inventory-form' && !form.dataset.stockItem) return;
   event.preventDefault();
+  if (form.id === 'inventory-form') stopInventoryScanner();
   const fields = Object.fromEntries(new FormData(form));
   if (form.dataset.stockItem) {
     const item = inventoryData.items.find(entry => entry.id === form.dataset.stockItem);
@@ -948,6 +962,65 @@ app.addEventListener('submit', event => {
   void saveDomain(path, domainDraft?.id ? 'PUT' : 'POST',
     { ...fields, expectedVersion: domainDraft?.version }, 'Stock item saved.', 'inventory');
 });
+
+function setBarcodeControls(scanning) {
+  const scan = $('#inventory-form [data-barcode-scan]');
+  const stop = $('#inventory-form [data-barcode-stop]');
+  if (scan) scan.disabled = scanning;
+  if (stop) stop.disabled = !scanning;
+}
+
+function stopInventoryScanner(status = '') {
+  inventoryScanSequence++;
+  const scanner = inventoryScanner;
+  inventoryScanner = null;
+  scanner?.stop();
+  setBarcodeControls(false);
+  if (status) {
+    const message = $('#inventory-barcode-status');
+    if (message) message.textContent = status;
+  }
+}
+
+async function beginInventoryBarcodeScan() {
+  if (screen !== 'inventory-form') return;
+  stopInventoryScanner();
+  const sequence = inventoryScanSequence;
+  const video = $('#inventory-barcode-preview');
+  const message = $('#inventory-barcode-status');
+  if (!video || !message) return;
+  setBarcodeControls(true);
+  message.textContent = 'Requesting camera access. You can stop scanning at any time.';
+  try {
+    const scanner = await startBarcodeScanner(video, {
+      onResult: value => {
+        if (sequence !== inventoryScanSequence || screen !== 'inventory-form') return;
+        $('#inventory-form input[name="barcode"]').value = value;
+        inventoryScanner = null;
+        setBarcodeControls(false);
+        message.textContent = 'Barcode captured. Save the item to keep it.';
+      },
+      onError: () => {
+        if (sequence !== inventoryScanSequence || screen !== 'inventory-form') return;
+        inventoryScanner = null;
+        setBarcodeControls(false);
+        message.textContent = 'Camera scanning stopped. Enter the barcode manually.';
+      },
+    });
+    if (sequence !== inventoryScanSequence || screen !== 'inventory-form') {
+      scanner.stop();
+      return;
+    }
+    inventoryScanner = scanner;
+    message.textContent = 'Camera ready. Hold a barcode in view or stop scanning.';
+  } catch {
+    if (sequence !== inventoryScanSequence || screen !== 'inventory-form') return;
+    setBarcodeControls(false);
+    message.textContent = 'Barcode scanning is unavailable or permission was denied. Enter the barcode manually.';
+  }
+}
+
+window.addEventListener('pagehide', () => stopInventoryScanner());
 
 function currencyToCents(value) {
   const text = String(value || '0').trim();
@@ -1225,7 +1298,7 @@ async function submitItem(form) {
     if (previous === screen && actor === me?.id) showFormError(err instanceof TypeError ? 'Reconnect to save this record.' : err.message);
   }
 }
-app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='wall'&&document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{});quickOpen=false;screen=nav.dataset.nav;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
+app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'&&document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{});quickOpen=false;screen=nav.dataset.nav;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
 
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;

@@ -26,6 +26,8 @@ REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
+INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
+INVENTORY_BARCODE = f"COMPOSE-{RUN_ID[:20]}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
@@ -105,6 +107,11 @@ def create_and_complete():
     _, favorite = request(f"/api/recipes/{recipe['id']}/favorite", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "favorite": True,
     })
+    _, inventory = request("/api/inventory", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": INVENTORY_TITLE,
+        "location": "pantry", "quantity": "3", "unit": "cans", "threshold": "1",
+        "barcode": INVENTORY_BARCODE,
+    })
     _, chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
         "start": today, "repeat": "once", "routine": "anytime", "points": 0,
@@ -151,7 +158,9 @@ def create_and_complete():
         raise AssertionError("recipe tags or favorite state was not saved")
     if announcement["targetedMemberIds"] != [child["id"]]:
         raise AssertionError("targeted announcement audience was not saved")
-    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, document and reminder: {TITLE}")
+    if inventory["barcode"] != INVENTORY_BARCODE:
+        raise AssertionError("inventory barcode was not saved")
+    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -203,10 +212,14 @@ def verify_persisted():
     targeted = next((item for item in announcements["items"] if item["title"] == ANNOUNCEMENT_TITLE), None)
     if not child or not targeted or targeted["targetedMemberIds"] != [child["id"]]:
         raise AssertionError("targeted announcement audience did not survive container restart")
+    _, stock = request("/api/inventory")
+    inventory = next((item for item in stock["items"] if item["title"] == INVENTORY_TITLE), None)
+    if not inventory or inventory["barcode"] != INVENTORY_BARCODE:
+        raise AssertionError("inventory barcode did not survive container restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, document and reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode, document and reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

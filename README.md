@@ -2,7 +2,7 @@
 
 **Your household. Your hardware. Your data.**
 
-Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chores with configurable routine order, per-occurrence checklists and reward approvals, meal planning, shared shopping and pantry inventory, announcements, daily or selected-weekday habits with durable streak achievements, allowance, a read-only display, household member administration, home maintenance, vehicle service records, adult-only emergency information, private household documents and an adult-only manual budget. Six and private MCP are optional.
+Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chores with configurable routine order, per-occurrence checklists and reward approvals, meal planning, shared shopping and pantry inventory with optional local barcode scanning, announcements, daily or selected-weekday habits with durable streak achievements, allowance, a read-only display, household member administration, home maintenance, vehicle service records, adult-only emergency information, private household documents and an adult-only manual budget. Six and private MCP are optional.
 
 See [implementation status](IMPLEMENTATION_STATUS.md) and the [feature matrix](docs/FEATURE_PARITY.md) for tested workflows and the remaining product backlog.
 
@@ -81,7 +81,7 @@ APP_URL=http://127.0.0.1:3000 DATA_DIR=/tmp/household-six-e2e \
 npm run test:e2e
 ```
 
-The checked-in Compose smoke script creates synthetic data, a checklist chore and a document, then verifies session, database and file persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
+The checked-in Compose smoke script creates synthetic data, a checklist chore, an inventory barcode and a document, then verifies session, database and file persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
 
 ## Architecture note
 
