@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 033 for optional daily devotional plan reminders. Reminders follow household-local time, deliver generic text through the durable SQLite scheduler, honor reading progress, stop after the final plan day, go to active non-display members for family plans, and stay with the author for private plans. Existing plans migrate with reminders off.
 - Active budget bills now create household-local 9 a.m. due reminders for active adults only. Bill create/edit/payment/archive reconciles the source job transactionally, and startup backfills existing active bills. The generated category cannot be created as a manual reminder.
 - Added migration 032 for server-stored Today dashboard section preferences. Owner, administrator, adult and child profiles can choose their own visible sections with expected-version and idempotent updates; display profiles cannot edit preferences, and settings are not cached offline.
 - Added migration 031 for recurring allowance credits. Adults can create and cancel weekly or monthly schedules; the local bounded worker posts exact-cent credits once, preserves monthly day anchors, and skips missed credits while a member is disabled. Existing allowance ledger rows remain untouched.
@@ -36,7 +37,7 @@
 - Added maintenance assets/schedules and completion history, inert editable home-maintenance templates, exact-cent costs, seasonal/recurring dates, household assignments, Today reminders and adult-only source-linked due notifications.
 - Added vehicle profiles for gasoline, diesel, hybrid and electric vehicles, odometer/service history, mileage and date intervals, registration dates, costs, Today reminders and adult-only registration/service notifications.
 - Added an adult-only manual budget with monthly income, recurring bills and payments, exact-cent expenses, category targets, savings goals, six-month comparisons and CSV export. Allowance remains separate.
-- Added family and private user-authored devotional entries, editable reading-plan content at creation, per-member completion progress and private notes, and family/private prayer requests with answered tracking. No Bible translation is bundled; scheduled devotional reminders still require the general reminder scheduler.
+- Added family and private user-authored devotional entries, editable reading-plan content at creation, per-member completion progress and private notes, family/private prayer requests with answered tracking, and optional daily plan reminders. No Bible translation is bundled.
 - Added migration 016 for devotional entries, plans, per-member progress, private notes and household prayer records. Added server role checks, household and creator visibility filters, mutation receipts, HTTP coverage, and responsive Chromium/WebKit flows.
 - Added adult-only emergency records for emergency/trusted contacts, utility shutoff instructions, procedures and household-provided allergy/medical information. Added validation, optimistic versions, mutation receipts and household scoping in migration 017; records are excluded from child/display routes and browser caches.
 - Added emergency information navigation, create/edit/archive forms and responsive Chromium/WebKit flows across the required widths.
@@ -47,4 +48,4 @@
 - Bound document-upload mutation receipts to the SHA-256 of the file bytes, so reusing an upload operation ID with altered content returns a conflict.
 - Expanded Chromium/WebKit UI coverage for account administration, invitations, managed child switching, property-care screens, responsive widths and signed-out offline reload. Added the new app module to the versioned PWA shell cache.
 - Added migration 015 for household-scoped budget records, with exact integer-cent storage, scoped HTTP routes, export cache restrictions and adult-only authorization.
-- Kept the v1.0 release candidate unprepared: photos, automatic reminder sources for routine schedules, provider integrations and other feature gaps remain. Devotional reminders and additional plan editing remain incomplete. No physical NAS/iPhone verification is claimed.
+- Kept the v1.0 release candidate unprepared: photos, automatic reminder sources for routine schedules, provider integrations and other feature gaps remain. Existing devotional plan content still cannot be edited in the UI. No physical NAS/iPhone verification is claimed.

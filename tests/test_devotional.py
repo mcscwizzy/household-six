@@ -1,5 +1,6 @@
 """Household scripture reading, progress, private notes and prayer sharing."""
 import importlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +105,103 @@ class DevotionalTest(unittest.TestCase):
         with self.assertRaises(self.service.DomainError):
             self.service.write(self.engine, self.actor(), "devotional.create", None,
                 self.mutation(13, title="Bad visibility", scriptureReference="Genesis 1:1", content="Text", visibility="everyone"))
+
+    def test_family_plan_reminder_is_generic_daily_and_ends_after_final_reading(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
+        plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
+            self.mutation(14, title="Private title should not be in a notification", visibility="family",
+                startOn="2026-12-01", reminderTime="08:15", days=[
+                    {"scriptureReference": "Psalm 1", "content": "Read."},
+                    {"scriptureReference": "Psalm 2", "content": "Reflect."},
+                ]))[1]
+        self.assertEqual(plan["reminderTime"], "08:15")
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT * FROM scheduled_reminders
+                WHERE source_key=?""", (f"devotional.plan:{plan['id']}",)).mappings().one()
+        self.assertEqual(reminder["category"], "announcement")
+        self.assertEqual(reminder["due_at"], "2026-12-01T14:15:00+00:00")
+        self.assertEqual(set(json.loads(reminder["member_ids"])), {"owner", "adult", "child", "sibling"})
+        self.assertEqual(reminder["title"], "Family reading time")
+        self.assertNotIn("Private title", reminder["title"] + reminder["body"])
+
+        first = self.service.write(self.engine, self.actor("sibling"), "devotional.progress", None,
+            self.mutation(15, planId=plan["id"], dayNumber=1, completed=True))
+        self.assertTrue(first[1]["completed"])
+        from app import notifications
+        sent = notifications.process_due(self.engine, now="2026-12-01T14:15:01+00:00")
+        self.assertEqual(sent["notificationsCreated"], 3)
+        child_inbox = notifications.load(self.engine, self.actor("child"), now="2026-12-01T15:00:00+00:00")
+        self.assertEqual(child_inbox["notifications"][0]["title"], "Family reading time")
+        sibling_inbox = notifications.load(self.engine, self.actor("sibling"), now="2026-12-01T15:00:00+00:00")
+        self.assertEqual(sibling_inbox["notifications"], [])
+        adult_inbox = notifications.load(self.engine, self.actor("adult"), now="2026-12-01T15:00:00+00:00")
+        self.assertEqual(adult_inbox["notifications"][0]["category"], "devotional")
+        self.assertEqual(adult_inbox["notifications"][0]["title"], "Family reading time")
+
+        notifications.process_due(self.engine, now="2026-12-02T14:15:01+00:00")
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT state,due_at FROM scheduled_reminders
+                WHERE source_key=?""", (f"devotional.plan:{plan['id']}",)).mappings().one()
+        self.assertEqual(reminder["state"], "complete")
+        self.assertEqual(reminder["due_at"], "2026-12-02T14:15:00+00:00")
+
+    def test_private_plan_reminder_is_author_only_and_schedule_changes_are_versioned(self):
+        from app import notifications
+        plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
+            self.mutation(16, title="Private reading", visibility="private", startOn="2026-12-10",
+                reminderTime="19:30", days=[{"scriptureReference": "James 1", "content": "Personal."}]))[1]
+        self.assertEqual(self.service.load(self.engine, self.actor("child"))["plans"], [])
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT member_ids FROM scheduled_reminders WHERE source_key=?",
+                                           (f"devotional.plan:{plan['id']}",)).mappings().one()
+        self.assertEqual(json.loads(reminder["member_ids"]), ["owner"])
+        adult_reminders = notifications.load(self.engine, self.actor("adult"))["reminders"]
+        self.assertFalse(any(item["category"] == "devotional" for item in adult_reminders))
+        with self.assertRaises(self.service.DomainError) as denied:
+            self.service.write(self.engine, self.actor("child"), "devotional.plan.reminder", plan["id"],
+                self.mutation(17, expectedVersion=plan["version"], reminderTime="20:00"))
+        self.assertEqual(denied.exception.status, 403)
+        with self.assertRaises(self.service.DomainError) as invalid:
+            self.service.write(self.engine, self.actor(), "devotional.plan.reminder", plan["id"],
+                self.mutation(18, expectedVersion=plan["version"], reminderTime="25:61"))
+        self.assertEqual(invalid.exception.status, 422)
+        changed = self.service.write(self.engine, self.actor(), "devotional.plan.reminder", plan["id"],
+            self.mutation(19, expectedVersion=plan["version"], reminderTime="20:00"))[1]
+        self.assertEqual(changed["reminderTime"], "20:00")
+        self.assertEqual(changed["version"], plan["version"] + 1)
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT due_at FROM scheduled_reminders WHERE source_key=?",
+                                           (f"devotional.plan:{plan['id']}",)).mappings().one()
+        self.assertEqual(reminder["due_at"], "2026-12-11T02:00:00+00:00")
+        removed = self.service.write(self.engine, self.actor(), "devotional.plan.reminder", plan["id"],
+            self.mutation(20, expectedVersion=changed["version"], reminderTime=""))[1]
+        self.assertIsNone(removed["reminderTime"])
+        self.assertEqual(notifications.load(self.engine, self.actor())["reminders"], [])
+
+    def test_startup_reconciliation_backfills_missing_plan_reminder_and_archive_cancels_it(self):
+        plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
+            self.mutation(21, title="Durable plan", visibility="family", startOn="2026-12-10",
+                reminderTime="07:45", days=[{"scriptureReference": "Psalm 4", "content": "Read."}]))[1]
+        with self.engine.begin() as con:
+            con.exec_driver_sql("DELETE FROM scheduled_reminders WHERE source_key=?",
+                                (f"devotional.plan:{plan['id']}",))
+        self.service.reconcile_plan_reminders(self.engine)
+        self.service.reconcile_plan_reminders(self.engine)
+        with self.engine.connect() as con:
+            rows = con.exec_driver_sql("SELECT state,source_signature FROM scheduled_reminders WHERE source_key=?",
+                                       (f"devotional.plan:{plan['id']}",)).mappings().all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["state"], "active")
+        archived = self.service.write(self.engine, self.actor(), "devotional.plan.archive", plan["id"],
+            self.mutation(22, expectedVersion=plan["version"]))
+        self.assertEqual(archived[0], 204)
+        self.service.reconcile_plan_reminders(self.engine)
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("SELECT state,source_signature FROM scheduled_reminders WHERE source_key=?",
+                                           (f"devotional.plan:{plan['id']}",)).mappings().one()
+        self.assertEqual(reminder["state"], "cancelled")
+        self.assertIsNone(reminder["source_signature"])
 
 
 if __name__ == "__main__":

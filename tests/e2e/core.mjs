@@ -699,9 +699,18 @@ for (const engine of [chromium, webkit]) {
   await plan.locator('textarea[name=content1]').fill('Read the passage.');
   await plan.locator('input[name=reference2]').fill('Psalm 2');
   await plan.locator('textarea[name=content2]').fill('Discuss the passage.');
+  await plan.locator('input[name=reminderTime]').fill('08:45');
   await plan.getByRole('button', { name: 'Save reading plan' }).click();
+  await page.getByText('Reading plan saved.').waitFor();
   const planCard = page.locator('.devotional-card').filter({ hasText: `Two day plan ${engine.name()}` });
   await planCard.getByText('Psalm 1', { exact: false }).waitFor();
+  assert.equal(await planCard.locator('input[name=reminderTime]').inputValue(), '08:45');
+  await planCard.locator('input[name=reminderTime]').fill('09:10');
+  const reminderUpdate = page.waitForResponse(response => response.url().endsWith('/reminder') && response.request().method() === 'PUT');
+  await planCard.getByRole('button', { name: 'Save reminder' }).click();
+  assert.equal((await reminderUpdate).status(), 200, `${engine.name()} should save the reminder time`);
+  await page.getByText('Reading reminder saved.').waitFor();
+  assert.equal(await planCard.locator('input[name=reminderTime]').inputValue(), '09:10');
   await planCard.locator('button[data-reading-progress]').first().click();
   await page.getByText('Reading marked complete.').waitFor();
   await page.locator('#prayer-create input[name=title]').fill(`Safe travels ${engine.name()}`);

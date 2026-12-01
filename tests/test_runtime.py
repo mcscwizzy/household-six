@@ -1003,8 +1003,8 @@ class RuntimeTest(unittest.TestCase):
         _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
         _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
 
-        def write(client, auth, path, fields):
-            return self.request(client, path, {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())})
+        def write(client, auth, path, fields, method="POST"):
+            return self.request(client, path, {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())}, method=method)
 
         self.assertEqual(self.request(display, "/api/devotional")[0], 403)
         family = write(owner, owner_auth, "/api/devotional", {
@@ -1019,10 +1019,33 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in self.request(child, "/api/devotional")[1]["devotionals"]], [family["id"]])
 
         plan_status, plan = write(owner, owner_auth, "/api/devotional/plans", {
-            "title": "Two days", "startOn": "2026-12-01", "visibility": "family",
+            "title": "Two days", "startOn": (date.today() + timedelta(days=1)).isoformat(),
+            "visibility": "family", "reminderTime": "08:15",
             "days": [{"scriptureReference": "Psalm 1", "content": "Read."}, {"scriptureReference": "Psalm 2", "content": "Reflect."}],
         })
-        self.assertEqual(plan_status, 201)
+        self.assertEqual((plan_status, plan["reminderTime"]), (201, "08:15"))
+        owner_reminders = self.request(owner, "/api/notifications")[1]["reminders"]
+        child_reminders = self.request(child, "/api/notifications")[1]["reminders"]
+        self.assertTrue(any(item["category"] == "devotional" and item["title"] == "Family reading time"
+                            for item in owner_reminders))
+        self.assertFalse(any(item["category"] == "devotional" for item in child_reminders))
+        status, plan = write(owner, owner_auth, f"/api/devotional/plans/{plan['id']}/reminder", {
+            "expectedVersion": plan["version"], "reminderTime": "08:20",
+        }, method="PUT")
+        self.assertEqual((status, plan["reminderTime"]), (200, "08:20"))
+        child_plan = next(item for item in self.request(child, "/api/devotional")[1]["plans"]
+                          if item["id"] == plan["id"])
+        self.assertEqual(child_plan["reminderTime"], "08:20")
+        self.assertEqual(write(child, child_auth, f"/api/devotional/plans/{plan['id']}/reminder", {
+            "expectedVersion": plan["version"], "reminderTime": "09:00",
+        }, method="PUT")[0], 403)
+        private_plan = write(owner, owner_auth, "/api/devotional/plans", {
+            "title": "Private plan name", "startOn": (date.today() + timedelta(days=1)).isoformat(),
+            "visibility": "private", "reminderTime": "08:30",
+            "days": [{"scriptureReference": "James 1", "content": "Private."}],
+        })[1]
+        child_reminders = self.request(child, "/api/notifications")[1]["reminders"]
+        self.assertFalse(any(private_plan["title"] in item["title"] + item["body"] for item in child_reminders))
         status, progress = write(child, child_auth, "/api/devotional/progress", {
             "planId": plan["id"], "dayNumber": 1, "completed": True,
         })

@@ -1,8 +1,9 @@
 """Optional user-authored scripture reading and family prayer records."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import re
 import uuid
 
-from app import permissions
+from app import notifications, permissions
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
 ADULT_ROLES = {"owner", "admin", "adult"}
@@ -24,6 +25,14 @@ def _day(value, label="date"):
     if parsed.isoformat() != value:
         raise DomainError(422, f"Choose a valid {label}.")
     return parsed.isoformat()
+
+
+def _reminder_time(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        raise DomainError(422, "Choose a valid daily reminder time.")
+    return value
 
 
 def _active_member(connection, user, identifier):
@@ -60,7 +69,8 @@ def load(database, user):
             content,visibility,created_by AS createdBy,version FROM devotional_entries
             WHERE household_id=:h AND archived_at IS NULL AND (visibility='family' OR created_by=:actor)
             ORDER BY created_at DESC,id""", h=household, actor=actor).mappings()]
-        plan_records = list(statement(connection, """SELECT id,title,visibility,start_on AS startOn,created_by AS createdBy,version
+        plan_records = list(statement(connection, """SELECT id,title,visibility,start_on AS startOn,
+            reminder_time AS reminderTime,created_by AS createdBy,version
             FROM reading_plans WHERE household_id=:h AND archived_at IS NULL
             AND (visibility='family' OR created_by=:actor) ORDER BY start_on,title,id""",
             h=household, actor=actor).mappings())
@@ -125,6 +135,58 @@ def _plan_json(connection, user, identifier):
     return next(plan for plan in plans if plan["id"] == identifier)
 
 
+def _sync_plan_reminder(connection, user, plan, *, archived=False):
+    household = row(connection, "SELECT timezone FROM households WHERE id=:h", h=user["household_id"])
+    if not household:
+        raise DomainError(404, "This household profile was not found.")
+    actor = {"id": plan["created_by"], "household_id": user["household_id"],
+             "timezone": household["timezone"]}
+    count = statement(connection, """SELECT count(*) FROM reading_plan_days
+        WHERE household_id=:h AND plan_id=:plan""", h=user["household_id"], plan=plan["id"]).scalar_one()
+    start_on = plan["start_on"]
+    end_on = None
+    if count:
+        try:
+            end_on = (date.fromisoformat(start_on) + timedelta(days=count - 1)).isoformat()
+        except OverflowError:
+            raise DomainError(422, "Choose a reading-plan date within the supported range.") from None
+    private_recipients = [plan["created_by"]] if plan["visibility"] == "private" else None
+    title = "Reading time" if plan["visibility"] == "private" else "Family reading time"
+    notifications.sync_daily_reminder(
+        connection, actor, key=f"devotional.plan:{plan['id']}", category="announcement",
+        title=title, body="Your reading plan has today’s reading ready.",
+        local_date=None if archived else start_on,
+        local_time=None if archived else plan["reminder_time"], local_end_date=end_on,
+        recipient_ids=private_recipients,
+    )
+
+
+def reconcile_plan_reminders(database):
+    """Repair source jobs for saved plans after process restart or database restore."""
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        plans = statement(connection, """SELECT p.*,h.timezone FROM reading_plans p
+            JOIN households h ON h.id=p.household_id WHERE p.archived_at IS NULL
+            AND p.reminder_time IS NOT NULL ORDER BY p.household_id,p.id""").mappings().all()
+        active = {(plan["household_id"], f"devotional.plan:{plan['id']}") for plan in plans}
+        for plan in plans:
+            _sync_plan_reminder(connection, {"household_id": plan["household_id"]}, plan)
+        existing = statement(connection, """SELECT r.source_key,r.household_id,r.created_by,h.timezone
+            FROM scheduled_reminders r JOIN households h ON h.id=r.household_id
+            WHERE r.source_key LIKE 'devotional.plan:%'""").mappings().all()
+        for reminder in existing:
+            if (reminder["household_id"], reminder["source_key"]) in active:
+                continue
+            actor = {"id": reminder["created_by"], "household_id": reminder["household_id"],
+                     "timezone": reminder["timezone"]}
+            notifications.sync_source_reminder(
+                connection, actor, key=reminder["source_key"], category="announcement",
+                signature=None, title="Reading time", body="Your reading plan has today’s reading ready.",
+                due_at=None, recurrence="daily", interval=1,
+            )
+        connection.commit()
+
+
 def _prayer_json(record):
     return {"id": record["id"], "title": record["title"], "details": record["details"],
             "visibility": record["visibility"], "createdBy": record["created_by"],
@@ -153,7 +215,7 @@ def write(database, user, operation, target, data):
 
         if operation.startswith("devotional.") and operation not in {"devotional.plan.create", "devotional.plan.update",
                                                                         "devotional.plan.archive", "devotional.progress",
-                                                                        "devotional.note"}:
+                                                                        "devotional.plan.reminder", "devotional.note"}:
             _adult(user)
             if operation == "devotional.create":
                 if mutation.replay_id:
@@ -199,7 +261,8 @@ def write(database, user, operation, target, data):
             return 200, _devotional_json(row(connection, "SELECT * FROM devotional_entries WHERE id=:id AND household_id=:h",
                                               id=target, h=household)), target
 
-        if operation in {"devotional.plan.create", "devotional.plan.update", "devotional.plan.archive"}:
+        if operation in {"devotional.plan.create", "devotional.plan.update", "devotional.plan.archive",
+                         "devotional.plan.reminder"}:
             _adult(user)
             if operation == "devotional.plan.create":
                 if mutation.replay_id:
@@ -207,15 +270,22 @@ def write(database, user, operation, target, data):
                 title = clean(data.get("title"), 120, required=True)
                 visibility = _visibility(data.get("visibility"))
                 start_on = _day(data.get("startOn"), "plan start date")
+                reminder_time = _reminder_time(data.get("reminderTime"))
                 days = _days(data.get("days"))
-                statement(connection, """INSERT INTO reading_plans(id,household_id,title,visibility,start_on,created_by)
-                    VALUES(:id,:h,:title,:visibility,:start,:actor)""",
-                    id=entity, h=household, title=title, visibility=visibility, start=start_on, actor=actor)
+                statement(connection, """INSERT INTO reading_plans
+                    (id,household_id,title,visibility,start_on,reminder_time,created_by)
+                    VALUES(:id,:h,:title,:visibility,:start,:reminder,:actor)""",
+                    id=entity, h=household, title=title, visibility=visibility, start=start_on,
+                    reminder=reminder_time, actor=actor)
                 for day_number, item in enumerate(days, 1):
                     statement(connection, """INSERT INTO reading_plan_days(id,household_id,plan_id,day_number,
                         scripture_reference,content) VALUES(:id,:h,:plan,:number,:reference,:content)""",
                         id=str(uuid.uuid4()), h=household, plan=entity, number=day_number,
                         reference=item["scripture"], content=item["content"])
+                plan_record = row(connection, "SELECT * FROM reading_plans WHERE id=:id AND household_id=:h",
+                                  id=entity, h=household)
+                if reminder_time:
+                    _sync_plan_reminder(connection, user, dict(plan_record))
                 mutation.finish(entity, 1)
                 connection.commit()
                 return 201, _plan_json(connection, user, entity), entity
@@ -225,6 +295,19 @@ def write(database, user, operation, target, data):
             version = expected_version(data)
             if version != previous["version"]:
                 raise DomainError(409, "This reading plan changed. Refresh and try again.")
+            if operation == "devotional.plan.reminder":
+                if set(data) - {"csrf", "mutationId", "expectedVersion", "reminderTime"}:
+                    raise DomainError(422, "Check the reminder settings and try again.")
+                reminder_time = _reminder_time(data.get("reminderTime"))
+                version += 1
+                statement(connection, """UPDATE reading_plans SET reminder_time=:time,version=:version
+                    WHERE id=:id AND household_id=:h""", time=reminder_time, version=version,
+                    id=target, h=household)
+                plan = {**previous, "reminder_time": reminder_time, "version": version}
+                _sync_plan_reminder(connection, user, plan)
+                mutation.finish(target, version)
+                connection.commit()
+                return 200, _plan_json(connection, user, target), target
             version += 1
             if operation == "devotional.plan.update":
                 days = _days(data.get("days"))
@@ -235,9 +318,11 @@ def write(database, user, operation, target, data):
                 title = clean(data.get("title"), 120, required=True)
                 visibility = _visibility(data.get("visibility"))
                 start_on = _day(data.get("startOn"), "plan start date")
+                reminder_time = _reminder_time(data.get("reminderTime", previous["reminder_time"]))
                 statement(connection, """UPDATE reading_plans SET title=:title,visibility=:visibility,start_on=:start,
-                    version=:version WHERE id=:id AND household_id=:h""",
-                    title=title, visibility=visibility, start=start_on, version=version, id=target, h=household)
+                    reminder_time=:reminder,version=:version WHERE id=:id AND household_id=:h""",
+                    title=title, visibility=visibility, start=start_on, reminder=reminder_time,
+                    version=version, id=target, h=household)
                 statement(connection, "DELETE FROM reading_plan_days WHERE household_id=:h AND plan_id=:plan",
                           h=household, plan=target)
                 for day_number, item in enumerate(days, 1):
@@ -245,10 +330,14 @@ def write(database, user, operation, target, data):
                         scripture_reference,content) VALUES(:id,:h,:plan,:number,:reference,:content)""",
                         id=str(uuid.uuid4()), h=household, plan=target, number=day_number,
                         reference=item["scripture"], content=item["content"])
+                updated = row(connection, "SELECT * FROM reading_plans WHERE id=:id AND household_id=:h",
+                              id=target, h=household)
+                _sync_plan_reminder(connection, user, dict(updated))
             elif operation == "devotional.plan.archive":
                 statement(connection, """UPDATE reading_plans SET archived_at=:at,version=:version
                     WHERE id=:id AND household_id=:h""", at=datetime.now(timezone.utc).isoformat(),
                     version=version, id=target, h=household)
+                _sync_plan_reminder(connection, user, previous, archived=True)
             else:
                 raise DomainError(404, "This reading-plan operation was not found.")
             mutation.finish(target, version)

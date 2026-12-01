@@ -583,9 +583,14 @@ async function saveDomain(path, method, fields, success, destination = screen) {
     if (!response.ok) throw Error(result.error || 'The change could not be saved.');
     screen = destination;
     domainDraft = null;
-    message = typeof success === 'function' ? success(result) : success;
+    const successMessage = typeof success === 'function' ? success(result) : success;
     error = '';
     await loadData();
+    if (me?.id !== userId || screen !== destination) return;
+    if (error) return;
+    message = successMessage;
+    error = '';
+    render();
   } catch (err) {
     if (me?.id === userId && screen === view) showFormError(err instanceof TypeError ? 'Reconnect to save this change.' : err.message);
   } finally {
@@ -1686,8 +1691,12 @@ app.addEventListener('submit', event => {
   } else if (form.id === 'reading-plan-create') {
     void saveDomain('/api/devotional/plans', 'POST', {
       title: fields.title, startOn: fields.startOn, visibility: fields.visibility,
+      reminderTime: fields.reminderTime || null,
       days: [1, 2].map(number => ({ scriptureReference: fields[`reference${number}`], content: fields[`content${number}`] })),
     }, 'Reading plan saved.');
+  } else if (form.matches('.devotional-reminder-form')) {
+    void saveDomain(`/api/devotional/plans/${encodeURIComponent(form.dataset.planReminder)}/reminder`, 'PUT',
+      { expectedVersion: Number(fields.expectedVersion), reminderTime: fields.reminderTime || null }, 'Reading reminder saved.');
   } else if (form.id === 'prayer-create') {
     void saveDomain('/api/devotional/prayers', 'POST', fields, 'Prayer request added.');
   } else if (form.matches('.devotional-note-form')) {

@@ -35,6 +35,7 @@ ALLOWANCE_NOTE = f"compose-allowance-{RUN_ID}"
 BUDGET_BILL_TITLE = f"compose-bill-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
+DEVOTIONAL_TITLE = f"compose-reading-plan-{RUN_ID}"
 INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
 INVENTORY_BARCODE = f"COMPOSE-{RUN_ID[:20]}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
@@ -101,6 +102,13 @@ def create_and_complete():
         "memberIds": [child["id"]],
     })
     approval_date = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
+    reading_start = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                     + timedelta(days=4)).isoformat()
+    _, devotional_plan = request("/api/devotional/plans", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": DEVOTIONAL_TITLE,
+        "startOn": reading_start, "visibility": "family", "reminderTime": "08:15",
+        "days": [{"scriptureReference": "Psalm 1", "content": "Disposable reminder check."}],
+    })
     _, approval_chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": APPROVAL_CHORE_TITLE,
         "start": approval_date, "repeat": "once", "routine": "anytime", "points": 0,
@@ -236,6 +244,8 @@ def create_and_complete():
         raise AssertionError("recipe tags or favorite state was not saved")
     if announcement["targetedMemberIds"] != [child["id"]]:
         raise AssertionError("targeted announcement audience was not saved")
+    if devotional_plan["title"] != DEVOTIONAL_TITLE or devotional_plan["reminderTime"] != "08:15":
+        raise AssertionError("family reading plan or its reminder was not saved")
     if approval_chore["title"] != APPROVAL_CHORE_TITLE:
         raise AssertionError("approval chore schedule was not saved")
     if inventory["barcode"] != INVENTORY_BARCODE:
@@ -279,6 +289,10 @@ def verify_persisted():
     if not any(item["title"] == BUDGET_BILL_TITLE and item["amountCents"] == 4250
                for item in budget_state["bills"]):
         raise AssertionError("budget obligation did not survive the container restart")
+    _, devotional_state = request("/api/devotional")
+    devotional_plan = next((item for item in devotional_state["plans"] if item["title"] == DEVOTIONAL_TITLE), None)
+    if not devotional_plan or devotional_plan["reminderTime"] != "08:15":
+        raise AssertionError("family reading plan reminder did not survive the container restart")
     _, response = request("/api/items?kind=task")
     found = next((item for item in response["items"] if item["title"] == TITLE), None)
     if not found or found["completed"] != 1:
@@ -348,6 +362,11 @@ def verify_persisted():
                           and reminder["title"] == f"Bill due: {BUDGET_BILL_TITLE}"), None)
     if not bill_reminder or bill_reminder["memberIds"] != [me["user"]["id"]]:
         raise AssertionError("budget obligation reminder did not survive restart with adult-only scope")
+    devotional_reminder = next((reminder for reminder in reminder_state["reminders"]
+                                if reminder["category"] == "devotional"
+                                and reminder["title"] == "Family reading time"), None)
+    if not devotional_reminder or set(devotional_reminder["memberIds"]) != {me["user"]["id"], child["id"]}:
+        raise AssertionError("family reading reminder did not persist with its member scope")
     expiry_reminder = next((reminder for reminder in reminder_state["reminders"]
                             if reminder["category"] == "inventory.expiration"
                             and reminder["title"] == f"Inventory expires today: {INVENTORY_TITLE}"), None)
@@ -381,6 +400,10 @@ def verify_persisted():
     _, child_reminder_state = request_with(CHILD_CLIENT, "/api/notifications")
     if any(item["category"] == "budget.obligation" for item in child_reminder_state["reminders"]):
         raise AssertionError("budget obligation reminder leaked into the child reminder list")
+    _, child_devotional_state = request_with(CHILD_CLIENT, "/api/devotional")
+    child_plan = next((item for item in child_devotional_state["plans"] if item["title"] == DEVOTIONAL_TITLE), None)
+    if not child_plan or child_plan["reminderTime"] != "08:15":
+        raise AssertionError("child could not read the shared devotional reminder setting")
     deadline = time.monotonic() + 12
     announcement_notice = None
     while time.monotonic() < deadline:
@@ -412,7 +435,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
+    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, family devotional reminder, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
 
 
 if __name__ == "__main__":

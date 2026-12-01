@@ -29,6 +29,11 @@ export function devotionalView(data, role, memberId, today) {
   const planCards = plans.length ? plans.map(plan => `<article class="card devotional-card">
     <div class="actions"><div><h2>${h(plan.title)}</h2><div class="badge">Starts ${h(plan.startOn)} · ${h(plan.visibility)}</div></div>
       ${adults ? `<button class="secondary danger" data-plan-archive="${h(plan.id)}" data-version="${plan.version}">Archive</button>` : ''}</div>
+    ${adults ? `<form class="form devotional-form devotional-reminder-form" data-plan-reminder="${h(plan.id)}">
+      <input type="hidden" name="expectedVersion" value="${plan.version}">
+      <label class="field">Daily reminder time (optional)<input name="reminderTime" type="time" value="${h(plan.reminderTime || '')}"></label>
+      <p class="item-detail">Starts on the plan start date and ends after its final reading. Private plans remind only their author.</p>
+      <button class="secondary">Save reminder</button></form>` : ''}
     <div class="list reading-days">${plan.days.map(day => `<article class="reading-day">
       <div class="actions"><div><strong>Day ${day.dayNumber} · ${h(day.scriptureReference)}</strong>${day.content ? `<p>${h(day.content)}</p>` : ''}</div>
         <button class="check ${day.completed ? 'done' : ''}" data-reading-progress="${h(plan.id)}" data-day="${day.dayNumber}"
@@ -59,6 +64,7 @@ export function devotionalView(data, role, memberId, today) {
       <label class="field">Plan name<input name="title" maxlength="120" required></label>
       <label class="field">Start date<input name="startOn" type="date" value="${h(today)}" required></label>
       <label class="field">Visibility<select name="visibility">${visibilityOptions()}</select></label>
+      <label class="field">Daily reminder time (optional)<input name="reminderTime" type="time"><span class="item-detail">Family plans remind active household members. Private plans remind only you.</span></label>
       <div class="reading-plan-days"><fieldset><legend>Day 1</legend><label class="field">Scripture reference<input name="reference1" maxlength="160" required></label><label class="field">Prompt or family notes<textarea name="content1" maxlength="4000"></textarea></label></fieldset>
       <fieldset><legend>Day 2</legend><label class="field">Scripture reference<input name="reference2" maxlength="160" required></label><label class="field">Prompt or family notes<textarea name="content2" maxlength="4000"></textarea></label></fieldset></div>
       <button class="primary">Save reading plan</button></form>` : ''}

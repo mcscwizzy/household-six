@@ -726,6 +726,7 @@ def secure_cookie():
 async def lifespan(_):
     await run_in_threadpool(migrate)
     await run_in_threadpool(budget.reconcile_bill_reminders, database.engine(DB_PATH))
+    await run_in_threadpool(devotional.reconcile_plan_reminders, database.engine(DB_PATH))
     stop = await run_in_threadpool(assistant.start_worker, database.engine(DB_PATH)) if assistant.enabled() else None
     reminder_stop = await run_in_threadpool(notifications.start_worker, database.engine(DB_PATH),
         on_delivery=lambda household: EVENTS.publish(household, {"kind": "notification", "action": "delivered"}))
@@ -1159,6 +1160,7 @@ for path, method, operation in (
     ("/plans", "POST", "devotional.plan.create"),
     ("/plans/{target}", "PUT", "devotional.plan.update"),
     ("/plans/{target}", "DELETE", "devotional.plan.archive"),
+    ("/plans/{target}/reminder", "PUT", "devotional.plan.reminder"),
     ("/progress", "POST", "devotional.progress"),
     ("/notes", "POST", "devotional.note"),
     ("/prayers", "POST", "prayer.create"),

@@ -28,12 +28,16 @@ MAX_ACTIVE_HOUSEHOLD_REMINDERS = 200
 MAX_ACTIVE_PERSONAL_REMINDERS = 20
 BUDGET_BILL_SOURCE_PREFIX = "budget.bill:"
 BUDGET_BILL_CATEGORY = "budget.obligation"
+DEVOTIONAL_PLAN_SOURCE_PREFIX = "devotional.plan:"
+DEVOTIONAL_PLAN_CATEGORY = "devotional"
 
 
 def _public_category(record):
     """Expose bill-source reminders distinctly while retaining the v020 DB allowlist."""
     if str(record.get("source_key") or "").startswith(BUDGET_BILL_SOURCE_PREFIX):
         return BUDGET_BILL_CATEGORY
+    if str(record.get("source_key") or "").startswith(DEVOTIONAL_PLAN_SOURCE_PREFIX):
+        return DEVOTIONAL_PLAN_CATEGORY
     return record["category"]
 
 
@@ -265,6 +269,45 @@ def sync_date_reminder(connection, actor, *, key, category, title, local_date, b
                          title=title, body=body, due_at=due_at, recipient_roles=recipient_roles)
 
 
+def sync_daily_reminder(connection, actor, *, key, category, title, body, local_date, local_time,
+                        local_end_date, recipient_roles=None, recipient_ids=None):
+    """Create/update a generic daily job between household-local dates."""
+    if not local_date or not local_time or not local_end_date:
+        sync_source_reminder(connection, actor, key=key, category=category, signature=None,
+                             title=title, body=body, due_at=None, recurrence="daily",
+                             recipient_roles=recipient_roles, recipient_ids=recipient_ids)
+        return
+    if not isinstance(local_time, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", local_time):
+        raise DomainError(422, "Choose a valid reminder time.")
+    try:
+        start_date = date.fromisoformat(local_date)
+        end_date = date.fromisoformat(local_end_date)
+        zone = _zone(actor["timezone"])
+    except (TypeError, ValueError):
+        raise DomainError(422, "Choose a valid reminder date and time.") from None
+    if end_date < start_date:
+        raise DomainError(422, "Choose a valid reminder date range.")
+    try:
+        hour, minute = map(int, local_time.split(":"))
+        local_now = datetime.now(timezone.utc).astimezone(zone).date()
+        first_date = max(start_date, local_now)
+        if first_date > local_now + timedelta(days=3650):
+            raise DomainError(422, "Choose a reminder date within the supported ten-year range.")
+        due = datetime.combine(first_date, datetime_time(hour, minute), tzinfo=zone)
+    except (OverflowError, ValueError):
+        raise DomainError(422, "Choose a valid reminder date and time.") from None
+    signature = f"daily:{start_date.isoformat()}:{local_time}:{end_date.isoformat()}"
+    if first_date > end_date:
+        signature = None
+        due_at = None
+    else:
+        due_at = _iso(due)
+    sync_source_reminder(connection, actor, key=key, category=category, signature=signature,
+                         title=title, body=body, due_at=due_at, recipient_roles=recipient_roles,
+                         recipient_ids=recipient_ids, recurrence="daily", interval=1,
+                         preserve_due_when_same=True)
+
+
 def sync_inventory_reminders(connection, actor, item, *, archived=False):
     """Synchronize local expiry/low-stock jobs in the caller's inventory transaction."""
     item_id = item["id"]
@@ -429,9 +472,13 @@ def load(database, actor, *, now=None):
             WHERE household_id=:household AND user_id=:user AND available_at<=:now AND read_at IS NULL""",
             household=actor["household_id"], user=actor["id"], now=now_text).scalar_one()
         if role in ADULT_ROLES:
-            reminder_records = statement(connection, """SELECT * FROM scheduled_reminders
-                WHERE household_id=:household AND state='active' ORDER BY due_at,id LIMIT 100""",
-                household=actor["household_id"]).mappings().all()
+            reminder_records = statement(connection, """SELECT r.* FROM scheduled_reminders r
+                WHERE r.household_id=:household AND r.state='active'
+                AND NOT (r.source_key LIKE 'devotional.plan:%' AND r.created_by<>:user AND EXISTS (
+                    SELECT 1 FROM reading_plans p WHERE p.household_id=r.household_id
+                    AND r.source_key='devotional.plan:' || p.id AND p.visibility='private'))
+                ORDER BY r.due_at,r.id LIMIT 100""",
+                household=actor["household_id"], user=actor["id"]).mappings().all()
         else:
             reminder_records = statement(connection, """SELECT * FROM scheduled_reminders
                 WHERE household_id=:household AND created_by=:user AND state='active'
@@ -553,7 +600,11 @@ def process_due(database, *, now=None, limit=100):
                         due_dt = _parse_time(occurrence)
                         next_due = _advance_occurrence(due_dt, now_dt, job["recurrence"],
                                                        job["interval_count"], job["household_timezone"])
-                        if next_due is None:
+                        finished_devotional = (
+                            str(job["source_key"] or "").startswith(DEVOTIONAL_PLAN_SOURCE_PREFIX)
+                            and _devotional_plan_after(connection, job, next_due)
+                        )
+                        if next_due is None or finished_devotional:
                             statement(connection, """UPDATE scheduled_reminders SET state='complete',attempts=0,
                                 retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""", id=job["id"])
                         else:
@@ -604,7 +655,43 @@ def _source_occurrence_completed(connection, job, recipient, occurrence):
             WHERE c.household_id=:household AND c.habit_id=:habit AND c.day=:due_date
               AND a.member_id=:recipient LIMIT 1""", household=job["household_id"],
             habit=parts[1], due_date=due_date, recipient=recipient) is not None
+    if source_key.startswith(DEVOTIONAL_PLAN_SOURCE_PREFIX):
+        plan_id = source_key.removeprefix(DEVOTIONAL_PLAN_SOURCE_PREFIX)
+        day_number = _devotional_day_number(connection, job, occurrence, plan_id)
+        if day_number is None:
+            return True
+        return row(connection, """SELECT 1 FROM reading_progress WHERE household_id=:household
+            AND plan_id=:plan AND member_id=:recipient AND day_number=:day AND completed_at IS NOT NULL""",
+            household=job["household_id"], plan=plan_id, recipient=recipient, day=day_number) is not None
     return False
+
+
+def _devotional_plan_record(connection, job, plan_id):
+    return row(connection, """SELECT p.start_on,
+        (SELECT MAX(day_number) FROM reading_plan_days d
+         WHERE d.household_id=p.household_id AND d.plan_id=p.id) last_day
+        FROM reading_plans p WHERE p.id=:plan AND p.household_id=:household AND p.archived_at IS NULL""",
+        plan=plan_id, household=job["household_id"])
+
+
+def _devotional_day_number(connection, job, occurrence, plan_id):
+    plan = _devotional_plan_record(connection, job, plan_id)
+    if not plan or not plan["last_day"]:
+        return None
+    due_date = _parse_time(occurrence).astimezone(_zone(job["household_timezone"])).date()
+    day_number = (due_date - date.fromisoformat(plan["start_on"])).days + 1
+    return day_number if 1 <= day_number <= plan["last_day"] else None
+
+
+def _devotional_plan_after(connection, job, next_due):
+    plan_id = str(job["source_key"] or "").removeprefix(DEVOTIONAL_PLAN_SOURCE_PREFIX)
+    if not plan_id:
+        return False
+    plan = _devotional_plan_record(connection, job, plan_id)
+    if not plan or not plan["last_day"] or next_due is None:
+        return True
+    end_date = date.fromisoformat(plan["start_on"]) + timedelta(days=plan["last_day"] - 1)
+    return next_due.astimezone(_zone(job["household_timezone"])).date() > end_date
 
 
 def _calendar_occurrence_expired(job, now):
