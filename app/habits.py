@@ -1,8 +1,9 @@
 """Member habit tracking with household-local daily streaks."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta
 import uuid
 from zoneinfo import ZoneInfo
 
+from app import notifications
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
@@ -38,6 +39,45 @@ def _previous_due(day, weekdays):
     while candidate.weekday() not in weekdays:
         candidate -= timedelta(days=1)
     return candidate
+
+
+def _next_weekday(day, weekday):
+    return day + timedelta(days=(weekday - day.weekday()) % 7)
+
+
+def sync_reminders(connection, user, habit_id):
+    household = user["household_id"]
+    habit = row(connection, """SELECT a.id,a.member_id,a.title,a.version,a.frequency,a.weekdays,a.archived_at,u.disabled_at
+        FROM habits a JOIN users u ON u.id=a.member_id AND u.household_id=a.household_id
+        WHERE a.id=:habit AND a.household_id=:household""", habit=habit_id, household=household)
+    prefix = f"habit.due:{habit_id}:"
+    existing = [record[0] for record in statement(connection, """SELECT source_key FROM scheduled_reminders
+        WHERE household_id=:household AND source_key LIKE :prefix""", household=household,
+        prefix=prefix + "%").all()]
+    desired = {}
+    if habit and not habit["archived_at"] and not habit["disabled_at"]:
+        today = local_today(user)
+        zone = ZoneInfo(user["timezone"])
+        weekdays = _weekdays(habit["weekdays"])
+        schedules = [("daily", today, "daily")] if habit["frequency"] == "daily" else [
+            (str(weekday), _next_weekday(today, weekday), "weekly") for weekday in weekdays]
+        for key_suffix, due_day, recurrence in schedules:
+            key = f"{prefix}{key_suffix}"
+            signature = f"{habit['version']}:{habit['frequency']}:{','.join(map(str, weekdays))}:{habit['title']}:{habit['member_id']}:{key_suffix}"
+            due_at = datetime.combine(due_day, datetime_time(9, 0), tzinfo=zone).isoformat()
+            notifications.sync_source_reminder(
+                connection, user, key=key, category="habit", signature=signature,
+                title=f"Habit check-in: {habit['title']}", body="A scheduled habit is due today.",
+                due_at=due_at, recipient_ids=[habit["member_id"]], recurrence=recurrence,
+                created_by=habit["member_id"], preserve_due_when_same=True,
+            )
+            desired[key] = True
+    for key in existing:
+        if key not in desired:
+            notifications.sync_source_reminder(
+                connection, user, key=key, category="habit", signature=None,
+                title="Habit check-in", body="", due_at=None,
+            )
 
 
 def habits_for(connection, user, entity=None):
@@ -152,6 +192,8 @@ def write(database, user, operation, target, data):
                 else:
                     statement(connection, """INSERT INTO habits(id,household_id,member_id,title,details,frequency,weekdays)
                         VALUES(:id,:h,:member,:title,:details,:frequency,:weekdays)""", **params, **fields)
+            if operation in {"habit.create", "habit.update", "habit.archive"}:
+                sync_reminders(connection, user, entity)
             mutation.finish(entity, version)
             connection.commit()
         changed = None if mutation.replay_id else entity

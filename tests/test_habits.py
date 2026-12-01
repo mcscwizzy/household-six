@@ -12,6 +12,7 @@ class HabitScheduleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.habits = importlib.import_module("app.habits")
+        cls.notifications = importlib.import_module("app.notifications")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="household-six-habits-")
@@ -123,6 +124,58 @@ class HabitScheduleTest(unittest.TestCase):
             self.habits.write(self.engine, self.actor(), "habit.create", None, self.mutation(
                 9, title="Read", details="", frequency="monthly", weekdays=[0]))
         self.assertEqual(invalid.exception.status, 422)
+
+    def test_daily_habit_reminder_skips_a_checkin_and_recovers_next_day(self):
+        today = self.habits.local_today(self.actor()).isoformat()
+        habit = self.create_habit()
+        with self.engine.connect() as con:
+            job = con.exec_driver_sql("""SELECT id,due_at,recurrence,member_ids,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"habit.due:{habit['id']}:daily",)).mappings().one()
+        self.assertEqual((job["recurrence"], job["member_ids"], job["state"]),
+                         ("daily", '["child"]', "active"))
+
+        self.habits.write(self.engine, self.actor(), "habit.check", habit["id"], self.mutation(
+            40, expectedVersion=habit["version"], date=today))
+        skipped = self.notifications.process_due(self.engine, now=job["due_at"])
+        self.assertEqual(skipped["notificationsCreated"], 0)
+        with self.engine.connect() as con:
+            next_due = con.exec_driver_sql("SELECT due_at FROM scheduled_reminders WHERE id=?", (job["id"],)).scalar_one()
+        delivered = self.notifications.process_due(self.engine, now=next_due)
+        self.assertEqual(delivered["notificationsCreated"], 1)
+        with self.engine.connect() as con:
+            recipient, category = con.exec_driver_sql("SELECT user_id,category FROM notifications WHERE reminder_id=?",
+                                                      (job["id"],)).one()
+        self.assertEqual((recipient, category), ("child", "habit"))
+
+    def test_weekday_habit_reminders_follow_schedule_edits_and_archive(self):
+        today = self.habits.local_today(self.actor())
+        weekdays = sorted({today.weekday(), (today.weekday() + 2) % 7})
+        habit = self.create_habit(frequency="weekly", weekdays=weekdays, suffix=41)
+        prefix = f"habit.due:{habit['id']}:"
+        with self.engine.connect() as con:
+            existing = con.exec_driver_sql("""SELECT source_key,recurrence,member_ids,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key LIKE ? ORDER BY source_key""", (prefix + "%",)).all()
+        self.assertEqual(len(existing), 2)
+        self.assertTrue(all(row[1:] == ("weekly", '["child"]', "active") for row in existing))
+
+        next_weekday = (today.weekday() + 4) % 7
+        _, updated, _ = self.habits.write(self.engine, self.actor(), "habit.update", habit["id"], self.mutation(
+            42, expectedVersion=habit["version"], title=habit["title"], details="", memberId="child",
+            frequency="weekly", weekdays=[next_weekday]))
+        self.assertEqual(updated["weekdays"], [next_weekday])
+        with self.engine.connect() as con:
+            states = dict(con.exec_driver_sql("""SELECT source_key,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key LIKE ?""", (prefix + "%",)).all())
+        self.assertEqual(states[f"habit.due:{habit['id']}:{next_weekday}"], "active")
+        self.assertTrue(all(state == "cancelled" for key, state in states.items()
+                            if key != f"habit.due:{habit['id']}:{next_weekday}"))
+
+        self.habits.write(self.engine, self.actor(), "habit.archive", habit["id"], self.mutation(
+            43, expectedVersion=updated["version"]))
+        with self.engine.connect() as con:
+            states = con.exec_driver_sql("""SELECT DISTINCT state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key LIKE ?""", (prefix + "%",)).scalars().all()
+        self.assertEqual(set(states), {"cancelled"})
 
 
 if __name__ == "__main__":

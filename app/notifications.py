@@ -495,7 +495,7 @@ def process_due(database, *, now=None, limit=100):
                 with connection.begin_nested():
                     recipients = json.loads(job["member_ids"])
                     for recipient in recipients:
-                        if _chore_occurrence_completed(connection, job, recipient, occurrence):
+                        if _source_occurrence_completed(connection, job, recipient, occurrence):
                             continue
                         member = row(connection, """SELECT u.id,h.timezone FROM users u
                             JOIN households h ON h.id=u.household_id
@@ -549,20 +549,31 @@ def process_due(database, *, now=None, limit=100):
     return result
 
 
-def _chore_occurrence_completed(connection, job, recipient, occurrence):
+def _source_occurrence_completed(connection, job, recipient, occurrence):
     source_key = job["source_key"]
-    if not source_key or not source_key.startswith("chore.due:"):
+    if not source_key:
         return False
-    chore_id = source_key.removeprefix("chore.due:")
     due_date = _parse_time(occurrence).astimezone(_zone(job["household_timezone"])).date().isoformat()
-    return row(connection, """SELECT 1 FROM chore_completions c
-        WHERE c.household_id=:household AND c.chore_id=:chore AND c.due_date=:due_date
-          AND c.status IN ('pending','approved')
-          AND (c.beneficiary=:recipient OR NOT EXISTS (
-              SELECT 1 FROM chore_assignments a
-              WHERE a.household_id=c.household_id AND a.chore_id=c.chore_id))
-        LIMIT 1""", household=job["household_id"], chore=chore_id,
-        due_date=due_date, recipient=recipient) is not None
+    if source_key.startswith("chore.due:"):
+        chore_id = source_key.removeprefix("chore.due:")
+        return row(connection, """SELECT 1 FROM chore_completions c
+            WHERE c.household_id=:household AND c.chore_id=:chore AND c.due_date=:due_date
+              AND c.status IN ('pending','approved')
+              AND (c.beneficiary=:recipient OR NOT EXISTS (
+                  SELECT 1 FROM chore_assignments a
+                  WHERE a.household_id=c.household_id AND a.chore_id=c.chore_id))
+            LIMIT 1""", household=job["household_id"], chore=chore_id,
+            due_date=due_date, recipient=recipient) is not None
+    if source_key.startswith("habit.due:"):
+        parts = source_key.split(":")
+        if len(parts) != 3:
+            return False
+        return row(connection, """SELECT 1 FROM habit_checkins c
+            JOIN habits a ON a.id=c.habit_id AND a.household_id=c.household_id
+            WHERE c.household_id=:household AND c.habit_id=:habit AND c.day=:due_date
+              AND a.member_id=:recipient LIMIT 1""", household=job["household_id"],
+            habit=parts[1], due_date=due_date, recipient=recipient) is not None
+    return False
 
 
 def start_worker(database, poll_seconds=None, on_delivery=None):
