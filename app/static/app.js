@@ -34,7 +34,7 @@ let calendarData = null;
 let dashboardData = null;
 let dashboardPreferences = null;
 let wallDisplayPreferences = null;
-let calendarState = { anchor: null, view: 'month', member: '', category: '' };
+let calendarState = { anchor: null, view: 'month', member: '', category: '', calendarId: '' };
 let calendarDraft = null;
 let calendarOccurrence = null;
 let calendarAllDay = false;
@@ -152,7 +152,7 @@ function resetPrivateViews() {
   domainDraft = null;
   calendarData = null;
   dashboardData = null;
-  calendarState = { anchor: null, view: 'month', member: '', category: '' };
+  calendarState = { anchor: null, view: 'month', member: '', category: '', calendarId: '' };
   calendarDraft = null;
   calendarOccurrence = null;
   shoppingData = null;
@@ -291,7 +291,7 @@ function render(){if(!me){renderAuth();return}
   renderedScreen = screen;
   let content=screen==='today'?dashboardView(dashboardData, me.household, canCreateKind('task'),
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
-  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving)
+  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving)
   :screen==='chore-form'?choreForm(domainDraft, members, householdDate(me.timezone))
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
@@ -352,7 +352,7 @@ async function loadData({ background = false } = {}) {
   if (!calendarState.anchor) calendarState.anchor = householdDate(me.timezone);
   if (view === 'budget' && !budgetMonth) budgetMonth = householdDate(me.timezone).slice(0, 7);
   const range = rangeFor(calendarState);
-  const calendarQuery = new URLSearchParams({ from: range.start, to: range.end, member: calendarState.member });
+  const calendarQuery = new URLSearchParams({ from: range.start, to: range.end, member: calendarState.member, calendar: calendarState.calendarId });
   if (!choreDay) choreDay = householdDate(me.timezone);
   if (!mealDate) mealDate = householdDate(me.timezone);
   const paths = ['/api/members', '/api/summary', ...(view === 'wall'
@@ -547,11 +547,13 @@ async function saveCalendar(path, method, fields) {
     if (response.status === 401) return expireLocalSession();
     const data = response.status === 204 ? null : await response.json();
     if (!response.ok) throw Error(data.error || 'The event could not be saved.');
+    if (path === '/api/calendars' && data?.id) calendarState.calendarId = data.id;
     if (data?.start && (method === 'POST' || ['occurrence', 'future'].includes(fields.scope))) {
       calendarState.anchor = data.start.slice(0, 10);
     }
     if (path.endsWith('/import')) document.querySelector('#calendar-import').reset();
-    message = path.endsWith('/import') ? `Imported ${data.created} events.` : 'Calendar updated.';
+    message = path.endsWith('/import') ? `Imported ${data.created} events.`
+      : path === '/api/calendars' ? 'Calendar created.' : 'Calendar updated.';
     error = '';
     calendarDraft = null;
     screen = 'calendar';
@@ -601,9 +603,9 @@ app.addEventListener('click', event => {
     return;
   }
   if ('calendarSkip' in action) {
-    const { id, title, details, start, end, allDay, assignedTo, rule, version, exceptions, timezone, category } = calendarDraft;
+    const { id, title, details, start, end, allDay, assignedTo, rule, version, exceptions, timezone, category, calendarId } = calendarDraft;
     void saveCalendar(`/api/calendar/${encodeURIComponent(id)}`, 'PUT', {
-      title, details, start, end, allDay, assignedTo: assignedTo || '', rule, timezone, category, expectedVersion: version,
+      title, details, start, end, allDay, assignedTo: assignedTo || '', rule, timezone, category, calendarId, expectedVersion: version,
       exceptions: [...new Set([...exceptions, action.calendarSkip])],
     });
     return;
@@ -629,6 +631,9 @@ app.addEventListener('change', event => {
   } else if (event.target.id === 'calendar-category') {
     calendarState.category = event.target.value;
     render();
+  } else if (event.target.id === 'calendar-collection') {
+    calendarState.calendarId = event.target.value;
+    void loadData();
   } else if (event.target.name === 'scope' && event.target.form?.id === 'calendar-event-form') {
     const form = event.target.form;
     const previousScope = calendarDraft?.scope || 'occurrence';
@@ -677,6 +682,12 @@ app.addEventListener('submit', async event => {
     event.preventDefault();
     const path = calendarDraft?.id ? `/api/calendar/${encodeURIComponent(calendarDraft.id)}` : '/api/calendar';
     void saveCalendar(path, calendarDraft?.id ? 'PUT' : 'POST', calendarFields(form));
+    return;
+  }
+  if (form.id === 'calendar-collection-form') {
+    event.preventDefault();
+    void saveCalendar('/api/calendars', 'POST', Object.fromEntries(new FormData(form)));
+    return;
   }
   if (form.id === 'calendar-import') {
     event.preventDefault();

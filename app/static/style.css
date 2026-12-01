@@ -64,6 +64,8 @@
 .calendar-event-title { display:block; font-weight:650; overflow-wrap:anywhere; }
 .calendar-event-category { display:inline-block; margin:0 0 3px; padding:1px 5px; border-radius:9px;
   color:var(--forest); background:var(--cream); font-size:.68rem; font-weight:700; }
+.calendar-event-calendar { display:inline-flex; align-items:center; gap:5px; margin:0 0 3px 5px; color:var(--muted); font-size:.68rem; }
+.calendar-event-calendar::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--calendar-color,#78937d); }
 .calendar-event .item-detail { display:block; }
 .calendar-event-compact { padding:3px 2px; font-size:.72rem; }
 .calendar-event-compact .calendar-event-category { display:none; }

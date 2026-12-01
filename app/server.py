@@ -989,7 +989,15 @@ def calendar_read(request: Request, member: str | None = None):
     user = authorized(RequestContext(request))
     require_permission(user, "calendar.read")
     query = request.query_params
-    return calendar_service.load(database.engine(DB_PATH), user, query.get("from"), query.get("to"), member)
+    return calendar_service.load(database.engine(DB_PATH), user, query.get("from"), query.get("to"), member,
+                                 query.get("calendar"))
+
+
+@app.get("/api/calendars")
+def calendars_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "calendar.read")
+    return {"calendars": calendar_service.list_calendars(database.engine(DB_PATH), user)}
 
 
 @app.get("/api/calendar/export")
@@ -1012,6 +1020,8 @@ for path, method, operation in (
     ("/{target}", "DELETE", "calendar.delete"),
 ):
     app.add_api_route("/api/calendar" + path, calendar_write, methods=[method], name=operation)
+
+app.add_api_route("/api/calendars", calendar_write, methods=["POST"], name="calendar.collection.create")
 
 
 @app.get("/api/dashboard")

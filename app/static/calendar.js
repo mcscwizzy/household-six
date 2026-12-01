@@ -45,7 +45,9 @@ export function calendarEvent(event, canEdit, compact = false, day = event.occur
   const category = CALENDAR_CATEGORIES.find(([value]) => value === (event.category || 'general'))?.[1] || 'Other';
   const badge = event.category && event.category !== 'general'
     ? `<span class="calendar-event-category" aria-hidden="true">${h(category)}</span>` : '';
-  const text = `${badge}<span class="calendar-event-title">${h(event.title)}</span>
+  const calendar = !compact && event.calendarName
+    ? `<span class="calendar-event-calendar" style="--calendar-color:${h(event.calendarColor || '#78937D')}">${h(event.calendarName)}</span>` : '';
+  const text = `${badge}${calendar}<span class="calendar-event-title">${h(event.title)}</span>
     ${compact ? '' : `<span class="item-detail">${h([clock, end && !event.allDay ? `to ${end}` : '', event.memberName].filter(Boolean).join(' '))}</span>
     ${event.details ? `<span class="item-detail">${h(event.details)}</span>` : ''}`}`;
   const style = `calendar-event calendar-color-${color}${compact ? ' calendar-event-compact' : ''}`;
@@ -62,7 +64,7 @@ function byDay(events, day) {
 }
 
 export function calendarView(data, state, members, canEdit) {
-  const { anchor, view, member, category } = state;
+  const { anchor, view, member, category, calendarId } = state;
   const { start, end } = rangeFor(state);
   const today = data?.today;
   const events = (data?.events || []).filter(event => !category || (event.category || 'general') === category);
@@ -95,6 +97,8 @@ export function calendarView(data, state, members, canEdit) {
     `<option value="${h(entry.id)}" ${entry.id === member ? 'selected' : ''}>${h(entry.display_name)}</option>`).join('');
   const categoryOptions = CALENDAR_CATEGORIES.map(([value, label]) =>
     `<option value="${value}" ${value === category ? 'selected' : ''}>${label}</option>`).join('');
+  const calendarOptions = (data?.calendars || []).map(entry =>
+    `<option value="${h(entry.id)}" ${entry.id === calendarId ? 'selected' : ''}>${h(entry.name)}</option>`).join('');
   return `<header class="greeting"><div><h1>Calendar</h1><p class="subtle">${h(data?.timezone || '')}</p></div>
     ${canEdit ? '<button class="primary" data-calendar-new>New event</button>' : ''}
   </header>
@@ -103,6 +107,7 @@ export function calendarView(data, state, members, canEdit) {
       `<button class="chip ${value === view ? 'active' : ''}" aria-pressed="${value === view}" data-calendar-view="${value}">${value}</button>`).join('')}</div>
     <label class="field">Show member<select id="calendar-member"><option value="">Everyone</option>${options}</select></label>
     <label class="field">Show category<select id="calendar-category"><option value="">All categories</option>${categoryOptions}</select></label>
+    <label class="field">Show calendar<select id="calendar-collection"><option value="">All calendars</option>${calendarOptions}</select></label>
   </div>
   <div class="calendar-controls calendar-navigation">
     <h2>${h(heading)}</h2>
@@ -125,10 +130,17 @@ export function calendarView(data, state, members, canEdit) {
       <label class="field">iCalendar file<input type="file" name="ics" accept=".ics,text/calendar" required></label>
       <button class="secondary">Import</button>
     </form>` : ''}
-  </div>`;
+  </div>
+  ${canEdit ? `<details class="card calendar-create"><summary>Add calendar</summary><form id="calendar-collection-form" class="form">
+    <label class="field">Calendar name<input name="name" maxlength="80" required></label>
+    <label class="field">Color<select name="color">
+      <option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option>
+      <option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option>
+    </select></label><button class="secondary">Create calendar</button>
+  </form></details>` : ''}`;
 }
 
-export function calendarForm(event, memberList, day, skippedDay, allDay) {
+export function calendarForm(event, memberList, day, skippedDay, allDay, calendarList = [], selectedCalendar = '') {
   const input = allDay ? 'date' : 'datetime-local';
   const defaultStart = allDay ? day : `${day}T09:00`;
   const defaultEnd = allDay ? shiftDay(day, 1) : `${day}T10:00`;
@@ -159,6 +171,8 @@ export function calendarForm(event, memberList, day, skippedDay, allDay) {
     <label class="field">Notes<textarea name="details" maxlength="1000">${h(event?.details)}</textarea></label>
     <label class="field">Category<select name="category">
       ${CALENDAR_CATEGORIES.map(([value, label]) => `<option value="${value}" ${value === (event?.category || 'general') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label class="field">Calendar<select name="calendarId">
+      ${calendarList.map(entry => `<option value="${h(entry.id)}" ${entry.id === (event?.calendarId || selectedCalendar || calendarList.find(item => item.isDefault)?.id) ? 'selected' : ''}>${h(entry.name)}</option>`).join('')}</select></label>
     <label class="calendar-checkbox"><input type="checkbox" name="allDay" ${allDay ? 'checked' : ''}> All-day event</label>
     <label class="field">Start<input type="${input}" name="start" value="${h(format(startValue, defaultStart))}" required></label>
     <label class="field">${allDay ? 'End date (exclusive)' : 'End'}<input type="${input}" name="end" value="${h(format(endValue, defaultEnd))}" required></label>

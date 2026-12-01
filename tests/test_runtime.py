@@ -281,6 +281,37 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(titles.count("Practice moved"), 1)
         self.assertEqual(titles.count("Family practice"), 2)
 
+    def test_calendar_collections_are_adult_managed_and_household_scoped(self):
+        owner, child = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        self.assertEqual(self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child",
+            "role": "child", "password": password,
+        })[0], 201)
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, calendars = self.request(child, "/api/calendars")
+        self.assertEqual([item["name"] for item in calendars["calendars"]], ["Family"])
+        self.assertEqual(self.request(child, "/api/calendars", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "name": "Child calendar",
+            "color": "#54768C",
+        })[0], 403)
+
+        status, school = self.request(owner, "/api/calendars", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "name": "School",
+            "color": "#54768C",
+        })
+        self.assertEqual((status, school["name"]), (201, "School"))
+        event_status, event = self.request(owner, "/api/calendar", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Concert",
+            "start": "2027-05-01", "end": "2027-05-02", "allDay": True,
+            "calendarId": school["id"],
+        })
+        self.assertEqual((event_status, event["calendarName"]), (201, "School"))
+        _, filtered = self.request(owner, f"/api/calendar?from=2027-05-01&to=2027-05-02&calendar={school['id']}")
+        self.assertEqual([item["id"] for item in filtered["events"]], [event["id"]])
+        self.assertEqual(self.request(child, "/api/calendar?from=2027-05-01&to=2027-05-02&calendar=foreign-id")[0], 404)
+
     def test_calendar_series_and_exchange(self):
         owner = self.client()
         csrf = self.setup_owner(owner)["csrf"]

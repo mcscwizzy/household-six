@@ -102,15 +102,24 @@ for (const engine of [chromium, webkit]) {
 
   await page.emulateMedia({ colorScheme: 'light' });
   await page.locator('button[data-nav=calendar]:visible').click();
+  const calendarName = `School ${engine.name()}`;
+  await page.getByText('Add calendar', { exact: true }).click();
+  await page.getByLabel('Calendar name').fill(calendarName);
+  await page.getByRole('button', { name: 'Create calendar' }).click();
+  await page.locator('#calendar-collection').selectOption({ label: calendarName });
   await page.getByRole('button', { name: 'New event' }).click();
   const eventTitle = `Library visit ${engine.name()}`;
   await page.getByLabel('Event title').fill(eventTitle);
   await page.getByLabel('Category').selectOption('school');
+  await page.getByLabel('Calendar').selectOption({ label: calendarName });
   await page.getByLabel('Repeat').selectOption('weekly');
   await page.getByRole('button', { name: 'Save event' }).click();
   await page.getByRole('button', { name: eventTitle, exact: true }).first().waitFor();
   await page.getByRole('button', { name: 'agenda', exact: true }).click();
   await page.locator('.calendar-event-category').filter({ hasText: 'School' }).first().waitFor();
+  await page.locator('.calendar-event-calendar').filter({ hasText: calendarName }).first().waitFor();
+  await page.locator('#calendar-collection').selectOption({ label: calendarName });
+  await page.getByRole('button', { name: new RegExp(eventTitle) }).first().waitFor();
   await page.getByRole('button', { name: 'month', exact: true }).click();
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });

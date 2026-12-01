@@ -31,7 +31,9 @@ class DocumentsTest(unittest.TestCase):
                       ('display','home','display','unused','Display','display'),
                       ('foreign','other','foreign','unused','Foreign','owner')""")
             con.exec_driver_sql("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('event','home','event','School meeting','owner')")
-            con.exec_driver_sql("INSERT INTO calendar_events(item_id,household_id,starts_at,ends_at,all_day) VALUES('event','home','2026-12-01','2026-12-01',1)")
+            con.exec_driver_sql("""INSERT INTO calendar_events(item_id,household_id,starts_at,ends_at,all_day,calendar_id)
+                VALUES('event','home','2026-12-01','2026-12-01',1,
+                    (SELECT id FROM calendars WHERE household_id='home' AND is_default=1))""")
             con.exec_driver_sql("""INSERT INTO vehicles(id,household_id,make,model,year,fuel)
                 VALUES('car','home','Toyota','Prius',2022,'hybrid')""")
 

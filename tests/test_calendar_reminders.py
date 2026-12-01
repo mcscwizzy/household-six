@@ -304,7 +304,7 @@ class CalendarEventRemindersTest(unittest.TestCase):
             with engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 settings.attributes["connection"] = connection
-                command.upgrade(settings, "038_calendar_occurrence_overrides")
+                command.upgrade(settings, "039_calendar_event_categories")
                 connection.commit()
             with engine.begin() as connection:
                 connection.exec_driver_sql("INSERT INTO households(id,name) VALUES('home','Home')")
@@ -316,12 +316,84 @@ class CalendarEventRemindersTest(unittest.TestCase):
                     VALUES('old-event','home','2026-12-01','2026-12-02',1)""")
             database.migrate(path)
             with engine.connect() as connection:
-                migrated = connection.exec_driver_sql("""SELECT i.id,i.title,c.category FROM items i
-                    JOIN calendar_events c ON c.item_id=i.id WHERE i.id='old-event'""").mappings().one()
-            self.assertEqual(dict(migrated), {"id": "old-event", "title": "Anniversary", "category": "general"})
+                migrated = connection.exec_driver_sql("""SELECT i.id,i.title,c.category,c.calendar_id,k.name AS calendar_name
+                    FROM items i JOIN calendar_events c ON c.item_id=i.id
+                    JOIN calendars k ON k.id=c.calendar_id AND k.household_id=c.household_id
+                    WHERE i.id='old-event'""").mappings().one()
+            self.assertEqual((migrated["id"], migrated["title"], migrated["category"], migrated["calendar_name"]),
+                             ("old-event", "Anniversary", "general", "Family"))
+            self.assertTrue(migrated["calendar_id"])
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.downgrade(settings, "039_calendar_event_categories")
+                connection.commit()
+            with engine.connect() as connection:
+                columns = {item["name"] for item in connection.exec_driver_sql("PRAGMA table_info(calendar_events)").mappings()}
+                self.assertNotIn("calendar_id", columns)
+                self.assertEqual(connection.exec_driver_sql("SELECT title FROM items WHERE id='old-event'").scalar_one(),
+                                 "Anniversary")
+                self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM schema_migrations WHERE version=40").scalar_one(), 0)
         finally:
             database.engine.cache_clear()
             temp.cleanup()
+
+    def test_calendars_are_household_scoped_and_events_can_be_assigned(self):
+        family = self.calendar.list_calendars(self.engine, self.actor())
+        foreign = self.calendar.list_calendars(self.engine, self.actor("foreign"))
+        self.assertEqual([item["name"] for item in family], ["Family"])
+        self.assertEqual([item["name"] for item in foreign], ["Family"])
+        self.assertNotEqual(family[0]["id"], foreign[0]["id"])
+
+        _, school, _ = self.calendar.write(self.engine, self.actor(), "calendar.collection.create", None,
+                                           self.mutation(83, name="School", color="#54768C"))
+        _, replayed_school, _ = self.calendar.write(self.engine, self.actor(), "calendar.collection.create", None,
+                                                   self.mutation(83, name="School", color="#54768C"))
+        self.assertEqual(replayed_school, school)
+        with self.assertRaises(self.calendar.DomainError) as duplicate:
+            self.calendar.write(self.engine, self.actor(), "calendar.collection.create", None,
+                                self.mutation(87, name="school", color="#54768C"))
+        self.assertEqual(duplicate.exception.status, 409)
+        for suffix, payload in ((89, {"name": "Bad color", "color": "red"}),
+                                 (90, {"name": "Unknown field", "color": "#54768C", "role": "owner"})):
+            with self.assertRaises(self.calendar.DomainError) as malformed:
+                self.calendar.write(self.engine, self.actor(), "calendar.collection.create", None,
+                                    self.mutation(suffix, **payload))
+            self.assertEqual(malformed.exception.status, 422)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            84, title="First day", details="", start="2027-08-23", end="2027-08-24", allDay=True,
+            assignedTo="", timezone="America/Chicago", calendarId=school["id"]))
+        self.assertEqual((event["calendarId"], event["calendarName"]), (school["id"], "School"))
+        filtered = self.calendar.load(self.engine, self.actor(), "2027-08-23", "2027-08-24", calendar_id=school["id"])
+        self.assertEqual([item["title"] for item in filtered["events"]], ["First day"])
+        self.assertEqual([item["name"] for item in filtered["calendars"]], ["Family", "School"])
+        with self.assertRaises(self.calendar.DomainError) as hidden:
+            self.calendar.load(self.engine, self.actor("foreign"), "2027-08-23", "2027-08-24", calendar_id=school["id"])
+        self.assertEqual(hidden.exception.status, 404)
+
+        external = "\r\n".join(("BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:calendar-name-test",
+            "SUMMARY:School concert", "DTSTART;VALUE=DATE:20270824", "DTEND;VALUE=DATE:20270825",
+            "X-HOUSEHOLD-SIX-CALENDAR:School", "END:VEVENT", "END:VCALENDAR", ""))
+        _, imported, _ = self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                             self.mutation(88, ics=external))
+        self.assertEqual(imported["created"], 1)
+        imported_event = next(item for item in self.calendar.load(self.engine, self.actor(), "2027-08-24", "2027-08-25")["events"]
+                              if item["title"] == "School concert")
+        self.assertEqual(imported_event["calendarId"], school["id"])
+
+        exported = self.calendar.Calendar.from_ical(self.calendar.export_ics(self.engine, self.actor()))
+        exported_school = next(item for item in exported.walk("VEVENT") if str(item.get("SUMMARY")) == "First day")
+        self.assertEqual(str(exported_school.get("X-HOUSEHOLD-SIX-CALENDAR")), "School")
+
+        with self.assertRaises(self.calendar.DomainError) as rejected:
+            self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+                85, title="Foreign calendar event", details="", start="2027-08-23", end="2027-08-24",
+                allDay=True, assignedTo="", timezone="America/Chicago", calendarId=foreign[0]["id"]))
+        self.assertEqual(rejected.exception.status, 422)
+        with self.assertRaises(self.calendar.DomainError) as denied:
+            self.calendar.write(self.engine, self.actor("child"), "calendar.collection.create", None,
+                                self.mutation(86, name="Children", color="#9B6B72"))
+        self.assertEqual(denied.exception.status, 403)
 
     def test_same_imported_uid_is_household_scoped(self):
         ics = "\r\n".join((
