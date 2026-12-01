@@ -198,6 +198,23 @@ button:disabled { opacity:.65; cursor:default; }
 .document-description { margin:0; overflow-wrap:anywhere; }
 .document-pdf { margin:0; }
 @media(max-width:650px) { .document-search { grid-template-columns:minmax(0,1fr); } }
+.photo-search { display:grid; grid-template-columns:minmax(0,2fr) minmax(140px,1fr) auto auto; align-items:end; gap:12px; margin-bottom:16px; }
+.photo-form { min-width:0; margin-bottom:14px; }
+.photo-form .field, .photo-form input, .photo-form select, .photo-form textarea { min-width:0; }
+.photo-list { margin-top:24px; }
+.photo-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr)); gap:14px; }
+.photo-card { min-width:0; overflow:hidden; }
+.photo-thumbnail { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:10px; background:var(--cream); }
+.photo-caption { min-width:0; padding-top:10px; overflow-wrap:anywhere; }
+.photo-caption .actions { margin-top:7px; }
+.wall-photo-card { min-width:0; }
+.wall-photo-card h2 { font-size:clamp(1rem,1.7vw,1.45rem); margin-top:0; }
+.wall-photo-stage { display:grid; place-items:center; min-height:140px; }
+.wall-photo-stage figure { grid-area:1/1; width:100%; margin:0; text-align:center; }
+.wall-photo-stage figure[hidden] { display:none; }
+.wall-photo-stage img { display:block; width:100%; max-height:min(58vh,680px); object-fit:contain; border-radius:10px; background:var(--cream); }
+.wall-photo-stage figcaption { color:var(--muted); padding:8px 4px 0; overflow-wrap:anywhere; }
+@media(max-width:650px) { .photo-search { grid-template-columns:minmax(0,1fr); } }
 .allowance-record h2 { margin:0; font-size:1.1rem; }
 .invitation-claim { margin-top:18px; padding:16px; }
 .invitation-claim summary { cursor:pointer; color:var(--forest); font-weight:700; }

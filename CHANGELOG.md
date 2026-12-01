@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added additive migration 035 for local household photo albums and slideshow preferences. Adults can upload PNG/JPEG/WebP originals with locally generated bounded JPEG thumbnails, captions, albums, favorites, household/adult access and explicit per-photo approval for wall display. Child accounts can read household-visible photos; display sessions see only explicitly approved household photos. Added authenticated no-store image routes, versioned slideshow interval/order settings, a responsive photo library, random/sequential wall playback and backup/restore integrity checks for originals and thumbnails. Optional video uploads and physical iPhone acceptance remain open.
 - Added migration 034 and adult-managed shared wall-display preferences. Households can choose the existing display widgets, clock/calendar overlays, scheduled display hours, quiet hours and a clock screensaver. Preferences are versioned and shared across sessions; display sessions remain read-only. The wall response omits reward balances and shopping summaries.
 - Added migration 033 for optional daily devotional plan reminders. Reminders follow household-local time, deliver generic text through the durable SQLite scheduler, honor reading progress, stop after the final plan day, go to active non-display members for family plans, and stay with the author for private plans. Existing plans migrate with reminders off.
 - Added in-place reading-plan editing for title, start date, visibility and 1–365 reading days. Edits retain existing day IDs, private notes, progress and reminder settings; shortening a plan cannot remove a day with saved notes or progress.
@@ -50,4 +51,4 @@
 - Bound document-upload mutation receipts to the SHA-256 of the file bytes, so reusing an upload operation ID with altered content returns a conflict.
 - Expanded Chromium/WebKit UI coverage for account administration, invitations, managed child switching, property-care screens, responsive widths and signed-out offline reload. Added the new app module to the versioned PWA shell cache.
 - Added migration 015 for household-scoped budget records, with exact integer-cent storage, scoped HTTP routes, export cache restrictions and adult-only authorization.
-- Kept the v1.0 release candidate unprepared: photos, automatic reminder sources for routine schedules, provider integrations and other feature gaps remain. Physical NAS/iPhone acceptance remains outstanding; no verification is claimed.
+- Kept the v1.0 release candidate unprepared: at that earlier point photos, automatic reminder sources for routine schedules, provider integrations and other feature gaps remained. Migration 035 adds photo albums and slideshows; optional video and physical NAS/iPhone acceptance remain outstanding.

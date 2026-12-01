@@ -37,6 +37,7 @@ Authenticated reads use `GET`. Writes use a session, CSRF token and a canonical 
 | Habits and allowance | `GET/POST /api/habits`, `PUT/DELETE /api/habits/{id}`, `POST /api/habits/{id}/check`, `GET/POST /api/allowance` |
 | Six | `GET/POST /api/six`, `POST /api/six/{id}/decision` |
 | Documents | `GET /api/documents`, `POST /api/documents/search`, `GET /api/documents/targets`, `POST /api/documents`, `PUT/DELETE /api/documents/{id}`, `GET /api/documents/{id}/preview`, `GET /api/documents/{id}/download` |
+| Photos | `GET /api/photos`, `POST /api/photos/search`, `GET /api/photos/display`, `POST /api/photos`, `PUT/DELETE /api/photos/{id}`, `PUT /api/photos/preferences`, `GET /api/photos/{id}/thumbnail`, `GET /api/photos/{id}/image` |
 | Emergency | `GET/POST /api/emergency`, `PUT/DELETE /api/emergency/{id}` |
 
 Document reads and file delivery authorize each record against the active household and access scope. Upload metadata is supplied in the bounded request body rather than query parameters; the file bytes are not multipart parsed or processed by a document renderer. Image preview is authenticated and sandboxed; PDF responses are attachments. The original `/api/items` endpoints are retained for compatible alpha clients. This is not a stable third-party integration contract.

@@ -898,6 +898,73 @@ for (const engine of [chromium, webkit]) {
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-documents.png`, fullPage: true });
   screenshots.push(`${engine.name()}-documents.png`);
 
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=photos]:visible').click();
+  await page.getByRole('heading', { name: 'Photos', exact: true }).waitFor();
+  const photoCaption = `Family park ${engine.name()}`;
+  await page.locator('#photo-upload input[name=files]').setInputFiles({
+    name: `family-${engine.name()}.png`, mimeType: 'image/png', buffer: householdPreviewPng(),
+  });
+  await page.locator('#photo-upload input[name=album]').fill(`Family ${engine.name()}`);
+  await page.locator('#photo-upload input[name=caption]').fill(photoCaption);
+  await page.locator('#photo-upload input[name=displayAllowed]').check();
+  await page.getByRole('button', { name: 'Upload photos' }).click();
+  await page.getByText('Photo uploaded.').waitFor();
+  const savedPhoto = page.locator('article.photo-card').filter({ hasText: photoCaption });
+  await savedPhoto.getByText('Display approved', { exact: true }).waitFor();
+  await savedPhoto.getByText('Edit photo', { exact: true }).click();
+  await savedPhoto.locator('form[data-photo-edit] input[name=favorite]').check();
+  await savedPhoto.locator('form[data-photo-edit]').getByRole('button', { name: 'Save photo details' }).click();
+  await page.getByText('Photo details saved.').waitFor();
+  const slideshowSettings = page.locator('#photo-preferences-form');
+  await slideshowSettings.getByLabel('Slide interval in seconds').fill('5');
+  await slideshowSettings.getByLabel('Playback order').selectOption('random');
+  await slideshowSettings.getByRole('button', { name: 'Save slideshow settings' }).click();
+  await page.getByText('Slideshow settings saved.').waitFor();
+  await page.locator('#photo-search input[name=q]').fill(photoCaption);
+  const photoSearch = page.waitForResponse(response => response.url().endsWith('/api/photos/search')
+    && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Search photos' }).click();
+  assert.equal((await photoSearch).status(), 200);
+  await savedPhoto.getByText(photoCaption, { exact: true }).waitFor();
+  await page.locator('#photo-search input[name=q]').fill('');
+  const allPhotos = page.waitForResponse(response => response.url().endsWith('/api/photos/search')
+    && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Search photos' }).click();
+  assert.equal((await allPhotos).status(), 200);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} photo album overflows at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-photos.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-photos.png`);
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=settings]:visible').click();
+  const photoWallSettings = page.locator('#wall-display-preferences-form');
+  await photoWallSettings.getByLabel('Family photos').check();
+  const enablePhotos = page.waitForResponse(response => response.url().endsWith('/api/dashboard/display-preferences')
+    && response.request().method() === 'PUT');
+  await photoWallSettings.getByRole('button', { name: 'Save display settings' }).click();
+  assert.equal((await enablePhotos).status(), 200);
+  await page.getByText('Household display settings saved.').waitFor();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=wall]:visible').click();
+  await page.getByRole('heading', { name: 'Family photos', exact: true }).waitFor();
+  await page.locator('.wall-photo-stage img').first().waitFor();
+  await page.waitForFunction(() => document.querySelector('.wall-photo-stage img')?.naturalWidth > 0);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    for (const height of [900, 430]) {
+      await page.setViewportSize({ width, height });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `${engine.name()} wall photos overflow at ${width}x${height}px`);
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-wall-photos.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-wall-photos.png`);
+
   await page.reload();
   await page.locator('.shell').waitFor();
   await page.locator('button[data-nav=more]:visible').click();

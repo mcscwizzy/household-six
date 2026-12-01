@@ -18,10 +18,12 @@ import { devotionalView, planDayField } from './devotional.js';
 import { emergencyView } from './emergency.js';
 import { documentsView } from './documents.js';
 import { notificationsView } from './notifications.js';
+import { createThumbnail, photosView, startPhotoSlideshow } from './photos.js';
 const $=s=>document.querySelector(s);const app=$('#app');
 const SIGNED_OUT = 'hs-explicit-signout';
 const documentUploadRequests = new WeakMap();
-const modules={today:['Today','☀️'],calendar:['Calendar','▦'],tasks:['Chores','✓'],meals:['Meals','♨'],more:['More','⌘'],shopping:['Shopping lists','🛒'],recipes:['Recipes','🍲'],inventory:['Pantry & freezer','🥕'],rewards:['Rewards','⭐'],announcements:['Announcements','📌'],habits:['Habits','◉'],allowance:['Allowance','$'],budget:['Budget','💵'],maintenance:['Maintenance','⌂'],vehicles:['Vehicles','🚗'],devotional:['Devotional & prayer','✦'],emergency:['Emergency information','⚕'],documents:['Documents','▧'],notifications:['Reminders & notifications','🔔']};
+const photoUploadRequests = new WeakMap();
+const modules={today:['Today','☀️'],calendar:['Calendar','▦'],tasks:['Chores','✓'],meals:['Meals','♨'],more:['More','⌘'],shopping:['Shopping lists','🛒'],recipes:['Recipes','🍲'],inventory:['Pantry & freezer','🥕'],rewards:['Rewards','⭐'],announcements:['Announcements','📌'],habits:['Habits','◉'],allowance:['Allowance','$'],budget:['Budget','💵'],maintenance:['Maintenance','⌂'],vehicles:['Vehicles','🚗'],devotional:['Devotional & prayer','✦'],emergency:['Emergency information','⚕'],documents:['Documents','▧'],photos:['Photos','▧'],notifications:['Reminders & notifications','🔔']};
 let me=null,csrf='',screen='today',members=[],items=[],message='',error='',offline=false,authState='signed-out',live=null,quickOpen=false;
 let shoppingData = null;
 let shoppingList = 'default';
@@ -76,6 +78,12 @@ let documentData = null;
 let documentTargets = [];
 let documentQuery = '';
 let documentCategory = '';
+let photoData = null;
+let wallPhotoData = null;
+let photoQuery = '';
+let photoAlbum = '';
+let photoFavoritesOnly = false;
+let wallSlideshowTimer = null;
 let notificationsData = null;
 let choreStepSaving = false;
 let routineOrderEditing = false;
@@ -103,6 +111,13 @@ function resetPrivateViews() {
   documentTargets = [];
   documentQuery = '';
   documentCategory = '';
+  photoData = null;
+  wallPhotoData = null;
+  photoQuery = '';
+  photoAlbum = '';
+  photoFavoritesOnly = false;
+  clearInterval(wallSlideshowTimer);
+  wallSlideshowTimer = null;
   notificationsData = null;
   choreStepSaving = false;
   routineOrderEditing = false;
@@ -172,6 +187,11 @@ function formHasDraft(){
   }
   if (screen === 'emergency' && document.activeElement?.closest('.emergency-form')) return true;
   if (screen === 'documents' && document.activeElement?.closest('.document-form')) return true;
+  if (screen === 'photos') {
+    const photoForms = [...document.querySelectorAll('.photo-form')];
+    if (document.activeElement?.closest('.photo-form') || photoForms.some(changedFromDefault)
+        || [...document.querySelectorAll('#photo-upload input[type=file]')].some(input => input.files?.length)) return true;
+  }
   if (['members', 'settings'].includes(screen)) {
     const accountForms = 'form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#member-form,#invitation-form,#managed-child-form,#parent-pin-form,#wall-display-preferences-form';
     if (document.activeElement?.closest(accountForms)) return true;
@@ -187,13 +207,13 @@ if(!screen.startsWith('new:'))return false;const form=$('#item-form');return !!f
 function setNotice(text,isError=false){message=isError?'':text;error=isError?text:'';render()}
 async function api(path,options={}){const headers={'Content-Type':'application/json',...(options.headers||{})};if(options.method&&options.method!=='GET'&&csrf)headers['X-CSRF-Token']=csrf;return fetch(path,{...options,headers,credentials:'same-origin'})}
 function navButton(id,side=false){const [name,icon]=modules[id];return `<button class="${side?'side-button':'nav-item'} ${screen===id?'active':''}" data-nav="${id}">${side?`<span>${icon}</span><span>${name}</span>`:`<span class="nav-icon">${icon}</span><span>${name==='Shopping lists'?'Lists':name}</span>`}</button>`}
-function shell(content){return `<div class="shell"><aside class="side"><div class="side-brand"><img src="/logo.svg" alt=""><span>Household Six</span></div>${['today','calendar','tasks','meals','more'].map(x=>navButton(x,true)).join('')}<div class="side-spacer"></div><button class="side-button" data-action="theme">◐ <span>Appearance</span></button></aside><header class="topbar"><div class="brand"><img src="/logo.svg" alt=""><span>Household Six</span></div><div class="top-actions"><span class="connection ${offline?'offline':''}">${authState==='offline-authorized'?'Offline authorized · changes pending':'● Local & private'}</span><button class="theme" data-action="theme" aria-label="Toggle appearance">◐</button></div></header><main class="main">${message?`<div class="notice">${esc(message)}</div>`:''}${error?`<div class="notice error">${esc(error)}</div>`:''}${content}<p class="footer-note">Your household. Your hardware. Your data.</p></main><nav class="bottom-nav" aria-label="Main navigation">${['today','calendar','tasks','meals','more'].map(x=>navButton(x)).join('')}</nav>${!['shopping','calendar','calendar-form','chore-form','reward-form','rewards','meal-form','recipe-form','meals','recipes','six','inventory','inventory-form','announcement-form','announcements','habit-form','habits','allowance','budget','budget-bill-form','budget-goal-form','maintenance','maintenance-form','vehicles','vehicle-form','vehicle-service-form','documents','devotional','emergency'].includes(screen)&&canCreateKind(screen==='tasks'?'task':screen==='events'?'event':screen)?'<button class="quick" data-action="add" aria-label="Add item">+</button>':''}${quickOpen?quickMenu():''}</div>`}
+function shell(content){return `<div class="shell"><aside class="side"><div class="side-brand"><img src="/logo.svg" alt=""><span>Household Six</span></div>${['today','calendar','tasks','meals','more'].map(x=>navButton(x,true)).join('')}<div class="side-spacer"></div><button class="side-button" data-action="theme">◐ <span>Appearance</span></button></aside><header class="topbar"><div class="brand"><img src="/logo.svg" alt=""><span>Household Six</span></div><div class="top-actions"><span class="connection ${offline?'offline':''}">${authState==='offline-authorized'?'Offline authorized · changes pending':'● Local & private'}</span><button class="theme" data-action="theme" aria-label="Toggle appearance">◐</button></div></header><main class="main">${message?`<div class="notice">${esc(message)}</div>`:''}${error?`<div class="notice error">${esc(error)}</div>`:''}${content}<p class="footer-note">Your household. Your hardware. Your data.</p></main><nav class="bottom-nav" aria-label="Main navigation">${['today','calendar','tasks','meals','more'].map(x=>navButton(x)).join('')}</nav>${!['shopping','calendar','calendar-form','chore-form','reward-form','rewards','meal-form','recipe-form','meals','recipes','six','inventory','inventory-form','announcement-form','announcements','habit-form','habits','allowance','budget','budget-bill-form','budget-goal-form','maintenance','maintenance-form','vehicles','vehicle-form','vehicle-service-form','documents','photos','devotional','emergency'].includes(screen)&&canCreateKind(screen==='tasks'?'task':screen==='events'?'event':screen)?'<button class="quick" data-action="add" aria-label="Add item">+</button>':''}${quickOpen?quickMenu():''}</div>`}
 function memberChips(balances){return `<div class="member-row">${balances.map(m=>`<div class="member"><span class="avatar color-${avatarColor(m.color)}">${esc(m.display_name.slice(0,1).toUpperCase())}</span>${esc(m.display_name)}${` · ${m.points} pts`}</div>`).join('')}</div>`}
 function avatarColor(color){return ({'#233C32':'forest','#78937D':'sage','#C69A5D':'gold','#54768C':'blue','#9B6B72':'rose','#7B6C9B':'violet'})[color]||'sage'}
 function canCreateKind(kind){if(!me||me.role==='display')return false;if(['owner','admin','adult'].includes(me.role))return true;return me.role==='child'&&['task','shopping'].includes(kind)}
 function quickMenu(){const choices=[['task','Task'],['chore','Chore'],['event','Calendar event'],['shopping','Shopping item'],['meal','Meal'],['inventory','Inventory item'],['recipe','Recipe'],['reward','Reward'],['announcement','Announcement']].filter(([kind])=>canCreateKind(kind === 'chore' ? 'event' : kind));return `<div class="quick-menu card" role="group" aria-label="Quick add">${choices.map(([kind,label])=>`<button class="quick-choice" data-new-kind="${kind}">${label}</button>`).join('')}</div>`}
 function itemCard(item){const who=item.assigned_name||members.find(m=>m.id===item.assigned_to)?.display_name;const completable=['task','shopping'].includes(item.kind);const label={event:'Scheduled',meal:'Planned',inventory:'In stock',recipe:'Saved',reward:'Available',announcement:'Posted'}[item.kind]||'Saved';const control=me.role==='display'?`<span class="badge">${item.completed?'Done':'Read only'}</span>`:completable?`<button class="check ${item.completed?'done':''}" data-complete="${esc(item.id)}" aria-label="${item.completed?'Completed':'Complete'} ${esc(item.title)}">${item.completed?'✓':''}</button>`:`<span class="badge">${item.completed?'Done':label}</span>`;return `<article class="card row item-card ${item.completed?'completed':''}">${control}<div class="item-main"><div class="item-title">${esc(item.title)}</div><div class="item-detail">${esc(item.details||item.due_at||'')}${who?' · '+esc(who):''}</div></div>${item.value?`<span class="badge">⭐ ${item.value}</span>`:''}</article>`}
-function moreView(){const tiles=['shopping','recipes','inventory','rewards','announcements',...(me.role === 'display' ? [] : ['habits','allowance','devotional','documents','notifications']),...(['owner','admin','adult'].includes(me.role)?['budget','maintenance','vehicles','emergency']:[])];return `<div class="greeting"><div><div class="eyebrow">Your family toolkit</div><h1>More</h1><div class="subtle">Everything the household shares.</div></div></div><div class="more-grid">${tiles.map(id=>`<button class="card more-tile" data-nav="${id}"><span class="tile-icon">${modules[id][1]}</span><strong>${modules[id][0]}</strong><span class="item-detail">Open shared ${modules[id][0].toLowerCase()}</span></button>`).join('')}${['owner','admin','adult'].includes(me.role)?'<button class="card more-tile" data-nav="six"><span class="tile-icon">✦</span><strong>Six</strong><span class="item-detail">Local assistant</span></button>':''}<button class="card more-tile" data-nav="members"><span class="tile-icon">👨‍👩‍👧</span><strong>Members</strong><span class="item-detail">Household profiles</span></button><button class="card more-tile" data-nav="wall"><span class="tile-icon">▦</span><strong>Household display</strong><span class="item-detail">Clock and family schedule</span></button><button class="card more-tile" data-nav="settings"><span class="tile-icon">⚙️</span><strong>Settings</strong><span class="item-detail">Account and privacy</span></button></div>`}
+function moreView(){const tiles=['shopping','recipes','inventory','rewards','announcements',...(me.role === 'display' ? [] : ['photos','habits','allowance','devotional','documents','notifications']),...(['owner','admin','adult'].includes(me.role)?['budget','maintenance','vehicles','emergency']:[])];return `<div class="greeting"><div><div class="eyebrow">Your family toolkit</div><h1>More</h1><div class="subtle">Everything the household shares.</div></div></div><div class="more-grid">${tiles.map(id=>`<button class="card more-tile" data-nav="${id}"><span class="tile-icon">${modules[id][1]}</span><strong>${modules[id][0]}</strong><span class="item-detail">Open shared ${modules[id][0].toLowerCase()}</span></button>`).join('')}${['owner','admin','adult'].includes(me.role)?'<button class="card more-tile" data-nav="six"><span class="tile-icon">✦</span><strong>Six</strong><span class="item-detail">Local assistant</span></button>':''}<button class="card more-tile" data-nav="members"><span class="tile-icon">👨‍👩‍👧</span><strong>Members</strong><span class="item-detail">Household profiles</span></button><button class="card more-tile" data-nav="wall"><span class="tile-icon">▦</span><strong>Household display</strong><span class="item-detail">Clock and family schedule</span></button><button class="card more-tile" data-nav="settings"><span class="tile-icon">⚙️</span><strong>Settings</strong><span class="item-detail">Account and privacy</span></button></div>`}
 function formView(kind){const label={task:'Task',event:'Calendar event',shopping:'Shopping item',meal:'Meal',inventory:'Inventory item',recipe:'Recipe',reward:'Reward',announcement:'Announcement'}[kind]||'Item';return `<div class="greeting"><div><div class="eyebrow">${esc(me.household)}</div><h1>Add ${label.toLowerCase()}</h1><div class="subtle">Your change is saved to your household server.</div></div></div><form class="card form-card form" id="item-form"><label class="field">Title<input name="title" maxlength="120" required autofocus placeholder="${kind==='shopping'?'e.g. Milk':'What would you like to add?'}"></label><label class="field">Notes<textarea name="details" maxlength="1000" placeholder="Add a helpful note (optional)"></textarea></label>${['task','event','meal','inventory'].includes(kind)?`<label class="field">${kind==='event'?'Date and time':'Date'}<input name="dueAt" type="${kind==='event'?'datetime-local':'date'}"></label>`:''}${kind==='task'&&me.role!=='child'?`<label class="field">Assign to<select name="assignedTo"><option value="">Anyone</option>${members.map(m=>`<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('')}</select></label><label class="field">Points for completion<input type="number" name="points" min="0" max="10000" value="0"></label>`:''}<div class="actions"><button class="primary" type="submit">Save ${label.toLowerCase()}</button><button class="secondary" type="button" data-nav="${kind==='event'?'calendar':kind==='task'?'tasks':'more'}">Cancel</button></div></form>`}
 function avatarChoices(selected='person'){const options={person:'Person',fox:'Fox',bear:'Bear',rabbit:'Rabbit',sun:'Sun',leaf:'Leaf',star:'Star'};return Object.entries(options).map(([id,label])=>`<option value="${id}" ${id===selected?'selected':''}>${label}</option>`).join('')}
 function memberProfileForm(member){return `<form class="card form" data-profile-id="${esc(member.id)}"><label class="field">Name<input name="displayName" maxlength="70" value="${esc(member.display_name)}" required></label><label class="field">Member color<select name="color">${[['#78937D','Sage'],['#233C32','Forest'],['#C69A5D','Gold'],['#54768C','Blue'],['#9B6B72','Rose'],['#7B6C9B','Violet']].map(([value,label])=>`<option value="${value}" ${member.color===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="field">Avatar<select name="avatar">${avatarChoices(member.avatar_key)}</select></label><button class="secondary">Save profile</button></form>`}
@@ -224,7 +244,7 @@ function settingsView(){
   const visible=new Set(dashboardPreferences?.visibleSections||TODAY_SECTIONS);
   const display=wallDisplayPreferences||{enabledWidgets:['appointments','chores','meals','announcements'],showClock:true,showCalendar:true,screensaverEnabled:true,displayStart:null,displayEnd:null,quietStart:null,quietEnd:null,version:0};
   const displayAdmin=['owner','admin','adult'].includes(me.role);
-  const widgets=[['appointments','Appointments'],['chores','Chores'],['meals','Meals'],['announcements','Pinned announcements']];
+  const widgets=[['appointments','Appointments'],['chores','Chores'],['meals','Meals'],['announcements','Pinned announcements'],['photos','Family photos']];
   const wallSettings=displayAdmin?`<form id="wall-display-preferences-form" class="card form"><h2>Household display</h2>
     <p class="item-detail">Choose what appears on the shared display. Time ranges use ${esc(me.timezone)}. During quiet hours or outside display hours, the display shows only the selected clock and calendar overlays.</p>
     <fieldset class="form"><legend>Dashboard widgets</legend>${widgets.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="enabledWidgets" value="${esc(id)}" ${(display.enabledWidgets||[]).includes(id)?'checked':''}> ${label}</label>`).join('')}</fieldset>
@@ -239,8 +259,15 @@ function settingsView(){
 function render(){if(!me){renderAuth();return}
   if (screen === 'wall') {
     renderedScreen = 'wall';
-    const next = wallView(dashboardData, announcementData, me.household, me.timezone);
-    if (next !== renderedMarkup) app.innerHTML = next;
+    const next = wallView(dashboardData, announcementData, me.household, me.timezone, new Date(), wallPhotoData);
+    if (next !== renderedMarkup) {
+      clearInterval(wallSlideshowTimer);
+      wallSlideshowTimer = null;
+      app.innerHTML = next;
+      const stage = app.querySelector('.wall-photo-stage');
+      if (stage) wallSlideshowTimer = startPhotoSlideshow(stage,
+        Number(stage.dataset.photoInterval), stage.dataset.photoOrder);
+    }
     renderedMarkup = next;
     return;
   }
@@ -267,6 +294,7 @@ function render(){if(!me){renderAuth();return}
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
   :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
   :screen==='documents'?documentsView(documentData,documentTargets,['owner','admin','adult'].includes(me.role),documentQuery,documentCategory)
+  :screen==='photos'?photosView(photoData,['owner','admin','adult'].includes(me.role),photoQuery,photoAlbum,photoFavoritesOnly)
   :screen==='notifications'?notificationsView(notificationsData,me.role,members,me.id)
   :screen==='maintenance-form'?maintenanceForm(domainDraft,members,propertyCareData?.templates)
   :screen==='maintenance-complete-form'?maintenanceCompleteForm(domainDraft,householdDate(me.timezone))
@@ -314,7 +342,7 @@ async function loadData({ background = false } = {}) {
   if (!choreDay) choreDay = householdDate(me.timezone);
   if (!mealDate) mealDate = householdDate(me.timezone);
   const paths = ['/api/members', '/api/summary', ...(view === 'wall'
-    ? ['/api/dashboard','/api/announcements'] : view === 'announcements'
+    ? ['/api/dashboard','/api/announcements','/api/photos/display'] : view === 'announcements'
     ? [`/api/announcements?include_expired=${showExpired}`] : view === 'today' ? ['/api/dashboard'] : view === 'calendar'
     ? [`/api/calendar?${calendarQuery}`] : view === 'shopping'
     ? [`/api/shopping?list=${encodeURIComponent(shoppingList)}`] : view === 'tasks'
@@ -325,6 +353,7 @@ async function loadData({ background = false } = {}) {
     : view === 'budget' ? [`/api/budget?month=${encodeURIComponent(budgetMonth)}`]
     : view === 'documents' ? [{ path: '/api/documents/search', options: { method: 'POST', body: JSON.stringify({ q: documentQuery, category: documentCategory }) } },
         ...(['owner','admin','adult'].includes(me.role) ? ['/api/documents/targets'] : [])]
+    : view === 'photos' ? [{ path: '/api/photos/search', options: { method: 'POST', body: JSON.stringify({ q: photoQuery, album: photoAlbum, favoritesOnly: photoFavoritesOnly }) } }]
     : view === 'devotional' ? ['/api/devotional']
     : view === 'emergency' ? ['/api/emergency']
     : view === 'notifications' ? ['/api/notifications']
@@ -354,7 +383,7 @@ async function loadData({ background = false } = {}) {
       ...member, points: summary.members.find(entry => entry.id === member.id)?.points || 0,
     }));
     if (view === 'wall') {
-      [dashboardData, announcementData] = records;
+      [dashboardData, announcementData, wallPhotoData] = records;
       items = [];
     } else if (view === 'announcements') {
       [announcementData] = records;
@@ -386,6 +415,9 @@ async function loadData({ background = false } = {}) {
     } else if (view === 'documents') {
       [documentData] = records;
       documentTargets = records[1]?.targets || [];
+      items = [];
+    } else if (view === 'photos') {
+      [photoData] = records;
       items = [];
     } else if (view === 'settings') {
       sessionsData = records.find(record => Array.isArray(record.sessions))?.sessions || [];
@@ -1154,6 +1186,85 @@ app.addEventListener('click', event => {
       { expectedVersion: domainDraft.version }, 'Announcement archived.', 'announcements');
   }
 });
+app.addEventListener('click', event => {
+  if (screen !== 'photos') return;
+  const button = event.target.closest('button[data-photo-archive]');
+  if (!button || !window.confirm('Archive this photo?')) return;
+  void saveDomain(`/api/photos/${encodeURIComponent(button.dataset.photoArchive)}`, 'DELETE',
+    { expectedVersion: Number(button.dataset.version) }, 'Photo archived.');
+});
+app.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!form.matches('.photo-form, #photo-search')) return;
+  event.preventDefault();
+  if (screen !== 'photos') return;
+  document.activeElement?.blur();
+  const fields = Object.fromEntries(new FormData(form));
+  if (form.id === 'photo-search') {
+    photoQuery = String(fields.q || '').trim();
+    photoAlbum = String(fields.album || '');
+    photoFavoritesOnly = !!form.elements.favoritesOnly.checked;
+    await loadData();
+    return;
+  }
+  if (form.matches('[data-photo-edit]')) {
+    fields.expectedVersion = Number(fields.expectedVersion);
+    fields.displayAllowed = form.elements.displayAllowed.checked;
+    fields.favorite = form.elements.favorite.checked;
+    void saveDomain(`/api/photos/${encodeURIComponent(form.dataset.photoEdit)}`, 'PUT', fields, 'Photo details saved.');
+    return;
+  }
+  if (form.id === 'photo-preferences-form') {
+    fields.intervalSeconds = Number(fields.intervalSeconds);
+    fields.expectedVersion = Number(fields.expectedVersion);
+    void saveDomain('/api/photos/preferences', 'PUT', fields, 'Slideshow settings saved.');
+    return;
+  }
+  if (form.id !== 'photo-upload' || domainSaving) return;
+  const files = [...(form.elements.files.files || [])];
+  if (!files.length) return showFormError('Choose at least one photo.');
+  if (files.length > 20) return showFormError('Upload up to 20 photos at a time.');
+  if (files.some(file => file.size < 1 || file.size > 10 * 1024 * 1024)) {
+    return showFormError('Choose photos no larger than 10 MB each.');
+  }
+  const accessScope = String(fields.accessScope || 'household');
+  const displayAllowed = form.elements.displayAllowed.checked;
+  if (displayAllowed && accessScope !== 'household') return showFormError('Adults-only photos cannot appear on the household display.');
+  const fingerprint = JSON.stringify([files.map(file => [file.name, file.size, file.lastModified, file.type]),
+    fields.album, fields.caption, accessScope, displayAllowed]);
+  let pending = photoUploadRequests.get(form);
+  if (!pending || pending.fingerprint !== fingerprint) {
+    pending = { fingerprint, mutationIds: files.map(() => crypto.randomUUID()) };
+    photoUploadRequests.set(form, pending);
+  }
+  domainSaving = true;
+  const userId = me?.id;
+  try {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const thumbnail = await createThumbnail(file);
+      const metadata = { album: String(fields.album || ''), caption: String(fields.caption || ''), accessScope,
+        displayAllowed, originalName: file.name, contentType: file.type, fileSize: file.size, thumbnailSize: thumbnail.size };
+      const body = new Blob([JSON.stringify(metadata), '\n', file, thumbnail], { type: 'application/octet-stream' });
+      const response = await fetch('/api/photos', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': csrf,
+          'X-Mutation-Id': pending.mutationIds[index] }, body });
+      if (me?.id !== userId || screen !== 'photos') return;
+      if (response.status === 401) return expireLocalSession();
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || 'The photo could not be uploaded.');
+    }
+    message = files.length === 1 ? 'Photo uploaded.' : `${files.length} photos uploaded.`;
+    error = '';
+    form.reset();
+    photoUploadRequests.delete(form);
+    await loadData();
+  } catch (err) {
+    if (me?.id === userId && screen === 'photos') showFormError(err instanceof TypeError ? 'Reconnect to upload these photos.' : err.message);
+  } finally {
+    domainSaving = false;
+  }
+});
 app.addEventListener('submit', event => {
   const form = event.target;
   if (form.id !== 'announcement-form') return;
@@ -1414,7 +1525,7 @@ async function submitItem(form) {
     if (previous === screen && actor === me?.id) showFormError(err instanceof TypeError ? 'Reconnect to save this record.' : err.message);
   }
 }
-app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'&&document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{});quickOpen=false;screen=nav.dataset.nav;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
+app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'){clearInterval(wallSlideshowTimer);wallSlideshowTimer=null;if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})}quickOpen=false;screen=nav.dataset.nav;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
 
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;

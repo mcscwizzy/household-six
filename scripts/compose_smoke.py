@@ -27,6 +27,7 @@ APPROVAL_CHORE_TITLE = f"compose-approval-chore-{RUN_ID}"
 MEAL_TITLE = f"compose-meal-reminder-{RUN_ID}"
 CALENDAR_TITLE = f"compose-calendar-reminder-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
+PHOTO_CAPTION = f"compose-photo-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
 VEHICLE_NICKNAME = f"compose-vehicle-{RUN_ID}"
@@ -40,7 +41,7 @@ INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
 INVENTORY_BARCODE = f"COMPOSE-{RUN_ID[:20]}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
 WALL_DISPLAY_SETTINGS = {
-    "enabledWidgets": ["appointments", "chores"], "showClock": False,
+    "enabledWidgets": ["appointments", "chores", "photos"], "showClock": False,
     "showCalendar": True, "screensaverEnabled": True,
     "displayStart": "06:00", "displayEnd": "22:00",
     "quietStart": "22:00", "quietEnd": "06:00",
@@ -49,6 +50,7 @@ DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
     "000000494441540000000049454e44ae426082"
 )
+PHOTO_THUMBNAIL = bytes.fromhex("ffd8ffc0000b08000100010301110002ffd9")
 SESSION_PATH = Path(os.environ.get("CI_SESSION_FILE", Path(tempfile.gettempdir()) /
                          f"household-six-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID)}.cookies"))
 CHILD_SESSION_PATH = SESSION_PATH.with_name(SESSION_PATH.name + ".child")
@@ -84,6 +86,22 @@ def upload_document(csrf: str):
         result = json.loads(response.read())
         if response.status != 201:
             raise AssertionError("document upload failed in Compose persistence check")
+        return result
+
+
+def upload_photo(csrf: str):
+    metadata = json.dumps({"album": "Compose family", "caption": PHOTO_CAPTION,
+        "accessScope": "household", "displayAllowed": True, "originalName": "compose-family.png",
+        "contentType": "image/png", "fileSize": len(DOCUMENT_CONTENT),
+        "thumbnailSize": len(PHOTO_THUMBNAIL)}).encode("utf-8")
+    body = metadata + b"\n" + DOCUMENT_CONTENT + PHOTO_THUMBNAIL
+    req = urllib.request.Request(BASE + "/api/photos", data=body,
+        headers={"Content-Type": "application/octet-stream", "X-CSRF-Token": csrf,
+                 "X-Mutation-Id": str(uuid.uuid4())}, method="POST")
+    with CLIENT.open(req, timeout=8) as response:
+        result = json.loads(response.read())
+        if response.status != 201:
+            raise AssertionError("photo upload failed in Compose persistence check")
         return result
 
 
@@ -237,12 +255,19 @@ def create_and_complete():
         "memberIds": [setup["user"]["id"]], "recurrence": "once", "interval": 1,
     })
     document = upload_document(csrf)
+    photo = upload_photo(csrf)
+    photo_preferences = request("/api/photos/preferences", "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+        "intervalSeconds": 20, "playbackOrder": "random",
+    })[1]
     os.umask(0o077)
     JAR.save(ignore_discard=True)
     if completed["completed"] != 1:
         raise AssertionError("task completion was not persisted")
     if document["title"] != DOCUMENT_TITLE:
         raise AssertionError("document metadata was not saved")
+    if photo["caption"] != PHOTO_CAPTION or photo_preferences["playbackOrder"] != "random":
+        raise AssertionError("family photo or slideshow settings were not saved")
     if reminder["title"] != REMINDER_TITLE:
         raise AssertionError("reminder was not saved")
     if chore_completed["status"] != "approved":
@@ -286,6 +311,16 @@ def verify_persisted():
     _, wall_settings = request("/api/dashboard/display-preferences")
     if wall_settings != {**WALL_DISPLAY_SETTINGS, "version": 1}:
         raise AssertionError("household wall display settings did not survive restart")
+    _, photo_display = request("/api/photos/display")
+    stored_photo = next((entry for entry in photo_display["photos"] if entry["caption"] == PHOTO_CAPTION), None)
+    if not stored_photo or photo_display["preferences"] != {"intervalSeconds": 20, "playbackOrder": "random", "version": 1}:
+        raise AssertionError("display-approved photo or slideshow settings did not survive restart")
+    with CLIENT.open(BASE + stored_photo["imageUrl"], timeout=8) as response:
+        if response.read() != DOCUMENT_CONTENT:
+            raise AssertionError("photo file did not survive container restart")
+    with CLIENT.open(BASE + stored_photo["thumbnailUrl"], timeout=8) as response:
+        if response.read() != PHOTO_THUMBNAIL:
+            raise AssertionError("photo thumbnail did not survive container restart")
     deadline = time.monotonic() + 12
     allowance_state = None
     credits = []
@@ -453,7 +488,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, family devotional reminder, shared wall display settings, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
+    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, family devotional reminder, shared wall display and photo settings, private photo and thumbnail, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
 
 
 if __name__ == "__main__":

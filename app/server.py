@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -859,6 +859,8 @@ def write_permission(operation, role):
         return "emergency.manage"
     if operation.startswith("document."):
         return "documents.manage"
+    if operation.startswith("photo."):
+        return "photos.manage"
     if operation.startswith("devotional.plan.") or operation in {"devotional.create", "devotional.update", "devotional.archive"}:
         return "devotional.manage"
     if operation == "prayer.create":
@@ -1205,6 +1207,7 @@ for path, method, operation in (
 
 
 DOCUMENTS_DIR = Path(os.environ.get("DOCUMENTS_DIR", DATA_DIR / "documents"))
+PHOTOS_DIR = Path(os.environ.get("PHOTOS_DIR", DATA_DIR / "photos"))
 
 
 @app.get("/api/documents/targets")
@@ -1321,6 +1324,135 @@ def document_download(request: Request, target: str):
                  "Cache-Control": "no-store, private", "X-Frame-Options": "DENY"})
 
 
+@app.get("/api/photos")
+def photos_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "photos.read")
+    return photos.load(database.engine(DB_PATH), user)
+
+
+@app.post("/api/photos/search")
+async def photos_search(request: Request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    user = authorized(context)
+    require_permission(user, "photos.read")
+    if not context.csrf_ok(request.headers.get("x-csrf-token", "")):
+        raise DomainError(403, "Refresh the page and try again.")
+    data = await context.body(limit=4096)
+    if not isinstance(data, dict) or set(data) - {"q", "album", "favoritesOnly"}:
+        raise DomainError(422, "Choose valid photo search filters.")
+    return photos.load(database.engine(DB_PATH), user, query=data.get("q", ""),
+                       album=data.get("album", ""), favorites_only=data.get("favoritesOnly", False))
+
+
+@app.get("/api/photos/display")
+def photos_display_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "photos.display.read")
+    return photos.display(database.engine(DB_PATH), user)
+
+
+@app.put("/api/photos/preferences", name="photo.preferences.update")
+async def photo_preferences_write(request: Request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    data = await context.body(limit=4096)
+    user = authorized(context, mutation=data)
+    require_permission(user, "photos.manage")
+    result = await run_in_threadpool(photos.update_preferences, database.engine(DB_PATH), user, data)
+    EVENTS.publish(user["household_id"], {"kind": "photo", "id": user["household_id"], "action": "photo.preferences.update"})
+    return JSONResponse(result, headers={"Cache-Control": "no-store, private"})
+
+
+async def photo_upload(request: Request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    user = authorized(context)
+    require_permission(user, "photos.manage")
+    csrf = request.headers.get("x-csrf-token", "")
+    if not context.csrf_ok(csrf):
+        raise DomainError(403, "Refresh the page and try again.")
+    max_request = photos.MAX_SIZE + photos.MAX_THUMBNAIL_SIZE + 16 * 1024
+    length = request.headers.get("content-length", "")
+    if length:
+        try:
+            if int(length) > max_request:
+                raise DomainError(413, "The uploaded photo exceeds the size limit.")
+        except ValueError:
+            raise DomainError(400, "The upload request was not valid.") from None
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_request:
+            raise DomainError(413, "The uploaded photo exceeds the size limit.")
+        chunks.append(chunk)
+    payload = b"".join(chunks)
+    separator = payload.find(b"\n", 0, 16 * 1024)
+    if separator < 2:
+        raise DomainError(400, "The upload request was not valid.")
+    try:
+        metadata = json.loads(payload[:separator])
+    except (ValueError, RecursionError):
+        raise DomainError(400, "The upload request was not valid.") from None
+    fields = {"album", "caption", "accessScope", "displayAllowed", "originalName", "contentType", "fileSize", "thumbnailSize"}
+    if not isinstance(metadata, dict) or set(metadata) - fields:
+        raise DomainError(400, "The upload request was not valid.")
+    file_size, thumbnail_size = metadata.get("fileSize"), metadata.get("thumbnailSize")
+    body_offset = separator + 1
+    body_size = len(payload) - body_offset
+    if (type(file_size) is not int or type(thumbnail_size) is not int or file_size < 1
+            or thumbnail_size < 1 or file_size + thumbnail_size != body_size):
+        raise DomainError(400, "The upload request was not valid.")
+    file_bytes = payload[body_offset:body_offset + file_size]
+    thumbnail_bytes = payload[body_offset + file_size:]
+    if len(file_bytes) > photos.MAX_SIZE or len(thumbnail_bytes) > photos.MAX_THUMBNAIL_SIZE:
+        raise DomainError(413, "The uploaded photo exceeds the size limit.")
+    data = {"csrf": csrf, "mutationId": request.headers.get("x-mutation-id", ""), **metadata}
+    if isinstance(data.get("contentType"), str):
+        data["contentType"] = data["contentType"].lower()
+    status, result, entity = await run_in_threadpool(photos.write, database.engine(DB_PATH), user, "photo.create", None,
+        data, file_bytes=file_bytes, thumbnail_bytes=thumbnail_bytes, file_root=PHOTOS_DIR)
+    if entity:
+        EVENTS.publish(user["household_id"], {"kind": "photo", "id": entity, "action": "photo.create"})
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store, private"})
+
+
+async def photo_write(request: Request):
+    return await domain_write(request, photos, "photo")
+
+
+app.add_api_route("/api/photos", photo_upload, methods=["POST"], name="photo.create")
+app.add_api_route("/api/photos/{target}", photo_write, methods=["PUT"], name="photo.update")
+app.add_api_route("/api/photos/{target}", photo_write, methods=["DELETE"], name="photo.archive")
+
+
+@app.get("/api/photos/{target}/thumbnail")
+def photo_thumbnail(request: Request, target: str):
+    user = authorized(RequestContext(request))
+    require_permission(user, "photos.display.read" if user["role"] == "display" else "photos.read")
+    record = photos.read_file(database.engine(DB_PATH), user, target, PHOTOS_DIR, thumbnail=True)
+    return FileResponse(record["path"], media_type=record["contentType"],
+        headers={"Content-Disposition": 'inline; filename="household-thumbnail.jpg"', "Cache-Control": "no-store, private",
+                 "Content-Security-Policy": "default-src 'none'; sandbox", "X-Frame-Options": "DENY",
+                 "Cross-Origin-Resource-Policy": "same-origin", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/api/photos/{target}/image")
+def photo_image(request: Request, target: str):
+    user = authorized(RequestContext(request))
+    require_permission(user, "photos.display.read" if user["role"] == "display" else "photos.read")
+    record = photos.read_file(database.engine(DB_PATH), user, target, PHOTOS_DIR, thumbnail=False)
+    return FileResponse(record["path"], media_type=record["contentType"],
+        headers={"Content-Disposition": f'inline; filename="household-photo{record["extension"]}"',
+                 "Cache-Control": "no-store, private", "Content-Security-Policy": "default-src 'none'; sandbox",
+                 "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
+                 "Referrer-Policy": "no-referrer"})
+
+
 async def property_care_write(request: Request):
     return await domain_write(request, property_care, "property-care")
 
@@ -1413,7 +1545,7 @@ app.add_api_route("/api/dashboard/display-preferences", write_api, methods=["PUT
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript", "notifications.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript", "photos.js": "text/javascript", "notifications.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "barcode.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",

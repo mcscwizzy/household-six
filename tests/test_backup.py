@@ -18,46 +18,63 @@ class BackupRestoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hs-backup-test-") as temp:
             data=Path(temp)/"data"; backup=Path(temp)/"backups"; restored=Path(temp)/"restored"
             documents=data/"documents"; documents.mkdir(parents=True)
+            photos=data/"photos"; photos.mkdir(parents=True)
             content=b"opaque private image test bytes"
             storage_key="a"*32+".png"
             (documents/storage_key).write_bytes(content)
-            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents),
+            photo_content=b"local family photo bytes"
+            photo_key="c"*32+".png"
+            thumb_content=b"local photo thumbnail bytes"
+            thumb_key="d"*32+".jpg"
+            (photos/photo_key).write_bytes(photo_content)
+            (photos/thumb_key).write_bytes(thumb_content)
+            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents),PHOTOS_DIR=str(photos),
                      HOUSEHOLD_TIMEZONE="America/Chicago",AI_ENABLED="false",HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
             command = (
                 "from app.server import migrate,connect;migrate();c=connect();"
                 "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
                 "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
                 f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
+                f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('photo','home','Family','Trip','household',1,'photo.png',{photo_key!r},{thumb_key!r},'image/png',{len(photo_content)},{hashlib.sha256(photo_content).hexdigest()!r},{len(thumb_content)},{hashlib.sha256(thumb_content).hexdigest()!r},'owner')\");"
                 "c.commit();c.close()"
             )
             subprocess.run([sys.executable,"-c",command],cwd=ROOT,env=env,check=True)
             subprocess.run([sys.executable,"scripts/backup.py"],cwd=ROOT,env=env,check=True,capture_output=True,text=True)
             archive=next(backup.glob("*.tar.gz"))
-            restore_env=dict(os.environ,DATA_DIR=str(restored),DOCUMENTS_DIR=str(restored/"documents"))
+            restore_env=dict(os.environ,DATA_DIR=str(restored),DOCUMENTS_DIR=str(restored/"documents"),PHOTOS_DIR=str(restored/"photos"))
             subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,env=restore_env,check=True,capture_output=True,text=True)
             with sqlite3.connect(restored/"household.sqlite3") as con:
                 self.assertEqual(con.execute("SELECT name FROM households WHERE id='home'").fetchone()[0],"Home")
                 self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0],"ok")
                 self.assertEqual(con.execute("SELECT title FROM documents WHERE id='doc'").fetchone()[0], "Proof")
+                self.assertEqual(con.execute("SELECT album FROM photos WHERE id='photo'").fetchone()[0], "Family")
             self.assertEqual((restored/"documents"/storage_key).read_bytes(), content)
+            self.assertEqual((restored/"photos"/photo_key).read_bytes(), photo_content)
+            self.assertEqual((restored/"photos"/thumb_key).read_bytes(), thumb_content)
             config=json.loads((restored/"configuration.json").read_text())
             self.assertEqual(config["environment"]["HOUSEHOLD_TIMEZONE"], "America/Chicago")
             self.assertNotIn("HOUSEHOLD_SECRET_FOR_TEST", config["environment"])
             self.assertNotEqual((restored/"documents"/storage_key).stat().st_mode & 0o777, 0o644)
+            self.assertNotEqual((restored/"photos"/photo_key).stat().st_mode & 0o777, 0o644)
 
     def test_backup_rejects_files_that_do_not_match_document_metadata(self):
         with tempfile.TemporaryDirectory(prefix="hs-backup-mismatch-") as temp:
             data=Path(temp)/"data"; backup=Path(temp)/"backups"; documents=data/"documents"
             documents.mkdir(parents=True)
+            photos=data/"photos"; photos.mkdir(parents=True)
             content=b"metadata says this was the original"
             storage_key="b"*32+".png"
             (documents/storage_key).write_bytes(b"changed after the record was written")
-            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents))
+            photo_key="e"*32+".png"; thumbnail_key="f"*32+".jpg"; photo=b"expected photo bytes"; thumbnail=b"expected thumb bytes"
+            (photos/photo_key).write_bytes(b"changed family photo")
+            (photos/thumbnail_key).write_bytes(thumbnail)
+            env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents),PHOTOS_DIR=str(photos))
             command = (
                 "from app.server import migrate,connect;migrate();c=connect();"
                 "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
                 "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
                 f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
+                f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('photo','home','Family','Trip','household','photo.png',{photo_key!r},{thumbnail_key!r},'image/png',{len(photo)},{hashlib.sha256(photo).hexdigest()!r},{len(thumbnail)},{hashlib.sha256(thumbnail).hexdigest()!r},'owner')\");"
                 "c.commit();c.close()"
             )
             subprocess.run([sys.executable,"-c",command],cwd=ROOT,env=env,check=True)
@@ -88,11 +105,14 @@ class BackupRestoreTest(unittest.TestCase):
             with tarfile.open(archive,"w:gz") as tar:
                 tar.add(db,arcname="household.sqlite3")
             data.mkdir()
-            (data/"documents").symlink_to(outside, target_is_directory=True)
-            result=subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,
-                env=dict(os.environ,DATA_DIR=str(data)),capture_output=True,text=True)
-            self.assertNotEqual(result.returncode,0)
-            self.assertFalse((data/"household.sqlite3").exists())
+            for directory in ("documents", "photos"):
+                with self.subTest(directory=directory):
+                    (data/directory).symlink_to(outside, target_is_directory=True)
+                    result=subprocess.run([sys.executable,"scripts/restore.py",str(archive)],cwd=ROOT,
+                        env=dict(os.environ,DATA_DIR=str(data)),capture_output=True,text=True)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertFalse((data/"household.sqlite3").exists())
+                    (data/directory).unlink()
             self.assertEqual(list(outside.iterdir()), [])
 
     def test_restore_refuses_broken_database_and_configuration_symlinks(self):

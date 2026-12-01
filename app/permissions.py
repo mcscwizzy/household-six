@@ -11,14 +11,15 @@ _ALL_READ = {
 _SELF_WRITE = {"dashboard.preferences.update.self"}
 _ADULT_READ = _ALL_READ | {
     "inventory.read", "allowance.read", "budget.read", "maintenance.read", "vehicles.read",
-    "devotional.private.read", "emergency.read", "documents.read", "sessions.manage.self",
+    "devotional.private.read", "emergency.read", "documents.read", "photos.read", "sessions.manage.self",
     "password.change.self", "notifications.read.self",
 }
 _ADULT_WRITE = {
     "calendar.write", "chores.manage", "meals.manage", "shopping.write", "rewards.manage", "recipe.favorite.self",
     "reward.request", "inventory.manage", "announcements.manage", "habits.manage", "habit.check.self", "allowance.manage",
     "budget.manage", "maintenance.manage", "vehicles.manage", "devotional.manage",
-    "emergency.manage", "documents.manage", "reading.progress.self", "devotional.note.self",
+    "emergency.manage", "documents.manage", "photos.manage", "photos.display.read",
+    "reading.progress.self", "devotional.note.self",
     "prayer.create.self", "prayer.manage.self", "parent_pin.manage",
     "reminders.manage", "notifications.preferences.self", "display.configure", *_SELF_WRITE,
 }
@@ -35,13 +36,14 @@ ROLE_PERMISSIONS = MappingProxyType({
     "adult": frozenset(_ADULT_READ | _ADULT_WRITE | {"assistant.use"}),
     "child": frozenset(_ALL_READ | {
         "shopping.write", "task.create.self", "chore.complete.assigned", "reward.request", "recipe.favorite.self", "habit.check.self", "habit.manage.self", "allowance.read",
-        "documents.read",
+        "documents.read", "photos.read", "photos.display.read",
         "devotional.private.read", "devotional.note.self", "reading.progress.self",
         "prayer.create.self", "prayer.manage.self", "notifications.read.self",
         "notifications.preferences.self", "reminder.create.self",
     } | _SELF_WRITE),
     "display": frozenset({
         "calendar.read", "chores.read", "meals.read", "announcements.read", "members.read", "display.read",
+        "photos.display.read",
     }),
 })
 

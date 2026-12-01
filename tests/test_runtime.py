@@ -897,7 +897,7 @@ class RuntimeTest(unittest.TestCase):
         })[0], 200)
         defaults_status, defaults = self.request(display, "/api/dashboard/display-preferences")
         self.assertEqual(defaults_status, 200)
-        self.assertEqual(defaults["enabledWidgets"], ["appointments", "chores", "meals", "announcements"])
+        self.assertEqual(defaults["enabledWidgets"], ["appointments", "chores", "meals", "announcements", "photos"])
         self.assertEqual(self.request(child, "/api/dashboard/display-preferences")[1], defaults)
         payload = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
                    "enabledWidgets": ["chores"], "showClock": False, "showCalendar": True,
@@ -1244,6 +1244,71 @@ class RuntimeTest(unittest.TestCase):
         bad = upload(owner, owner_auth, title="Bad content", scope="household", name="bad.png",
                      content=b"not a PNG", content_type="image/png")
         self.assertEqual(bad[0], 422)
+
+    def test_photo_upload_album_visibility_display_approval_and_slideshow_settings(self):
+        owner, child, display = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        for name, role in (("child", "child"), ("display", "display")):
+            self.assertEqual(self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": name.title(), "username": name,
+                "role": role, "password": password,
+            })[0], 201)
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        self.request(display, "/api/login", {"username": "display", "password": password})
+        image = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
+                 + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+        thumbnail = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9"
+
+        def upload(*, scope="household", display_allowed=False, name="family.png", content=image, content_type="image/png"):
+            metadata = {"album": "Family", "caption": "Park day", "accessScope": scope,
+                "displayAllowed": display_allowed, "originalName": name, "contentType": content_type,
+                "fileSize": len(content), "thumbnailSize": len(thumbnail)}
+            body = json.dumps(metadata).encode() + b"\n" + content + thumbnail
+            req = urllib.request.Request(self.base + "/api/photos", body,
+                {"Content-Type": "application/octet-stream", "X-CSRF-Token": owner_auth["csrf"],
+                 "X-Mutation-Id": str(uuid.uuid4())}, method="POST")
+            try:
+                response = owner.open(req, timeout=5)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                self.assertIn("no-store", response.headers["Cache-Control"])
+                raw = response.read()
+                return response.status, json.loads(raw) if raw else None
+
+        status, family = upload(display_allowed=True, name="../../family.png")
+        self.assertEqual((status, family["originalName"], family["album"]), (201, "family.png", "Family"))
+        status, private = upload(scope="adults", name="private.png")
+        self.assertEqual(status, 201)
+        self.assertEqual({photo["id"] for photo in self.request(owner, "/api/photos")[1]["photos"]},
+                         {family["id"], private["id"]})
+        self.assertEqual([photo["id"] for photo in self.request(child, "/api/photos")[1]["photos"]], [family["id"]])
+        self.assertEqual(self.request(display, "/api/photos")[0], 403)
+        self.assertEqual([photo["id"] for photo in self.request(display, "/api/photos/display")[1]["photos"]], [family["id"]])
+        self.assertEqual(self.request(child, f"/api/photos/{private['id']}/image")[0], 404)
+        self.assertEqual(self.request(display, f"/api/photos/{private['id']}/thumbnail")[0], 404)
+        with child.open(self.base + f"/api/photos/{family['id']}/image", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read(), image)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertIn("sandbox", response.headers["Content-Security-Policy"])
+        self.assertEqual(self.request(child, f"/api/photos/{family['id']}", {
+            "csrf": child_auth["csrf"], "expectedVersion": 1, "album": "Hacked", "caption": "",
+            "accessScope": "household", "displayAllowed": True, "favorite": False,
+        }, method="PUT")[0], 403)
+        settings = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+            "intervalSeconds": 25, "playbackOrder": "random"}
+        self.assertEqual(self.request(owner, "/api/photos/preferences", settings, method="PUT"),
+                         (200, {"intervalSeconds": 25, "playbackOrder": "random", "version": 1}))
+        self.assertEqual(self.request(child, "/api/photos/preferences", {
+            **settings, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(owner, "/api/photos/search", {"q": "Park", "album": "Family"},
+            headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")[0], 200)
+        self.assertEqual(self.request(owner, "/api/photos/search", {"q": "Park", "extra": "bad"},
+            headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")[0], 422)
 
     def test_invitation_claim_and_parent_pin_managed_profile_switch(self):
         owner = self.client()

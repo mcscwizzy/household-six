@@ -23,7 +23,7 @@ TODAY_SECTION_OPTIONS = (
     ("rewards", "Reward balances"),
 )
 TODAY_SECTIONS = [section for section, _ in TODAY_SECTION_OPTIONS]
-WALL_WIDGETS = ["appointments", "chores", "meals", "announcements"]
+WALL_WIDGETS = ["appointments", "chores", "meals", "announcements", "photos"]
 _WALL_TIME = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 

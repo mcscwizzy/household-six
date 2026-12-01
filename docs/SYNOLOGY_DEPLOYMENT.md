@@ -5,7 +5,7 @@ Household Six currently uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive A
 ## Before installing
 
 1. Confirm the NAS CPU architecture is supported by the pinned `python:3.12.8-slim-bookworm` image and that the model (if enabled) fits available memory. The app container is limited to one CPU and 512 MB; optional Ollama uses two CPUs and 4 GB, one loaded model and one concurrent inference.
-2. Create protected local NAS folders for application data, document files and backups. The document directory defaults to `/app/data/documents`, under the persistent `DATA_PATH` volume. Keep SQLite and documents on the NAS's local filesystem, not an SMB/NFS mount. Restrict access to the data and backup folders.
+2. Create protected local NAS folders for application data, document/photo files and backups. Document and photo directories default under `/app/data` in the persistent `DATA_PATH` volume. Keep SQLite and uploaded files on the NAS's local filesystem, not an SMB/NFS mount. Restrict access to the data and backup folders.
 3. Clone the reviewed commit or pin the image you intend to run. Create a private `.env` based on `.env.example` and set `DATA_PATH`, `BACKUP_PATH`, `HOST_PORT`, `BIND_ADDRESS`, `APP_URL` and `HOUSEHOLD_TIMEZONE`. Keep `APP_URL` consistent with the HTTPS origin used by family devices.
 4. Keep AI and MCP disabled unless deliberately configured. Ollama is on the private Compose network and does not publish a host port. Do not expose database or model services.
 
@@ -34,7 +34,7 @@ The service uses a non-root user, read-only container filesystem, dropped capabi
 
 Schedule the instructions in [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md) with DSM Task Scheduler, then copy protected backups to an independent location. Before an upgrade, stop writes, capture a backup, note the current image/commit and test restoration into a new disposable volume. Migrations are additive; retain the old image and a verified backup until the upgraded app is accepted. Never point a rollback at a database already modified by a newer schema without first restoring a compatible snapshot.
 
-Migration 018 stores uploaded documents inside the persistent data volume. Backup archives include the database, documents and an allowlisted non-secret configuration snapshot. The local restore rehearsal validated archive paths, SQLite integrity, document hashes, task state and the configuration snapshot in a new empty data volume. Repeat the rehearsal on the target NAS before relying on the deployment.
+Migrations 018 and 035 store uploaded documents and photos inside the persistent data volume. Backup archives include the database, documents, photos and an allowlisted non-secret configuration snapshot; photo originals and thumbnails are hash-checked against database metadata. The local restore rehearsal validated archive paths, SQLite integrity, document hashes, task state and the configuration snapshot in a new empty data volume; the schema-35 Compose restart smoke preserved the photo original, thumbnail and slideshow settings. Repeat a full backup-and-restore rehearsal on the target NAS before relying on the deployment.
 
 ## Production readiness checklist
 

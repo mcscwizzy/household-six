@@ -2,7 +2,7 @@
   "name": "household-six-browser-checks",
   "private": true,
   "scripts": {
-    "test:e2e": "node --no-warnings tests/test_devotional_view.mjs && node --no-warnings tests/test_wall_display.mjs && node tests/e2e/core.mjs"
+    "test:e2e": "node --no-warnings tests/test_devotional_view.mjs && node --no-warnings tests/test_wall_display.mjs && node --no-warnings tests/test_photos_view.mjs && node tests/e2e/core.mjs"
   },
   "devDependencies": {
     "playwright": "1.65.1"

@@ -17,24 +17,29 @@ if len(sys.argv) != 2:
     raise SystemExit("Usage: python3 scripts/restore.py backups/household-six-<timestamp>.tar.gz")
 target = Path(os.environ.get("DATA_DIR", "./data")) / "household.sqlite3"
 target_documents = Path(os.environ.get("DOCUMENTS_DIR", target.parent / "documents"))
+target_photos = Path(os.environ.get("PHOTOS_DIR", target.parent / "photos"))
 target_configuration = target.parent / "configuration.json"
 archive = Path(sys.argv[1])
 document_key = re.compile(r"^[0-9a-f]{32}\.(?:pdf|png|jpg|webp)$")
+photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp)$")
 config_keys = {"APP_URL", "APP_PORT", "HOST_PORT", "BIND_ADDRESS", "HOUSEHOLD_TIMEZONE", "SESSION_DAYS",
-               "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED"}
+               "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "PHOTOS_DIR"}
 if not archive.is_file() or not tarfile.is_tarfile(archive):
     raise SystemExit("Backup archive was not found or is not a tar archive")
 with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
     staging = Path(tmp)
     staged_documents = staging / "documents"
     staged_documents.mkdir(mode=0o700)
+    staged_photos = staging / "photos"
+    staged_photos.mkdir(mode=0o700)
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
-        if not 1 <= len(members) <= 3003:
+        if not 1 <= len(members) <= 33005:
             raise SystemExit("Backup archive has an unsupported number of entries")
         database_member = None
         config_member = None
         document_members = []
+        photo_members = []
         total_size = 0
         for member in members:
             name = member.name
@@ -50,6 +55,8 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
                 config_member = member
             elif name in {"documents", "documents/"} and member.isdir():
                 continue
+            elif name in {"photos", "photos/"} and member.isdir():
+                continue
             elif name.startswith("documents/") and member.isfile() and document_key.fullmatch(name.removeprefix("documents/")):
                 if member.size > 10 * 1024 * 1024:
                     raise SystemExit("Backup contains an oversized document")
@@ -57,11 +64,18 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
                 if total_size > 2 * 1024 * 1024 * 1024:
                     raise SystemExit("Backup document storage exceeds the restore limit")
                 document_members.append(member)
+            elif name.startswith("photos/") and member.isfile() and photo_key.fullmatch(name.removeprefix("photos/")):
+                if member.size > 10 * 1024 * 1024:
+                    raise SystemExit("Backup contains an oversized photo")
+                total_size += member.size
+                if total_size > 2 * 1024 * 1024 * 1024:
+                    raise SystemExit("Backup photo and document storage exceeds the restore limit")
+                photo_members.append(member)
             else:
                 raise SystemExit("Backup archive contains an unexpected entry")
         if database_member is None:
             raise SystemExit("Backup archive is missing household.sqlite3")
-        if len(document_members) > 3000:
+        if len(document_members) > 3000 or len(photo_members) > 30000:
             raise SystemExit("Backup contains too many document files")
         database_stream = tar.extractfile(database_member)
         candidate = staging / "household.sqlite3"
@@ -74,6 +88,12 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
             with (staged_documents / name).open("xb") as output:
                 shutil.copyfileobj(stream, output)
             os.chmod(staged_documents / name, 0o600)
+        for member in photo_members:
+            name = member.name.removeprefix("photos/")
+            stream = tar.extractfile(member)
+            with (staged_photos / name).open("xb") as output:
+                shutil.copyfileobj(stream, output)
+            os.chmod(staged_photos / name, 0o600)
         staged_configuration = None
         if config_member:
             stream = tar.extractfile(config_member)
@@ -109,11 +129,36 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
                     raise SystemExit("Backup document integrity check failed")
         elif any(staged_documents.iterdir()):
             raise SystemExit("Backup files are not supported by this database")
+        has_photos = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").fetchone()
+        if has_photos:
+            expected_photos = {}
+            for record in con.execute("""SELECT storage_key,size_bytes,sha256,thumbnail_key,
+                    thumbnail_size_bytes,thumbnail_sha256 FROM photos""").fetchall():
+                expected_photos[record[0]] = (record[1], record[2])
+                expected_photos[record[3]] = (record[4], record[5])
+            staged_photo_entries = list(staged_photos.iterdir())
+            if {entry.name for entry in staged_photo_entries} != set(expected_photos):
+                raise SystemExit("Backup photos do not match the database records")
+            for entry in staged_photo_entries:
+                size, expected_hash = expected_photos[entry.name]
+                if entry.is_symlink() or not entry.is_file() or not photo_key.fullmatch(entry.name):
+                    raise SystemExit("Backup contains an invalid photo file")
+                digest = hashlib.sha256()
+                with entry.open("rb") as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        digest.update(chunk)
+                if entry.stat().st_size != size or digest.hexdigest() != expected_hash:
+                    raise SystemExit("Backup photo integrity check failed")
+        elif any(staged_photos.iterdir()):
+            raise SystemExit("Backup photos are not supported by this database")
     if target.is_symlink() or target.exists():
         raise SystemExit(f"Refusing to overwrite {target}. Move it aside after taking a backup, then retry.")
     if target_documents.is_symlink() or (target_documents.exists() and
             (not target_documents.is_dir() or any(target_documents.iterdir()))):
         raise SystemExit(f"Refusing to overwrite document storage at {target_documents}.")
+    if target_photos.is_symlink() or (target_photos.exists() and
+            (not target_photos.is_dir() or any(target_photos.iterdir()))):
+        raise SystemExit(f"Refusing to overwrite photo storage at {target_photos}.")
     if target_configuration.is_symlink() or target_configuration.exists():
         raise SystemExit(f"Refusing to overwrite {target_configuration}.")
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -125,6 +170,10 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
             target_documents.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copytree(staged_documents, target_documents, dirs_exist_ok=True)
             os.chmod(target_documents, 0o700)
+        if photo_members:
+            target_photos.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            shutil.copytree(staged_photos, target_photos, dirs_exist_ok=True)
+            os.chmod(target_photos, 0o700)
         if staged_configuration:
             shutil.copyfile(staged_configuration, target_configuration)
             os.chmod(target_configuration, 0o600)
@@ -132,6 +181,8 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
         target.unlink(missing_ok=True)
         if document_members:
             shutil.rmtree(target_documents, ignore_errors=True)
+        if photo_members:
+            shutil.rmtree(target_photos, ignore_errors=True)
         target_configuration.unlink(missing_ok=True)
         raise
 print(f"Restored {archive} to {target}")

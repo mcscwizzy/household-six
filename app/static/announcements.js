@@ -65,7 +65,7 @@ function inWindow(value, start, end) {
   return from < until ? current >= from && current < until : current >= from || current < until;
 }
 
-export function wallView(dashboard, data, household, timezone, now = new Date()) {
+export function wallView(dashboard, data, household, timezone, now = new Date(), photoData = null) {
   const preferences = dashboard?.wallPreferences || {
     enabledWidgets: ['appointments', 'chores', 'meals', 'announcements'],
     showClock: true, showCalendar: true, screensaverEnabled: true,
@@ -93,6 +93,13 @@ export function wallView(dashboard, data, household, timezone, now = new Date())
   const widgets = new Set(preferences.enabledWidgets || []);
   const chores = [...(dashboard?.scheduledChores || []).filter(item => item.status === 'open'),
     ...(dashboard?.chores || []).filter(item => !item.completed)];
+  const photos = photoData?.photos || [];
+  const photoInterval = Math.max(5, Math.min(300, Number(photoData?.preferences?.intervalSeconds) || 10));
+  const photoOrder = photoData?.preferences?.playbackOrder === 'random' ? 'random' : 'sequential';
+  const photoWidget = widgets.has('photos') ? `<section class="card wall-photo-card"><h2>Family photos</h2>${photos.length
+    ? `<div class="wall-photo-stage" data-photo-interval="${photoInterval}" data-photo-order="${photoOrder}">${photos.map((photo, index) => `<figure data-photo-slide ${index ? 'hidden' : ''}>
+      <img src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}"><figcaption>${h(photo.caption || photo.album)}</figcaption></figure>`).join('')}</div>`
+    : '<p class="subtle">No photos are approved for the household display.</p>'}</section>` : '';
   return `<main class="wall"><header class="wall-head"><div><p class="eyebrow">${h(household)}</p>
     ${overlay}</div>
     <div class="actions"><button class="secondary" data-wall-fullscreen>Full screen</button>
@@ -102,6 +109,7 @@ export function wallView(dashboard, data, household, timezone, now = new Date())
       ${widgets.has('chores') ? section('Chores', chores) : ''}
       ${widgets.has('meals') ? section('Meals', dashboard?.meals || []) : ''}
       ${widgets.has('announcements') ? section('Pinned announcements', data?.items.filter(item => item.pinned) || []) : ''}
+      ${photoWidget}
     </div>
   </main>`;
 }

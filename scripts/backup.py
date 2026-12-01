@@ -15,10 +15,12 @@ os.umask(0o077)
 data = Path(os.environ.get("DATA_DIR", "./data"))
 db = data / "household.sqlite3"
 documents = Path(os.environ.get("DOCUMENTS_DIR", data / "documents"))
+photos = Path(os.environ.get("PHOTOS_DIR", data / "photos"))
 out = Path(os.environ.get("BACKUP_DIR", "./backups"))
 document_key = re.compile(r"^[0-9a-f]{32}\.(?:pdf|png|jpg|webp)$")
+photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp)$")
 config_keys = ("APP_URL", "APP_PORT", "HOST_PORT", "BIND_ADDRESS", "HOUSEHOLD_TIMEZONE", "SESSION_DAYS",
-               "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED")
+               "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "PHOTOS_DIR")
 if not db.exists():
     raise SystemExit(f"Database not found at {db}")
 out.mkdir(parents=True, exist_ok=True)
@@ -29,6 +31,8 @@ with tempfile.TemporaryDirectory(prefix="household-six-backup-", dir=out) as sta
     snapshot = Path(staging) / "household.sqlite3"
     staged_documents = Path(staging) / "documents"
     staged_documents.mkdir(mode=0o700)
+    staged_photos = Path(staging) / "photos"
+    staged_photos.mkdir(mode=0o700)
     config_snapshot = Path(staging) / "configuration.json"
     config_snapshot.write_text(json.dumps({"format": 1, "environment": {
         key: os.environ[key] for key in config_keys if key in os.environ
@@ -82,6 +86,39 @@ with tempfile.TemporaryDirectory(prefix="household-six-backup-", dir=out) as sta
                         os.chmod(staged_documents / entry.name, 0o600)
                 elif expected:
                     raise SystemExit("Document files are missing from local storage")
+                has_photos = source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").fetchone()
+                photo_expected = {}
+                if has_photos:
+                    for record in source.execute("""SELECT storage_key,size_bytes,sha256,thumbnail_key,
+                            thumbnail_size_bytes,thumbnail_sha256 FROM photos""").fetchall():
+                        photo_expected[record["storage_key"]] = (record["size_bytes"], record["sha256"], 10 * 1024 * 1024)
+                        photo_expected[record["thumbnail_key"]] = (record["thumbnail_size_bytes"], record["thumbnail_sha256"], 256 * 1024)
+                if photos.exists():
+                    if photos.is_symlink() or not photos.is_dir():
+                        raise SystemExit("Photo storage is not a regular directory")
+                    entries = list(photos.iterdir())
+                    if len(entries) > 30000 or {entry.name for entry in entries} != set(photo_expected):
+                        raise SystemExit("Photo storage does not match the database records")
+                    total_photos = 0
+                    for entry in entries:
+                        if entry.is_symlink() or not entry.is_file() or not photo_key.fullmatch(entry.name):
+                            raise SystemExit("Photo storage contains an unexpected entry")
+                        expected_size, expected_hash, maximum = photo_expected[entry.name]
+                        if entry.stat().st_size != expected_size or expected_size > maximum:
+                            raise SystemExit("A photo file does not match its metadata")
+                        total_photos += expected_size
+                        if total_photos > 2 * 1024 * 1024 * 1024:
+                            raise SystemExit("Photo storage exceeds the backup limit")
+                        digest = hashlib.sha256()
+                        with entry.open("rb") as source_file, (staged_photos / entry.name).open("xb") as staged_file:
+                            while chunk := source_file.read(1024 * 1024):
+                                digest.update(chunk)
+                                staged_file.write(chunk)
+                        if digest.hexdigest() != expected_hash:
+                            raise SystemExit("A photo file failed its integrity check")
+                        os.chmod(staged_photos / entry.name, 0o600)
+                elif photo_expected:
+                    raise SystemExit("Photo files are missing from local storage")
                 source.commit()
                 break
             except Exception:
@@ -96,6 +133,7 @@ with tempfile.TemporaryDirectory(prefix="household-six-backup-", dir=out) as sta
         with tarfile.open(temporary_archive, "w:gz") as tar:
             tar.add(snapshot, arcname="household.sqlite3")
             tar.add(staged_documents, arcname="documents")
+            tar.add(staged_photos, arcname="photos")
             tar.add(config_snapshot, arcname="configuration.json")
         os.chmod(temporary_archive, 0o600)
         os.link(temporary_archive, archive)
