@@ -1,8 +1,9 @@
 """Schedule chores and review individual completion occurrences."""
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import uuid
 from zoneinfo import ZoneInfo
 
+from app import notifications
 from app.calendar_service import parse_date
 from app.ledger import ADULT_ROLES, entry, point_value, reviewed_status
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
@@ -317,6 +318,22 @@ def review(connection, user, target, data):
     return target, version
 
 
+def sync_approval_reminder(connection, user, occurrence_id):
+    record = row(connection, """SELECT c.status,i.title FROM chore_completions c
+        JOIN items i ON i.id=c.id AND i.household_id=c.household_id
+        WHERE c.id=:occurrence AND c.household_id=:household""",
+        occurrence=occurrence_id, household=user["household_id"])
+    pending = bool(record and record["status"] == "pending")
+    notifications.sync_source_reminder(
+        connection, user, key=f"reward.approval:{occurrence_id}", category="reward.approval",
+        signature="pending" if pending else None,
+        title=f"Chore approval needed: {record['title']}" if record else "Chore approval needed",
+        body="An assigned chore is waiting for an adult decision." if pending else "",
+        due_at=(datetime.now(timezone.utc).isoformat(timespec="microseconds") if pending else None),
+        recipient_roles=ADULT_ROLES, preserve_due_when_same=True,
+    )
+
+
 def write(database, user, operation, target, data):
     if operation not in {"chore.complete", "chore.step.toggle"} and user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can manage and review chores.")
@@ -337,6 +354,8 @@ def write(database, user, operation, target, data):
                 entity, version = result
             else:
                 entity, version = save_template(connection, user, operation, target, data)
+            if operation in {"chore.complete", "chore.review"}:
+                sync_approval_reminder(connection, user, entity)
             mutation.finish(entity, version)
             connection.commit()
         if operation == "chore.archive":

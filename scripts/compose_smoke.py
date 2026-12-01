@@ -23,6 +23,7 @@ CHILD_USERNAME = f"child-{RUN_ID[:24]}"
 CHILD_PASSWORD = f"Child-{uuid.uuid5(uuid.NAMESPACE_DNS, RUN_ID).hex}-Passphrase"
 TITLE = f"compose-persistence-{RUN_ID}"
 CHORE_TITLE = f"compose-checklist-{RUN_ID}"
+APPROVAL_CHORE_TITLE = f"compose-approval-chore-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
@@ -95,6 +96,23 @@ def create_and_complete():
         "details": "Targeted announcement persistence check.", "pinned": True, "expiresOn": "",
         "memberIds": [child["id"]],
     })
+    approval_date = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
+    _, approval_chore = request("/api/chores", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": APPROVAL_CHORE_TITLE,
+        "start": approval_date, "repeat": "once", "routine": "anytime", "points": 0,
+        "approvalRequired": True, "assignees": [child["id"]], "checklist": [],
+    })
+    child_auth = request_with(CHILD_CLIENT, "/api/login", "POST", {
+        "username": CHILD_USERNAME, "password": CHILD_PASSWORD,
+    })[1]
+    _, approval_occurrence = request_with(CHILD_CLIENT,
+        f"/api/chores/{approval_chore['id']}/complete", "POST", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "date": approval_date,
+            "assignedTo": child["id"], "expectedVersion": approval_chore["version"],
+            "expectedScheduleVersion": approval_chore["version"],
+        })
+    if approval_occurrence["status"] != "pending":
+        raise AssertionError("child approval chore was not queued for adult review")
     _, item = request("/api/items", "POST", {"kind": "task", "title": TITLE, "csrf": csrf})
     _, completed = request(f"/api/items/{item['id']}/complete", "POST", {
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
@@ -187,6 +205,8 @@ def create_and_complete():
         raise AssertionError("recipe tags or favorite state was not saved")
     if announcement["targetedMemberIds"] != [child["id"]]:
         raise AssertionError("targeted announcement audience was not saved")
+    if approval_chore["title"] != APPROVAL_CHORE_TITLE:
+        raise AssertionError("approval chore schedule was not saved")
     if inventory["barcode"] != INVENTORY_BARCODE:
         raise AssertionError("inventory barcode was not saved")
     if not inventory["low"]:
@@ -305,11 +325,23 @@ def verify_persisted():
     if (not announcement_notice
             or "Targeted announcement persistence check." in announcement_notice["body"]):
         raise AssertionError("targeted announcement did not deliver a generic in-app notification to its member")
+    deadline = time.monotonic() + 12
+    approval_notice = None
+    while time.monotonic() < deadline:
+        _, adult_inbox = request("/api/notifications")
+        approval_notice = next((item for item in adult_inbox["notifications"]
+                                if item["category"] == "reward.approval"
+                                and item["title"] == f"Chore approval needed: {APPROVAL_CHORE_TITLE}"), None)
+        if approval_notice:
+            break
+        time.sleep(.25)
+    if not approval_notice:
+        raise AssertionError("pending chore approval did not notify an adult after restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode and reminders, document and manual reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist and approval chores, weekly habit, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders, document and manual reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

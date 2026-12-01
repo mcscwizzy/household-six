@@ -362,6 +362,20 @@ class RuntimeTest(unittest.TestCase):
         status, done = write(child, child_auth, finish_path, completion, request_id)
         self.assertEqual((status, done["status"]), (200, "pending"))
         self.assertEqual(write(child, child_auth, finish_path, completion, request_id)[1]["id"], done["id"])
+        deadline = time.monotonic() + 8
+        approval_notice = None
+        while time.monotonic() < deadline:
+            _, adult_inbox = self.request(owner, "/api/notifications")
+            approval_notice = next((item for item in adult_inbox["notifications"]
+                                    if item["category"] == "reward.approval"
+                                    and item["title"] == "Chore approval needed: Brush teeth"), None)
+            if approval_notice:
+                break
+            time.sleep(.1)
+        self.assertIsNotNone(approval_notice, "a pending chore should alert its adult reviewers")
+        self.assertNotIn("Brush for two minutes", approval_notice["body"])
+        self.assertFalse(any(item["category"] == "reward.approval"
+                             for item in self.request(child, "/api/notifications")[1]["notifications"]))
         self.assertEqual(self.request(child, "/api/summary")[1]["members"][1]["points"], 0)
         approval = f"/api/chores/occurrences/{done['id']}/review"
         self.assertEqual(write(child, child_auth, approval, {"approved": True, "expectedVersion": done["version"]})[0], 403)
