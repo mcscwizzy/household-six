@@ -14,9 +14,10 @@ import { clearLegacyCaches, clearQueued, queuedFor, removeQueued, storeQueued } 
 import { maintenanceCompleteForm, maintenanceForm, maintenanceView, vehicleForm, vehiclesView, vehicleServiceForm } from './property-care.js';
 import { budgetView } from './budget.js';
 import { devotionalView } from './devotional.js';
+import { emergencyView } from './emergency.js';
 const $=s=>document.querySelector(s);const app=$('#app');
 const SIGNED_OUT = 'hs-explicit-signout';
-const modules={today:['Today','☀️'],calendar:['Calendar','▦'],tasks:['Chores','✓'],meals:['Meals','♨'],more:['More','⌘'],shopping:['Shopping lists','🛒'],recipes:['Recipes','🍲'],inventory:['Pantry & freezer','🥕'],rewards:['Rewards','⭐'],announcements:['Announcements','📌'],habits:['Habits','◉'],allowance:['Allowance','$'],budget:['Budget','💵'],maintenance:['Maintenance','⌂'],vehicles:['Vehicles','🚗'],devotional:['Devotional & prayer','✦']};
+const modules={today:['Today','☀️'],calendar:['Calendar','▦'],tasks:['Chores','✓'],meals:['Meals','♨'],more:['More','⌘'],shopping:['Shopping lists','🛒'],recipes:['Recipes','🍲'],inventory:['Pantry & freezer','🥕'],rewards:['Rewards','⭐'],announcements:['Announcements','📌'],habits:['Habits','◉'],allowance:['Allowance','$'],budget:['Budget','💵'],maintenance:['Maintenance','⌂'],vehicles:['Vehicles','🚗'],devotional:['Devotional & prayer','✦'],emergency:['Emergency information','⚕']};
 let me=null,csrf='',screen='today',members=[],items=[],message='',error='',offline=false,authState='signed-out',live=null,quickOpen=false;
 let shoppingData = null;
 let shoppingList = 'default';
@@ -57,6 +58,7 @@ let propertyCareData = null;
 let budgetData = null;
 let budgetMonth = null;
 let devotionalData = null;
+let emergencyData = null;
 
 
 
@@ -70,6 +72,7 @@ function resetPrivateViews() {
   budgetData = null;
   budgetMonth = null;
   devotionalData = null;
+  emergencyData = null;
   announcementData = null;
   showExpired = false;
   inventoryData = null;
@@ -104,6 +107,7 @@ clearLegacyCaches();
 function formHasDraft(){
   if (['calendar-form', 'chore-form', 'reward-form', 'meal-form', 'recipe-form','inventory-form','announcement-form','habit-form','maintenance-form','vehicle-form','vehicle-service-form','budget-bill-form','budget-goal-form'].includes(screen) || document.querySelector('#calendar-import input')?.files?.length) return true;
   if (screen === 'devotional' && document.activeElement?.closest('.devotional-form')) return true;
+  if (screen === 'emergency' && document.activeElement?.closest('.emergency-form')) return true;
   if (['members', 'settings'].includes(screen) && document.activeElement?.closest('form[data-profile-id],form[data-member-reset],#profile-form,#password-form')) return true;
   if (screen === 'allowance' && document.activeElement?.closest('#allowance-form')) return true;
   if (screen === 'budget' && document.activeElement?.closest('.budget-form')) return true;
@@ -121,7 +125,7 @@ function avatarColor(color){return ({'#233C32':'forest','#78937D':'sage','#C69A5
 function canCreateKind(kind){if(!me||me.role==='display')return false;if(['owner','admin','adult'].includes(me.role))return true;return me.role==='child'&&['task','shopping'].includes(kind)}
 function quickMenu(){const choices=[['task','Task'],['chore','Chore'],['event','Calendar event'],['shopping','Shopping item'],['meal','Meal'],['inventory','Inventory item'],['recipe','Recipe'],['reward','Reward'],['announcement','Announcement']].filter(([kind])=>canCreateKind(kind === 'chore' ? 'event' : kind));return `<div class="quick-menu card" role="group" aria-label="Quick add">${choices.map(([kind,label])=>`<button class="quick-choice" data-new-kind="${kind}">${label}</button>`).join('')}</div>`}
 function itemCard(item){const who=item.assigned_name||members.find(m=>m.id===item.assigned_to)?.display_name;const completable=['task','shopping'].includes(item.kind);const label={event:'Scheduled',meal:'Planned',inventory:'In stock',recipe:'Saved',reward:'Available',announcement:'Posted'}[item.kind]||'Saved';const control=me.role==='display'?`<span class="badge">${item.completed?'Done':'Read only'}</span>`:completable?`<button class="check ${item.completed?'done':''}" data-complete="${esc(item.id)}" aria-label="${item.completed?'Completed':'Complete'} ${esc(item.title)}">${item.completed?'✓':''}</button>`:`<span class="badge">${item.completed?'Done':label}</span>`;return `<article class="card row item-card ${item.completed?'completed':''}">${control}<div class="item-main"><div class="item-title">${esc(item.title)}</div><div class="item-detail">${esc(item.details||item.due_at||'')}${who?' · '+esc(who):''}</div></div>${item.value?`<span class="badge">⭐ ${item.value}</span>`:''}</article>`}
-function moreView(){const tiles=['shopping','recipes','inventory','rewards','announcements',...(me.role === 'display' ? [] : ['habits','allowance','devotional']),...(['owner','admin','adult'].includes(me.role)?['budget','maintenance','vehicles']:[])];return `<div class="greeting"><div><div class="eyebrow">Your family toolkit</div><h1>More</h1><div class="subtle">Everything the household shares.</div></div></div><div class="more-grid">${tiles.map(id=>`<button class="card more-tile" data-nav="${id}"><span class="tile-icon">${modules[id][1]}</span><strong>${modules[id][0]}</strong><span class="item-detail">Open shared ${modules[id][0].toLowerCase()}</span></button>`).join('')}${['owner','admin','adult'].includes(me.role)?'<button class="card more-tile" data-nav="six"><span class="tile-icon">✦</span><strong>Six</strong><span class="item-detail">Local assistant</span></button>':''}<button class="card more-tile" data-nav="members"><span class="tile-icon">👨‍👩‍👧</span><strong>Members</strong><span class="item-detail">Household profiles</span></button><button class="card more-tile" data-nav="wall"><span class="tile-icon">▦</span><strong>Household display</strong><span class="item-detail">Clock and family schedule</span></button><button class="card more-tile" data-nav="settings"><span class="tile-icon">⚙️</span><strong>Settings</strong><span class="item-detail">Account and privacy</span></button></div>`}
+function moreView(){const tiles=['shopping','recipes','inventory','rewards','announcements',...(me.role === 'display' ? [] : ['habits','allowance','devotional']),...(['owner','admin','adult'].includes(me.role)?['budget','maintenance','vehicles','emergency']:[])];return `<div class="greeting"><div><div class="eyebrow">Your family toolkit</div><h1>More</h1><div class="subtle">Everything the household shares.</div></div></div><div class="more-grid">${tiles.map(id=>`<button class="card more-tile" data-nav="${id}"><span class="tile-icon">${modules[id][1]}</span><strong>${modules[id][0]}</strong><span class="item-detail">Open shared ${modules[id][0].toLowerCase()}</span></button>`).join('')}${['owner','admin','adult'].includes(me.role)?'<button class="card more-tile" data-nav="six"><span class="tile-icon">✦</span><strong>Six</strong><span class="item-detail">Local assistant</span></button>':''}<button class="card more-tile" data-nav="members"><span class="tile-icon">👨‍👩‍👧</span><strong>Members</strong><span class="item-detail">Household profiles</span></button><button class="card more-tile" data-nav="wall"><span class="tile-icon">▦</span><strong>Household display</strong><span class="item-detail">Clock and family schedule</span></button><button class="card more-tile" data-nav="settings"><span class="tile-icon">⚙️</span><strong>Settings</strong><span class="item-detail">Account and privacy</span></button></div>`}
 function formView(kind){const label={task:'Task',event:'Calendar event',shopping:'Shopping item',meal:'Meal',inventory:'Inventory item',recipe:'Recipe',reward:'Reward',announcement:'Announcement'}[kind]||'Item';return `<div class="greeting"><div><div class="eyebrow">${esc(me.household)}</div><h1>Add ${label.toLowerCase()}</h1><div class="subtle">Your change is saved to your household server.</div></div></div><form class="card form-card form" id="item-form"><label class="field">Title<input name="title" maxlength="120" required autofocus placeholder="${kind==='shopping'?'e.g. Milk':'What would you like to add?'}"></label><label class="field">Notes<textarea name="details" maxlength="1000" placeholder="Add a helpful note (optional)"></textarea></label>${['task','event','meal','inventory'].includes(kind)?`<label class="field">${kind==='event'?'Date and time':'Date'}<input name="dueAt" type="${kind==='event'?'datetime-local':'date'}"></label>`:''}${kind==='task'&&me.role!=='child'?`<label class="field">Assign to<select name="assignedTo"><option value="">Anyone</option>${members.map(m=>`<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('')}</select></label><label class="field">Points for completion<input type="number" name="points" min="0" max="10000" value="0"></label>`:''}<div class="actions"><button class="primary" type="submit">Save ${label.toLowerCase()}</button><button class="secondary" type="button" data-nav="${kind==='event'?'calendar':kind==='task'?'tasks':'more'}">Cancel</button></div></form>`}
 function avatarChoices(selected='person'){const options={person:'Person',fox:'Fox',bear:'Bear',rabbit:'Rabbit',sun:'Sun',leaf:'Leaf',star:'Star'};return Object.entries(options).map(([id,label])=>`<option value="${id}" ${id===selected?'selected':''}>${label}</option>`).join('')}
 function memberProfileForm(member){return `<form class="card form" data-profile-id="${esc(member.id)}"><label class="field">Name<input name="displayName" maxlength="70" value="${esc(member.display_name)}" required></label><label class="field">Member color<select name="color">${[['#78937D','Sage'],['#233C32','Forest'],['#C69A5D','Gold'],['#54768C','Blue'],['#9B6B72','Rose'],['#7B6C9B','Violet']].map(([value,label])=>`<option value="${value}" ${member.color===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="field">Avatar<select name="avatar">${avatarChoices(member.avatar_key)}</select></label><button class="secondary">Save profile</button></form>`}
@@ -161,6 +165,7 @@ function render(){if(!me){renderAuth();return}
   :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward')):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role))
   :screen==='budget'?budgetView(budgetData)
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
+  :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
   :screen==='maintenance-form'?maintenanceForm(domainDraft,members,propertyCareData?.templates)
   :screen==='maintenance-complete-form'?maintenanceCompleteForm(domainDraft,householdDate(me.timezone))
   :screen==='vehicles'?vehiclesView(propertyCareData,['owner','admin','adult'].includes(me.role))
@@ -202,6 +207,7 @@ async function loadData({ background = false } = {}) {
     : view === 'habits' ? ['/api/habits'] : view === 'allowance' ? ['/api/allowance']
     : view === 'budget' ? [`/api/budget?month=${encodeURIComponent(budgetMonth)}`]
     : view === 'devotional' ? ['/api/devotional']
+    : view === 'emergency' ? ['/api/emergency']
     : view === 'inventory' ? [`/api/inventory?location=${encodeURIComponent(inventoryLocation)}`]
     : view === 'maintenance' || view === 'vehicles' ? ['/api/maintenance']
     : view === 'settings' ? ['/api/sessions'] : kinds.map(kind => `/api/items?kind=${kind}`))];
@@ -245,6 +251,9 @@ async function loadData({ background = false } = {}) {
       items = [];
     } else if (view === 'devotional') {
       [devotionalData] = records;
+      items = [];
+    } else if (view === 'emergency') {
+      [emergencyData] = records;
       items = [];
     } else if (view === 'settings') {
       [sessionsData] = [records[0]?.sessions || []];
@@ -1095,6 +1104,26 @@ app.addEventListener('click', event => {
   } else if (button.prayerArchive && window.confirm('Archive this prayer request?')) {
     void saveDomain(`/api/devotional/prayers/${encodeURIComponent(button.prayerArchive)}`, 'DELETE',
       { expectedVersion: Number(button.version) }, 'Prayer request archived.');
+  }
+});
+app.addEventListener('click', event => {
+  if (screen !== 'emergency') return;
+  const button = event.target.closest('button[data-emergency-archive]');
+  if (!button || !window.confirm('Archive this emergency record?')) return;
+  void saveDomain(`/api/emergency/${encodeURIComponent(button.dataset.emergencyArchive)}`, 'DELETE',
+    { expectedVersion: Number(button.dataset.version) }, 'Emergency record archived.');
+});
+app.addEventListener('submit', event => {
+  const form = event.target;
+  if (!form.matches('.emergency-form')) return;
+  event.preventDefault();
+  document.activeElement?.blur();
+  const fields = Object.fromEntries(new FormData(form));
+  if (fields.expectedVersion) fields.expectedVersion = Number(fields.expectedVersion);
+  if (form.id === 'emergency-create') {
+    void saveDomain('/api/emergency', 'POST', fields, 'Emergency information saved.');
+  } else if (form.matches('[data-emergency-edit]')) {
+    void saveDomain(`/api/emergency/${encodeURIComponent(form.dataset.emergencyEdit)}`, 'PUT', fields, 'Emergency information updated.');
   }
 });
 app.addEventListener('submit', event => {

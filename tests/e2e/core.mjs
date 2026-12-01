@@ -484,6 +484,41 @@ for (const engine of [chromium, webkit]) {
   screenshots.push(`${engine.name()}-devotional.png`);
 
   await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=emergency]:visible').click();
+  await page.getByRole('heading', { name: 'Emergency information', exact: true }).waitFor();
+  const contactTitle = `Trusted neighbor ${engine.name()}`;
+  await page.locator('#emergency-create select[name=category]').selectOption('trusted_contact');
+  await page.locator('#emergency-create input[name=title]').fill(contactTitle);
+  await page.locator('#emergency-create input[name=contactName]').fill('Sam Neighbor');
+  await page.locator('#emergency-create input[name=relationship]').fill('Next door');
+  await page.locator('#emergency-create input[name=phone]').fill('555-0120');
+  await page.locator('#emergency-create input[name=address]').fill('Across the street');
+  await page.getByRole('button', { name: 'Save emergency information' }).click();
+  const contactCard = page.locator('.main article.card.domain-row').filter({ hasText: contactTitle });
+  await contactCard.getByText('555-0120').waitFor();
+  await contactCard.getByText('Edit record', { exact: true }).click();
+  const contactEdit = contactCard.locator('form[data-emergency-edit]');
+  await contactEdit.locator('input[name=phone]').fill('555-0121');
+  await contactEdit.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Emergency information updated.').waitFor();
+  await contactCard.getByText('555-0121').waitFor();
+  const medicalTitle = `Allergy note ${engine.name()}`;
+  await page.locator('#emergency-create select[name=category]').selectOption('medical');
+  await page.locator('#emergency-create input[name=title]').fill(medicalTitle);
+  await page.locator('#emergency-create textarea[name=details]').fill('Household-provided allergy information.');
+  await page.getByRole('button', { name: 'Save emergency information' }).click();
+  const medicalCard = page.locator('.main article.card.domain-row').filter({ hasText: medicalTitle });
+  await medicalCard.locator('.emergency-details').getByText('Household-provided allergy information.', { exact: true }).waitFor();
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} emergency information overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-emergency.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-emergency.png`);
+
+  await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=shopping]:visible').click();
   await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);

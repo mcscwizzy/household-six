@@ -132,4 +132,8 @@ button:disabled { opacity:.65; cursor:default; }
 .reading-day { padding:12px 0; border-bottom:1px solid var(--line); }
 .reading-day:last-child { border-bottom:0; }
 .reading-day p { margin:8px 0; white-space:pre-wrap; }
+.emergency-form { min-width:0; }
+.emergency-form .field, .emergency-form input, .emergency-form select, .emergency-form textarea { min-width:0; }
+.emergency-list { margin-top:24px; }
+.emergency-details { margin:12px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .allowance-record h2 { margin:0; font-size:1.1rem; }

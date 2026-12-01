@@ -652,3 +652,42 @@ class RuntimeTest(unittest.TestCase):
             "expectedVersion": request["version"], "answeredOn": "2026-11-30", "answerNote": "Home safely.",
         })
         self.assertEqual((answer[0], answer[1]["answeredOn"]), (200, "2026-11-30"))
+
+    def test_emergency_http_is_adult_only_and_household_scoped(self):
+        owner, adult, child, display = self.client(), self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        for name, role in (("adult", "adult"), ("child", "child"), ("display", "display")):
+            self.assertEqual(self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": name.title(), "username": name, "role": role,
+                "password": password,
+            })[0], 201)
+        _, adult_auth = self.request(adult, "/api/login", {"username": "adult", "password": password})
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
+        del display_auth
+
+        for client in (child, display):
+            self.assertEqual(self.request(client, "/api/emergency")[0], 403)
+        status, contact = self.request(owner, "/api/emergency", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "category": "emergency_contact",
+            "title": "Local emergency line", "contactName": "Household contact", "phone": "555-0182",
+            "relationship": "Parent", "address": "Home",
+        })
+        self.assertEqual((status, contact["phone"]), (201, "555-0182"))
+        self.assertEqual(self.request(adult, "/api/emergency")[1]["records"][0]["id"], contact["id"])
+        self.assertEqual(self.request(child, "/api/emergency", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "category": "medical",
+            "title": "Not permitted", "details": "Private details.",
+        })[0], 403)
+
+        status, medical = self.request(owner, "/api/emergency", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "category": "medical",
+            "title": "Allergy information", "details": "Household-provided allergy information.",
+        })
+        self.assertEqual(status, 201)
+        status, changed = self.request(adult, f"/api/emergency/{medical['id']}", {
+            "csrf": adult_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "category": "medical", "title": "Allergy information", "details": "Updated household-provided notes.",
+        }, method="PUT")
+        self.assertEqual((status, changed["version"]), (200, 2))

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, habits, inventory, meals, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, emergency, habits, inventory, meals, permissions, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -724,6 +724,8 @@ def write_permission(operation, role):
         return "reading.progress.self"
     if operation == "devotional.note":
         return "devotional.note.self"
+    if operation.startswith("emergency."):
+        return "emergency.manage"
     if operation.startswith("devotional.plan.") or operation in {"devotional.create", "devotional.update", "devotional.archive"}:
         return "devotional.manage"
     if operation == "prayer.create":
@@ -1030,6 +1032,25 @@ for path, method, operation in (
     app.add_api_route("/api/devotional" + path, devotional_write, methods=[method], name=operation)
 
 
+@app.get("/api/emergency")
+def emergency_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "emergency.read")
+    return emergency.load(database.engine(DB_PATH), user)
+
+
+async def emergency_write(request: Request):
+    return await domain_write(request, emergency, "emergency")
+
+
+for path, method, operation in (
+    ("", "POST", "emergency.create"),
+    ("/{target}", "PUT", "emergency.update"),
+    ("/{target}", "DELETE", "emergency.archive"),
+):
+    app.add_api_route("/api/emergency" + path, emergency_write, methods=[method], name=operation)
+
+
 async def property_care_write(request: Request):
     return await domain_write(request, property_care, "property-care")
 
@@ -1114,7 +1135,7 @@ app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="all
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",
