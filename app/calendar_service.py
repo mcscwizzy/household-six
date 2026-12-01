@@ -15,9 +15,10 @@ ONE_DAY = timedelta(days=1)
 MAX_OCCURRENCE_SCAN = 600
 MAX_SERIES_SPLIT_SCAN = 10_000
 REPEAT = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
+EVENT_CATEGORIES = {"general", "family", "school", "appointment", "birthday", "anniversary", "other"}
 RULE_FIELDS = {"FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"}
 EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i.created_by,u.display_name,u.color,
-    c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone,
+    c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone,c.category,
     o.series_item_id,o.occurrence_date
     FROM items i LEFT JOIN calendar_events c ON c.item_id=i.id AND c.household_id=i.household_id
     LEFT JOIN calendar_occurrence_overrides o ON o.override_item_id=i.id AND o.household_id=i.household_id
@@ -78,7 +79,7 @@ def validated_rule(rule, start):
         raise DomainError(422, "This calendar recurrence rule is unsupported.") from None
 
 
-def validate(connection, household, data, zone):
+def validate(connection, household, data, zone, *, existing_category=None):
     event_timezone = data.get("timezone") or zone.key
     try:
         event_zone = ZoneInfo(event_timezone)
@@ -86,6 +87,9 @@ def validate(connection, household, data, zone):
         raise DomainError(422, "Choose a supported event timezone.") from None
     title = clean(data.get("title"), 120, required=True)
     details = clean(data.get("details", ""), 1000)
+    category = data.get("category", existing_category or "general")
+    if not isinstance(category, str) or category not in EVENT_CATEGORIES:
+        raise DomainError(422, "Choose an available calendar category.")
     all_day = data.get("allDay", False)
     if type(all_day) is not bool:
         raise DomainError(422, "Choose whether the event lasts all day.")
@@ -111,7 +115,8 @@ def validate(connection, household, data, zone):
     if not all_day:
         start, end = (point.replace(tzinfo=None) for point in (start, end))
     return {"title": title, "details": details, "assigned": assigned_to, "starts": start.isoformat(),
-            "ends": end.isoformat(), "all_day": int(all_day), "rule": rule, "exceptions": json.dumps(exceptions), "event_timezone": event_zone.key}
+            "ends": end.isoformat(), "all_day": int(all_day), "rule": rule, "exceptions": json.dumps(exceptions),
+            "event_timezone": event_zone.key, "category": category}
 
 
 def event_data(record, zone):
@@ -137,6 +142,7 @@ def event_data(record, zone):
     return {
         "id": record["id"], "version": record["version"], "title": record["title"], "details": record["details"],
         "assignedTo": record["assigned_to"], "memberName": record["display_name"], "memberColor": record["color"],
+        "category": record["category"] or "general",
         "start": start, "end": end, "allDay": all_day, "rule": record["recurrence_rule"],
         "exceptions": json.loads(record["exceptions"] or "[]"),
         "timezone": record["event_timezone"] or zone.key,
@@ -283,10 +289,11 @@ def save_event(connection, user, entity, fields, version, uid=None):
         statement(connection, """UPDATE items SET title=:title,details=:details,due_at=:starts,assigned_to=:assigned,
             version=:v,updated_at=CURRENT_TIMESTAMP WHERE household_id=:h AND id=:id AND kind='event'""", **params)
     statement(connection, """INSERT INTO calendar_events
-        (item_id,household_id,starts_at,ends_at,all_day,recurrence_rule,exceptions,ics_uid,event_timezone)
-        VALUES(:id,:h,:starts,:ends,:all_day,:rule,:exceptions,:uid,:event_timezone)
+        (item_id,household_id,starts_at,ends_at,all_day,recurrence_rule,exceptions,ics_uid,event_timezone,category)
+        VALUES(:id,:h,:starts,:ends,:all_day,:rule,:exceptions,:uid,:event_timezone,:category)
         ON CONFLICT(item_id) DO UPDATE SET starts_at=:starts,ends_at=:ends,all_day=:all_day,
-        recurrence_rule=:rule,exceptions=:exceptions,event_timezone=:event_timezone WHERE household_id=:h""", **params)
+        recurrence_rule=:rule,exceptions=:exceptions,event_timezone=:event_timezone,category=:category
+        WHERE household_id=:h""", **params)
     sync_event_reminder(connection, user, entity)
 
 
@@ -348,7 +355,7 @@ def edit_occurrence(connection, user, target, current, data, mutation, zone):
     recurrence_position(series, occurrence)
 
     one_off = {**data, "repeat": "", "rule": None, "exceptions": []}
-    fields = validate(connection, household, one_off, zone)
+    fields = validate(connection, household, one_off, zone, existing_category=current["category"])
     exceptions = sorted(set(series["exceptions"] + [occurrence.isoformat()]))
     version = current["version"] + 1
     statement(connection, """UPDATE calendar_events SET exceptions=:exceptions
@@ -383,7 +390,7 @@ def edit_future(connection, user, target, current, data, mutation, zone):
     series = event_data(current, zone)
     occurrence = parse_date(data.get("occurrenceDate"))
     prior_count, _ = recurrence_position(series, occurrence)
-    fields = validate(connection, household, data, zone)
+    fields = validate(connection, household, data, zone, existing_category=current["category"])
     if not fields["rule"]:
         raise DomainError(422, "Choose a repeat schedule for this and future occurrences.")
 
@@ -494,6 +501,7 @@ def write(database, user, operation, target, data):
             return 204, None, None
         entity = replay or target or str(uuid.uuid4())
         version = 1
+        current = None
         if target:
             current = row(connection, EVENTS_SQL + " AND i.id=:id", id=entity, h=household)
             if not current:
@@ -515,7 +523,8 @@ def write(database, user, operation, target, data):
                           id=entity, h=household, v=version)
                 sync_event_reminder(connection, user, entity)
             else:
-                fields = validate(connection, household, data, zone)
+                fields = validate(connection, household, data, zone,
+                                   existing_category=current["category"] if current else None)
                 save_event(connection, user, entity, fields, version)
             mutation.finish(entity, version)
             connection.commit()
@@ -577,9 +586,15 @@ def read_ics(raw, zone):
                     point = local(item.dt)
                     excluded.append((point.date() if isinstance(point, datetime) else point).isoformat())
             uid = clean(str(part.get("UID", "")), 255, required=True)
+            category_property = part.get("CATEGORIES")
+            category_values = getattr(category_property, "cats", [category_property]) if category_property else []
+            normalized_categories = [str(value).strip().casefold() for value in category_values]
+            category = next((value for value in normalized_categories if value in EVENT_CATEGORIES),
+                            "other" if normalized_categories else "general")
             fields = {
                 "title": clean(str(part.get("SUMMARY", "Untitled event")), 120, required=True),
                 "details": clean(str(part.get("DESCRIPTION", "")), 1000),
+                "category": category,
                 "allDay": all_day, "start": local(start).isoformat(), "end": local(end).isoformat(),
                 "timezone": source_zone.key,
                 "rule": rule.to_ical().decode("ascii") if rule else None,
@@ -674,6 +689,7 @@ def export_ics(database, user):
             component = Event()
             component.add("summary", event["title"])
             component.add("description", event["details"])
+            component.add("categories", event["category"].upper())
             add_stamp(component)
             start, end = time_fields(event)
             if record["series_item_id"]:

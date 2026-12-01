@@ -34,7 +34,7 @@ let calendarData = null;
 let dashboardData = null;
 let dashboardPreferences = null;
 let wallDisplayPreferences = null;
-let calendarState = { anchor: null, view: 'month', member: '' };
+let calendarState = { anchor: null, view: 'month', member: '', category: '' };
 let calendarDraft = null;
 let calendarOccurrence = null;
 let calendarAllDay = false;
@@ -152,7 +152,7 @@ function resetPrivateViews() {
   domainDraft = null;
   calendarData = null;
   dashboardData = null;
-  calendarState = { anchor: null, view: 'month', member: '' };
+  calendarState = { anchor: null, view: 'month', member: '', category: '' };
   calendarDraft = null;
   calendarOccurrence = null;
   shoppingData = null;
@@ -601,9 +601,9 @@ app.addEventListener('click', event => {
     return;
   }
   if ('calendarSkip' in action) {
-    const { id, title, details, start, end, allDay, assignedTo, rule, version, exceptions, timezone } = calendarDraft;
+    const { id, title, details, start, end, allDay, assignedTo, rule, version, exceptions, timezone, category } = calendarDraft;
     void saveCalendar(`/api/calendar/${encodeURIComponent(id)}`, 'PUT', {
-      title, details, start, end, allDay, assignedTo: assignedTo || '', rule, timezone, expectedVersion: version,
+      title, details, start, end, allDay, assignedTo: assignedTo || '', rule, timezone, category, expectedVersion: version,
       exceptions: [...new Set([...exceptions, action.calendarSkip])],
     });
     return;
@@ -626,6 +626,9 @@ app.addEventListener('change', event => {
   if (event.target.id === 'calendar-member') {
     calendarState.member = event.target.value;
     void loadData();
+  } else if (event.target.id === 'calendar-category') {
+    calendarState.category = event.target.value;
+    render();
   } else if (event.target.name === 'scope' && event.target.form?.id === 'calendar-event-form') {
     const form = event.target.form;
     const previousScope = calendarDraft?.scope || 'occurrence';

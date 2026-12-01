@@ -235,6 +235,94 @@ class CalendarEventRemindersTest(unittest.TestCase):
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE household_id='home' AND kind='event'").scalar_one(), 0)
 
+    def test_event_category_persists_for_recurring_birthdays_and_ical_exchange(self):
+        _, birthday, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            74, title="Grandma's birthday", details="", start="2027-01-02", end="2027-01-03",
+            allDay=True, assignedTo="", timezone="America/Chicago", repeat="yearly", category="birthday"))
+        self.assertEqual(birthday["category"], "birthday")
+        exported = self.calendar.Calendar.from_ical(self.calendar.export_ics(self.engine, self.actor()))
+        birthday_ics = next(event for event in exported.walk("VEVENT") if str(event.get("SUMMARY")) == "Grandma's birthday")
+        self.assertEqual(birthday_ics.get("CATEGORIES").to_ical().decode("ascii").casefold(), "birthday")
+
+        imported_ics = "\r\n".join((
+            "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:school-event",
+            "SUMMARY:First day of school", "CATEGORIES:SCHOOL", "DTSTART;VALUE=DATE:20270823",
+            "DTEND;VALUE=DATE:20270824", "END:VEVENT", "END:VCALENDAR", "",
+        ))
+        _, result, _ = self.calendar.write(self.engine, self.actor(), "calendar.import", None,
+                                           self.mutation(75, ics=imported_ics))
+        self.assertEqual(result["created"], 1)
+        imported = self.calendar.load(self.engine, self.actor(), "2027-08-23", "2027-08-24")
+        school = next(event for event in imported["events"] if event["title"] == "First day of school")
+        self.assertEqual(school["category"], "school")
+
+    def test_calendar_rejects_unknown_event_category(self):
+        with self.assertRaises(self.calendar.DomainError) as rejected:
+            self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+                76, title="Private note", details="", start="2027-01-02", end="2027-01-03",
+                allDay=True, assignedTo="", timezone="America/Chicago", category="medical"))
+        self.assertEqual(rejected.exception.status, 422)
+
+    def test_legacy_calendar_update_without_category_preserves_existing_category(self):
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            77, title="Family birthday", details="", start="2027-01-02", end="2027-01-03",
+            allDay=True, assignedTo="", timezone="America/Chicago", category="birthday"))
+        _, updated, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], self.mutation(
+            78, expectedVersion=event["version"], title="Updated birthday", details="", start="2027-01-02",
+            end="2027-01-03", allDay=True, assignedTo="", timezone="America/Chicago"))
+        self.assertEqual(updated["category"], "birthday")
+
+    def test_legacy_occurrence_edit_without_category_preserves_series_category(self):
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            79, title="Family birthdays", details="", start="2027-01-02", end="2027-01-03",
+            allDay=True, assignedTo="", timezone="America/Chicago", repeat="weekly", category="birthday"))
+        _, updated, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], self.mutation(
+            80, expectedVersion=event["version"], scope="occurrence", occurrenceDate="2027-01-09",
+            title="Birthday moved", details="", start="2027-01-09", end="2027-01-10", allDay=True,
+            assignedTo="", timezone="America/Chicago"))
+        self.assertEqual(updated["category"], "birthday")
+
+    def test_legacy_future_series_edit_without_category_preserves_series_category(self):
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(
+            81, title="Family birthdays", details="", start="2027-01-02", end="2027-01-03",
+            allDay=True, assignedTo="", timezone="America/Chicago", repeat="weekly", category="birthday"))
+        _, updated, _ = self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"], self.mutation(
+            82, expectedVersion=event["version"], scope="future", occurrenceDate="2027-01-09",
+            title="Future birthdays", details="", start="2027-01-09", end="2027-01-10", allDay=True,
+            assignedTo="", timezone="America/Chicago", rule="FREQ=WEEKLY;COUNT=2", exceptions=[]))
+        self.assertEqual(updated["category"], "birthday")
+
+    def test_calendar_category_migration_preserves_existing_events(self):
+        from alembic import command, config
+
+        temp = tempfile.TemporaryDirectory(prefix="household-six-calendar-category-migration-")
+        path = Path(temp.name) / "legacy.sqlite3"
+        settings = config.Config()
+        settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+        engine = database.engine(path)
+        try:
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "038_calendar_occurrence_overrides")
+                connection.commit()
+            with engine.begin() as connection:
+                connection.exec_driver_sql("INSERT INTO households(id,name) VALUES('home','Home')")
+                connection.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                connection.exec_driver_sql("""INSERT INTO items(id,household_id,kind,title,created_by)
+                    VALUES('old-event','home','event','Anniversary','owner')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_events(item_id,household_id,starts_at,ends_at,all_day)
+                    VALUES('old-event','home','2026-12-01','2026-12-02',1)""")
+            database.migrate(path)
+            with engine.connect() as connection:
+                migrated = connection.exec_driver_sql("""SELECT i.id,i.title,c.category FROM items i
+                    JOIN calendar_events c ON c.item_id=i.id WHERE i.id='old-event'""").mappings().one()
+            self.assertEqual(dict(migrated), {"id": "old-event", "title": "Anniversary", "category": "general"})
+        finally:
+            database.engine.cache_clear()
+            temp.cleanup()
+
     def test_same_imported_uid_is_household_scoped(self):
         ics = "\r\n".join((
             "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:shared-calendar-id",

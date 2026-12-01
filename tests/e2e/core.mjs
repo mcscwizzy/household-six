@@ -105,9 +105,13 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'New event' }).click();
   const eventTitle = `Library visit ${engine.name()}`;
   await page.getByLabel('Event title').fill(eventTitle);
+  await page.getByLabel('Category').selectOption('school');
   await page.getByLabel('Repeat').selectOption('weekly');
   await page.getByRole('button', { name: 'Save event' }).click();
   await page.getByRole('button', { name: eventTitle, exact: true }).first().waitFor();
+  await page.getByRole('button', { name: 'agenda', exact: true }).click();
+  await page.locator('.calendar-event-category').filter({ hasText: 'School' }).first().waitFor();
+  await page.getByRole('button', { name: 'month', exact: true }).click();
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

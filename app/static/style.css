@@ -62,8 +62,11 @@
 .calendar-color-gold { --member-color:#c69a5d; } .calendar-color-blue { --member-color:#54768c; }
 .calendar-color-rose { --member-color:#9b6b72; } .calendar-color-violet { --member-color:#7b6c9b; }
 .calendar-event-title { display:block; font-weight:650; overflow-wrap:anywhere; }
+.calendar-event-category { display:inline-block; margin:0 0 3px; padding:1px 5px; border-radius:9px;
+  color:var(--forest); background:var(--cream); font-size:.68rem; font-weight:700; }
 .calendar-event .item-detail { display:block; }
 .calendar-event-compact { padding:3px 2px; font-size:.72rem; }
+.calendar-event-compact .calendar-event-category { display:none; }
 .calendar-event-compact .calendar-event-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .calendar-day-group { border:1px solid var(--line); border-radius:12px; margin:8px 0; padding:10px; min-width:0; }
 .calendar-day-group h3 { font-size:.94rem; margin:0; }
