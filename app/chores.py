@@ -4,7 +4,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from app import notifications
-from app.calendar_service import parse_date
+from app.calendar_service import attach_zone, parse_date
 from app.ledger import ADULT_ROLES, entry, point_value, reviewed_status
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
@@ -14,6 +14,8 @@ HISTORY = """SELECT c.id,c.chore_id,c.due_date,c.beneficiary,c.status,c.version,
     JOIN users u ON u.id=c.beneficiary AND u.household_id=c.household_id
     WHERE c.household_id=:h"""
 ROUTINE_ORDER = ("morning", "anytime", "bedtime")
+ROUTINE_DEFAULT_TIMES = {"morning": "08:00", "anytime": "09:00", "bedtime": "19:00"}
+ROUTINE_TIME_COLUMNS = {routine: f"{routine}_reminder_time" for routine in ROUTINE_ORDER}
 
 
 def occurrence_id(chore_id, day, member):
@@ -36,15 +38,25 @@ def get_assignments(connection, household):
 
 
 def get_routine_order(connection, household):
-    preferences = row(connection, "SELECT routine_order,version FROM household_chore_preferences WHERE household_id=:h",
-                      h=household)
+    order, _, version = get_routine_settings(connection, household)
+    return order, version
+
+
+def get_routine_settings(connection, household):
+    preferences = row(connection, "SELECT * FROM household_chore_preferences WHERE household_id=:h", h=household)
     if not preferences:
-        return list(ROUTINE_ORDER), 1
+        return list(ROUTINE_ORDER), dict(ROUTINE_DEFAULT_TIMES), 1
     order = preferences["routine_order"].split(",")
     # A malformed stored value should never hide chore groups or invent routines.
     if len(order) != len(ROUTINE_ORDER) or set(order) != set(ROUTINE_ORDER):
-        return list(ROUTINE_ORDER), preferences["version"]
-    return order, preferences["version"]
+        order = list(ROUTINE_ORDER)
+    times = {routine: preferences[ROUTINE_TIME_COLUMNS[routine]] for routine in ROUTINE_ORDER}
+    if any(not isinstance(value, str) or len(value) != 5 or value[2] != ":"
+           or not value[:2].isdigit() or not value[3:].isdigit()
+           or not 0 <= int(value[:2]) <= 23 or not 0 <= int(value[3:]) <= 59
+           for value in times.values()):
+        times = dict(ROUTINE_DEFAULT_TIMES)
+    return order, times, preferences["version"]
 
 
 def save_routine_order(connection, user, target, data):
@@ -53,15 +65,43 @@ def save_routine_order(connection, user, target, data):
             or any(not isinstance(value, str) for value in order) or set(order) != set(ROUTINE_ORDER)):
         raise DomainError(422, "Choose each chore routine once.")
     household = user["household_id"]
-    _, version = get_routine_order(connection, household)
+    _, current_times, version = get_routine_settings(connection, household)
     if expected_version(data) != version:
         raise DomainError(409, "The chore routine order changed. Refresh and try again.")
+    raw_times = data.get("reminderTimes", current_times)
+    if (not isinstance(raw_times, dict) or set(raw_times) != set(ROUTINE_ORDER)
+            or any(not isinstance(value, str) or len(value) != 5 or value[2] != ":"
+                   or not value[:2].isdigit() or not value[3:].isdigit()
+                   or not 0 <= int(value[:2]) <= 23 or not 0 <= int(value[3:]) <= 59
+                   for value in raw_times.values())):
+        raise DomainError(422, "Choose valid household routine reminder times.")
+    reminder_times = dict(raw_times)
+    times_changed = reminder_times != current_times
     next_version = version + 1
-    statement(connection, """INSERT INTO household_chore_preferences(household_id,routine_order,version)
-        VALUES(:h,:order,:version) ON CONFLICT(household_id) DO UPDATE SET
-        routine_order=excluded.routine_order,version=excluded.version,updated_at=CURRENT_TIMESTAMP""",
-              h=household, order=",".join(order), version=next_version)
+    statement(connection, """INSERT INTO household_chore_preferences
+        (household_id,routine_order,morning_reminder_time,anytime_reminder_time,bedtime_reminder_time,version)
+        VALUES(:h,:order,:morning,:anytime,:bedtime,:version)
+        ON CONFLICT(household_id) DO UPDATE SET routine_order=excluded.routine_order,
+        morning_reminder_time=excluded.morning_reminder_time,anytime_reminder_time=excluded.anytime_reminder_time,
+        bedtime_reminder_time=excluded.bedtime_reminder_time,version=excluded.version,updated_at=CURRENT_TIMESTAMP""",
+        h=household, order=",".join(order), morning=reminder_times["morning"],
+        anytime=reminder_times["anytime"], bedtime=reminder_times["bedtime"], version=next_version)
+    if times_changed:
+        for chore in statement(connection, "SELECT id FROM chores WHERE household_id=:h", h=household).mappings():
+            sync_due_reminder(connection, user, chore["id"])
     return household, next_version
+
+
+def _routine_due_datetime(day, clock, zone):
+    hour, minute = (int(value) for value in clock.split(":"))
+    local = datetime.combine(day, datetime_time(hour, minute))
+    for offset in range(181):
+        try:
+            return attach_zone(local + timedelta(minutes=offset), zone)
+        except DomainError as error:
+            if "daylight saving gap" not in str(error):
+                raise
+    raise DomainError(422, "Choose a routine reminder time outside the daylight saving gap.")
 
 
 def occurrence_checklist(connection, household, chore_id, schedule_version, occurrence, *, include_template=True):
@@ -142,9 +182,9 @@ def load_dates(database, user, days, *, include_history=False):
                         "status": state, "version": version, "scheduleVersion": template["version"],
                         "approvalRequired": bool(template["requires_approval"]), "checklist": checklist,
                     })
-        routine_order, routine_order_version = get_routine_order(connection, household)
+        routine_order, routine_times, routine_order_version = get_routine_settings(connection, household)
         result = {"date": maximum, "scheduled": board, "routineOrder": routine_order,
-                  "routineOrderVersion": routine_order_version}
+                  "routineOrderVersion": routine_order_version, "routineTimes": routine_times}
         if include_history:
             if user["role"] == "display":
                 history = []
@@ -370,14 +410,19 @@ def sync_due_reminder(connection, user, chore_id):
     due_at = None
     recurrence = "once"
     if due_day:
-        signature = f"{chore['version']}:{chore['start_date']}:{chore['repeat']}:{chore['title']}:{','.join(assignments)}"
+        _, reminder_times, _ = get_routine_settings(connection, household)
+        routine_time = reminder_times[chore["routine"]]
+        signature = f"{chore['version']}:{chore['start_date']}:{chore['repeat']}:{chore['title']}:{','.join(assignments)}:{routine_time}"
         zone = ZoneInfo(user["timezone"])
-        due_at = datetime.combine(due_day, datetime_time(9, 0), tzinfo=zone).isoformat()
+        due_at = _routine_due_datetime(due_day, routine_time, zone).astimezone(timezone.utc).isoformat(timespec="seconds")
         recurrence = chore["repeat"] if chore["repeat"] in ("daily", "weekly") else "once"
+    routine = chore["routine"] if chore else "anytime"
+    category = "routine" if routine in ("morning", "bedtime") else "chore"
+    label = f"{routine} routine" if routine in ("morning", "bedtime") else "chore"
     notifications.sync_source_reminder(
-        connection, user, key=f"chore.due:{chore_id}", category="chore", signature=signature,
-        title=f"Chore due: {chore['title']}" if chore else "Chore due",
-        body="A scheduled household chore is due today.", due_at=due_at,
+        connection, user, key=f"chore.due:{chore_id}", category=category, signature=signature,
+        title=f"{label.title()} due: {chore['title']}" if chore else "Chore due",
+        body=f"A scheduled household {label} is due today.", due_at=due_at,
         recipient_ids=assignments if assignments else None, recurrence=recurrence,
         created_by=chore["created_by"] if chore else user["id"],
         preserve_due_when_same=True,
@@ -415,8 +460,8 @@ def write(database, user, operation, target, data):
         if operation == "chore.step.toggle":
             result = {"id": entity, "stepId": data.get("stepId"), "checked": data.get("checked")}
         elif operation == "chore.routines.order":
-            order, current_version = get_routine_order(connection, household)
-            result = {"routineOrder": order, "routineOrderVersion": current_version}
+            order, times, current_version = get_routine_settings(connection, household)
+            result = {"routineOrder": order, "routineOrderVersion": current_version, "routineTimes": times}
         elif operation in states:
             result = row(connection, HISTORY + " AND c.id=:id", h=household, id=entity)
         else:

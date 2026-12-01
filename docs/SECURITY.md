@@ -25,6 +25,7 @@
   | Read and update own Today section visibility | Yes | Yes | Yes | Yes | No |
   | Read shared wall-display settings | Yes | Yes | Yes | Yes | Yes |
   | Configure shared wall-display settings | Yes | Yes | Yes | No | No |
+  | Configure household chore routine order and reminder times | Yes | Yes | Yes | No | No |
   | Read household-visible photos | Yes | Yes | Yes | Yes | No |
   | Read explicitly approved wall photos | Yes | Yes | Yes | Yes | Yes |
   | Upload, edit, archive photos or configure the slideshow | Yes | Yes | Yes | No | No |

@@ -18,7 +18,7 @@ JSON routes are same-origin. Except setup/login/health, routes require the HTTP-
 | `GET /api/summary` | Household counts and derived point balances |
 | `GET /api/events` | Authenticated household-scoped Server-Sent Events; clients refetch state after a change or reconnect |
 
-This is the existing alpha API, not OpenAPI-complete and not a stable integration contract. There is no pagination cursor or edit/delete endpoint yet. The completion handler's authenticated HTTP behavior has not been exercised in this environment because local socket creation is denied.
+This is the existing alpha API, not OpenAPI-complete and not a stable integration contract. There is no pagination cursor or edit/delete endpoint yet. Live HTTP tests exercise the authenticated routes, including household-scoped chore routine settings and role denial.
 
 
 ## Domain routes
@@ -30,7 +30,7 @@ Authenticated reads use `GET`. Writes use a session, CSRF token and a canonical 
 | Today | `GET /api/dashboard` |
 | Calendar | `GET/POST /api/calendar`, `PUT/DELETE /api/calendar/{id}`, `GET /api/calendar/export`, `POST /api/calendar/import` |
 | Shopping | `GET /api/shopping`, `POST /api/shopping/lists`, `POST /api/shopping/lists/{id}/items`, `PUT/DELETE /api/shopping/items/{id}`, `POST /api/items/{id}/complete` |
-| Chores | `GET/POST /api/chores`, `PUT/DELETE /api/chores/{id}`, `POST /api/chores/{id}/complete`, `POST /api/chores/occurrences/{id}/review` |
+| Chores | `GET/POST /api/chores`, `PUT/DELETE /api/chores/{id}`, `POST /api/chores/{id}/complete`, `POST /api/chores/occurrences/{id}/review`, `PUT /api/chores/routines/order` (adult-only order and reminder-time settings) |
 | Rewards | `GET/POST /api/rewards`, `PUT/DELETE /api/rewards/{id}`, `POST /api/rewards/{id}/request`, `POST /api/rewards/redemptions/{id}/review` |
 | Recipes and meals | `GET/POST /api/recipes`, `GET/POST /api/meals`, `PUT/DELETE /api/recipes/{id}` and `/api/meals/{id}`, `POST /api/meals/groceries` |
 | Inventory and announcements | `GET/POST /api/inventory`, `PUT/DELETE /api/inventory/{id}`, `POST /api/inventory/{id}/stock`, `GET/POST /api/announcements`, `PUT/DELETE /api/announcements/{id}`, `POST /api/announcements/{id}/ack` |

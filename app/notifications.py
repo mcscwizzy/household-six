@@ -104,6 +104,18 @@ def _quiet_end(now, quiet_start, quiet_end, tz_name):
     return end_local.astimezone(timezone.utc)
 
 
+def _first_valid_local_minute(candidate):
+    """Move a recurring wall-clock time through a DST gap to its first valid minute."""
+    zone = candidate.tzinfo
+    local = candidate.replace(tzinfo=None)
+    for _ in range(181):
+        aware = local.replace(tzinfo=zone, fold=0)
+        if aware.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) == local:
+            return aware
+        local += timedelta(minutes=1)
+    return candidate
+
+
 def _advance_occurrence(due, now, recurrence, interval, tz_name):
     if recurrence == "once":
         return None
@@ -125,6 +137,7 @@ def _advance_occurrence(due, now, recurrence, interval, tz_name):
             year = candidate.year + interval
             day = min(candidate.day, calendar.monthrange(year, candidate.month)[1])
             candidate = candidate.replace(year=year, day=day)
+        candidate = _first_valid_local_minute(candidate)
         if candidate > now_local:
             return candidate.astimezone(timezone.utc)
     # The bounded catch-up prevents a very old recurring job monopolizing the
@@ -144,6 +157,7 @@ def _advance_occurrence(due, now, recurrence, interval, tz_name):
         year = base.year + interval
         day = min(base.day, calendar.monthrange(year, base.month)[1])
         candidate = base.replace(year=year, day=day)
+    candidate = _first_valid_local_minute(candidate)
     return candidate.astimezone(timezone.utc)
 
 

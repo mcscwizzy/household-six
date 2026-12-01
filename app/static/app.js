@@ -597,6 +597,15 @@ app.addEventListener('change', event => {
 
 app.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.matches('[data-chore-routine-times]')) {
+    event.preventDefault();
+    const reminderTimes = Object.fromEntries(new FormData(form));
+    void saveDomain('/api/chores/routines/order', 'PUT', {
+      order: choreData?.routineOrder || ['morning', 'anytime', 'bedtime'],
+      reminderTimes, expectedVersion: choreData?.routineOrderVersion,
+    }, 'Routine reminder times saved.', 'tasks');
+    return;
+  }
   if (form.id === 'calendar-event-form') {
     event.preventDefault();
     const path = calendarDraft?.id ? `/api/calendar/${encodeURIComponent(calendarDraft.id)}` : '/api/calendar';

@@ -40,6 +40,7 @@ DEVOTIONAL_TITLE = f"compose-reading-plan-{RUN_ID}"
 INVENTORY_TITLE = f"compose-inventory-barcode-{RUN_ID}"
 INVENTORY_BARCODE = f"COMPOSE-{RUN_ID[:20]}"
 ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
+ROUTINE_REMINDER_TIMES = {"morning": "07:15", "anytime": "10:30", "bedtime": "20:45"}
 WALL_DISPLAY_SETTINGS = {
     "enabledWidgets": ["appointments", "chores", "photos"], "showClock": False,
     "showCalendar": True, "screensaverEnabled": True,
@@ -116,6 +117,9 @@ def create_and_complete():
         "username": USERNAME, "password": PASSWORD,
     })
     csrf = setup["csrf"]
+    _, routine_defaults = request("/api/chores")
+    if routine_defaults["routineTimes"] != {"morning": "08:00", "anytime": "09:00", "bedtime": "19:00"}:
+        raise AssertionError("household routine reminder defaults were not available")
     _, wall_defaults = request("/api/dashboard/display-preferences")
     if wall_defaults["version"] != 0:
         raise AssertionError("wall display did not start with the compatible default settings")
@@ -195,6 +199,7 @@ def create_and_complete():
     })
     _, routine_order = request("/api/chores/routines/order", "PUT", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "order": ROUTINE_ORDER,
+        "reminderTimes": ROUTINE_REMINDER_TIMES,
     })
     _, recipe = request("/api/recipes", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": RECIPE_TITLE, "details": "Restart check",
@@ -278,8 +283,9 @@ def create_and_complete():
         raise AssertionError("planned meal was not saved")
     if calendar_event["title"] != CALENDAR_TITLE:
         raise AssertionError("calendar event was not saved")
-    if routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2:
-        raise AssertionError("chore routine order was not saved")
+    if (routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2
+            or routine_order["routineTimes"] != ROUTINE_REMINDER_TIMES):
+        raise AssertionError("chore routine settings were not saved")
     if not favorite["favorite"] or favorite["tags"] != ["compose", "favorite"]:
         raise AssertionError("recipe tags or favorite state was not saved")
     if announcement["targetedMemberIds"] != [child["id"]]:
@@ -352,8 +358,9 @@ def verify_persisted():
         raise AssertionError("task was not preserved after container restart")
     chore_day = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
     _, board = request(f"/api/chores?date={chore_day}")
-    if board["routineOrder"] != ROUTINE_ORDER or board["routineOrderVersion"] != 2:
-        raise AssertionError("chore routine order was not preserved after restart")
+    if (board["routineOrder"] != ROUTINE_ORDER or board["routineOrderVersion"] != 2
+            or board["routineTimes"] != ROUTINE_REMINDER_TIMES):
+        raise AssertionError("chore routine settings were not preserved after restart")
     chore = next((entry for entry in board["scheduled"] if entry["title"] == CHORE_TITLE), None)
     if (not chore or chore["status"] != "approved"
             or [step["title"] for step in chore["checklist"]] != ["Check restart coverage", "Keep the checklist"]

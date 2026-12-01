@@ -83,6 +83,70 @@ class ChoreChecklistTest(unittest.TestCase):
                               self.mutation(24, expectedVersion=1, order=["morning", "anytime", "bedtime"]))
         self.assertEqual(denied.exception.status, 403)
 
+    def test_routine_reminder_times_are_configurable_and_reschedule_existing_jobs(self):
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
+        defaults = {"morning": "08:00", "anytime": "09:00", "bedtime": "19:00"}
+        self.assertEqual(self.chores.load(self.engine, self.actor())["routineTimes"], defaults)
+
+        chores = {}
+        for suffix, routine in enumerate(("morning", "anytime", "bedtime"), start=50):
+            _, chore, _ = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
+                suffix, title=f"{routine} reminder", start=today, repeat="daily", routine=routine,
+                assignees=["child"], points=0, checklist=[]))
+            chores[routine] = chore
+
+        with self.engine.connect() as con:
+            original = {routine: con.exec_driver_sql(
+                "SELECT due_at FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                (f"chore.due:{chore['id']}",)).scalar_one() for routine, chore in chores.items()}
+        self.assertEqual({routine: value[11:16] for routine, value in original.items()}, defaults)
+
+        custom = {"morning": "07:15", "anytime": "10:30", "bedtime": "20:45"}
+        status, saved, _ = self.chores.write(self.engine, self.actor(), "chore.routines.order", None,
+            self.mutation(53, expectedVersion=1, order=["bedtime", "morning", "anytime"], reminderTimes=custom))
+
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["routineTimes"], custom)
+        self.assertEqual(saved["routineOrderVersion"], 2)
+        self.assertEqual(self.chores.load(self.engine, self.actor("foreign"))["routineTimes"], defaults)
+        with self.engine.connect() as con:
+            updated = {routine: con.exec_driver_sql(
+                "SELECT due_at FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                (f"chore.due:{chore['id']}",)).scalar_one() for routine, chore in chores.items()}
+            categories = {routine: con.exec_driver_sql(
+                "SELECT category FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                (f"chore.due:{chore['id']}",)).scalar_one() for routine, chore in chores.items()}
+        self.assertEqual({routine: value[11:16] for routine, value in updated.items()}, custom)
+        self.assertEqual(categories, {"morning": "routine", "anytime": "chore", "bedtime": "routine"})
+
+    def test_routine_reminder_times_reject_invalid_values_and_child_changes(self):
+        with self.assertRaises(self.chores.DomainError) as invalid:
+            self.chores.write(self.engine, self.actor(), "chore.routines.order", None,
+                self.mutation(54, expectedVersion=1, order=["morning", "anytime", "bedtime"],
+                              reminderTimes={"morning": "25:00", "anytime": "09:00", "bedtime": "19:00"}))
+        self.assertEqual(invalid.exception.status, 422)
+
+        with self.assertRaises(self.chores.DomainError) as denied:
+            self.chores.write(self.engine, self.actor("child"), "chore.routines.order", None,
+                self.mutation(55, expectedVersion=1, order=["morning", "anytime", "bedtime"],
+                              reminderTimes={"morning": "08:00", "anytime": "09:00", "bedtime": "19:00"}))
+        self.assertEqual(denied.exception.status, 403)
+
+    def test_routine_reminder_time_moves_forward_through_a_daylight_saving_gap(self):
+        user = {**self.actor(), "timezone": "America/Chicago"}
+        times = {"morning": "02:30", "anytime": "09:00", "bedtime": "19:00"}
+        self.chores.write(self.engine, user, "chore.routines.order", None,
+            self.mutation(56, expectedVersion=1, order=["morning", "anytime", "bedtime"], reminderTimes=times))
+        _, chore, _ = self.chores.write(self.engine, user, "chore.create", None, self.mutation(
+            57, title="DST routine", start="2027-03-14", repeat="once", routine="morning",
+            assignees=["child"], points=0, checklist=[]))
+
+        with self.engine.connect() as con:
+            due_at, category = con.exec_driver_sql("""SELECT due_at,category FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"chore.due:{chore['id']}",)).one()
+        self.assertEqual(due_at, "2027-03-14T08:00:00+00:00")
+        self.assertEqual(category, "routine")
+
     def test_today_dashboard_uses_the_household_routine_order(self):
         from app import dashboard
 

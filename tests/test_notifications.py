@@ -3,6 +3,7 @@ import importlib
 import tempfile
 import unittest
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app import database
@@ -38,6 +39,14 @@ class NotificationSchedulerTest(unittest.TestCase):
             return dict(con.exec_driver_sql(
                 "SELECT id,household_id,role FROM users WHERE id=?", (member,),
             ).mappings().one())
+
+    def test_recurring_reminder_advances_to_first_valid_minute_across_dst_gap(self):
+        due = datetime.fromisoformat("2027-03-13T08:30:00+00:00")
+        now = datetime.fromisoformat("2027-03-14T07:00:00+00:00")
+
+        next_due = self.notifications._advance_occurrence(due, now, "daily", 1, "America/Chicago")
+
+        self.assertEqual(next_due, datetime(2027, 3, 14, 8, 0, tzinfo=timezone.utc))
 
     def inventory_actor(self, member="owner"):
         with database.LegacyConnection(self.path) as con:

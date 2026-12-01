@@ -307,6 +307,14 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Move Morning routine later' }).click();
   await page.getByText('Routine order saved.').waitFor();
   const savedRoutineOrder = await page.locator('.chore-routine-order li strong').allTextContents();
+  await page.getByLabel('Morning routine reminder time').fill('07:15');
+  await page.getByLabel('Anytime chore reminder time').fill('10:30');
+  await page.getByLabel('Bedtime routine reminder time').fill('20:45');
+  const routineTimesSaved = page.waitForResponse(response => response.url().endsWith('/api/chores/routines/order')
+    && response.request().method() === 'PUT');
+  await page.getByRole('button', { name: 'Save routine reminder times' }).click();
+  assert.equal((await routineTimesSaved).status(), 200, `${engine.name()} routine reminder times should save`);
+  await page.getByText('Routine reminder times saved.').waitFor();
   await page.getByRole('button', { name: 'Done ordering' }).click();
   const anytimeName = `Anytime task ${engine.name()}`;
   const bedtimeName = `Bedtime task ${engine.name()}`;

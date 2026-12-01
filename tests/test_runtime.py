@@ -336,10 +336,12 @@ class RuntimeTest(unittest.TestCase):
         _, board = self.request(child, f"/api/chores?date={tomorrow}")
         self.assertEqual(board["routineOrder"], ["morning", "anytime", "bedtime"])
         reorder = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
-                   "order": ["bedtime", "morning", "anytime"]}
+                   "order": ["bedtime", "morning", "anytime"],
+                   "reminderTimes": {"morning": "07:15", "anytime": "10:30", "bedtime": "20:45"}}
         status, updated_order = self.request(owner, "/api/chores/routines/order", reorder, method="PUT")
         self.assertEqual((status, updated_order["routineOrder"], updated_order["routineOrderVersion"]),
                          (200, ["bedtime", "morning", "anytime"], 2))
+        self.assertEqual(updated_order["routineTimes"], reorder["reminderTimes"])
         child_reorder = {**reorder, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
                          "expectedVersion": 2, "order": ["morning", "anytime", "bedtime"]}
         self.assertEqual(self.request(child, "/api/chores/routines/order", child_reorder, method="PUT")[0], 403)
