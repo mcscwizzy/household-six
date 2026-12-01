@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
+- Added migration 023 for durable 7, 30 and 100 check-in habit achievements. Habit cards show unlocked badges and the next consecutive-check-in milestone.
 - Added migration 022 for daily or selected-weekday habit schedules. Existing habits migrate as daily; check-ins are accepted only on scheduled days, and streaks count consecutive scheduled occurrences across rest days.
 - Added migration 021 for ordered chore subtasks and occurrence-level completion snapshots. Assigned household members can mark steps complete or reopen them; the server validates the assignment and versions and prevents chore completion until all steps are checked. Template edits do not rewrite a checklist once its occurrence has started.
 - Added migration 020 for durable scheduled reminders, per-member notification preferences/inboxes and read states. Reminder jobs support once/daily/weekly/monthly/yearly cadence, bounded SQLite execution, deduplicated delivery, quiet hours, up to five retries, cancellation and recovery after restart. Adults can target active household members; children can create only personal low-risk reminders; display roles are denied.

@@ -10,6 +10,8 @@ export function habitsView(data) {
       <div class="actions"><strong class="item-title">${h(habit.title)}</strong><span class="badge">${habit.streak} ${habit.frequency === 'daily' ? 'day' : 'scheduled check-in'} streak</span></div>
       <p class="item-detail">${h([habit.display_name, habit.details,
         habit.frequency === 'daily' ? 'Every day' : `Weekly · ${habit.weekdays.map(day => ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][day]).join(', ')}`].filter(Boolean).join(' · '))}</p>
+      ${habit.nextMilestone ? `<p class="item-detail">Next milestone: ${habit.nextMilestone} consecutive check-ins</p>` : ''}
+      ${habit.achievements.length ? `<div class="habit-achievements" aria-label="Habit achievements">${habit.achievements.map(item => `<span class="badge">★ ${item.milestone} check-ins</span>`).join('')}</div>` : ''}
       <div class="actions">
         <button class="primary" data-habit-check="${h(habit.id)}" ${habit.checked || !habit.dueToday ? 'disabled' : ''}>${habit.checked ? 'Checked in today' : habit.dueToday ? 'Check in today' : 'Not scheduled today'}</button>
         <button class="text-button" data-habit-edit="${h(habit.id)}" aria-label="Edit habit ${h(habit.title)}">Edit</button>

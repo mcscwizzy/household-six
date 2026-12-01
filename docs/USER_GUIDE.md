@@ -6,7 +6,7 @@
 4. An owner or admin can add member profiles under More → Members. Child profiles do not need an email. An adult profile needs a password to sign in.
 5. Mark a task or list entry complete with its check button. A task with points assigned to a member adds those points exactly once.
 6. Adults can schedule chores from Tasks → New chore. Add optional checklist steps one per line; an assigned member checks each step before checking off the chore. Adults can edit the schedule, while a checklist already started for an occurrence keeps its original steps.
-7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** to choose the days that count toward its streak. A check-in is available only on a scheduled day, and rest days do not break the streak.
+7. Create a habit from More → Habits. Habits default to every day; choose **Selected weekdays** to choose the days that count toward its streak. A check-in is available only on a scheduled day, and rest days do not break the streak. Consecutive streaks unlock badges at 7, 30 and 100 scheduled check-ins.
 7. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
 ## Reminders and notifications

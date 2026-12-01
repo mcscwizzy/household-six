@@ -9,6 +9,7 @@ from app.mutations import DomainError, Mutation, clean, expected_version, row, s
 HABITS = """SELECT a.id,a.member_id,a.title,a.details,a.version,u.display_name,a.frequency,a.weekdays
     FROM habits a JOIN users u ON u.id=a.member_id AND u.household_id=a.household_id
     WHERE a.household_id=:h AND a.archived_at IS NULL AND u.disabled_at IS NULL"""
+MILESTONES = (7, 30, 100)
 
 
 def local_today(user):
@@ -66,8 +67,12 @@ def habits_for(connection, user, entity=None):
         while expected is not None and expected in checked_days:
             streak += 1
             expected = _previous_due(expected, weekdays)
+        achievements = [dict(record) for record in statement(connection, """SELECT milestone,unlocked_at AS unlockedAt
+            FROM habit_achievements WHERE household_id=:h AND habit_id=:id ORDER BY milestone""",
+            h=household, id=habit["id"]).mappings()]
+        next_milestone = next((threshold for threshold in MILESTONES if threshold > streak), None)
         result.append({**habit, "weekdays": weekdays, "streak": streak, "checked": today in checked_days,
-                       "dueToday": due_today,
+                       "dueToday": due_today, "achievements": achievements, "nextMilestone": next_milestone,
                        "days": [day.isoformat() for day in dates[:30]]})
     return result
 
@@ -106,6 +111,12 @@ def write(database, user, operation, target, data):
                     raise DomainError(409, "This habit is not scheduled for today.")
                 statement(connection, """INSERT INTO habit_checkins(habit_id,day,household_id,actor_id)
                     VALUES(:id,:day,:h,:actor) ON CONFLICT(habit_id,day) DO NOTHING""", **params, day=day)
+                streak = habits_for(connection, user, entity)[0]["streak"]
+                for threshold in MILESTONES:
+                    if streak >= threshold:
+                        statement(connection, """INSERT INTO habit_achievements(household_id,habit_id,milestone)
+                            VALUES(:h,:id,:milestone) ON CONFLICT(household_id,habit_id,milestone) DO NOTHING""",
+                                  h=household, id=entity, milestone=threshold)
             elif operation == "habit.archive":
                 version += 1
                 statement(connection, "UPDATE habits SET archived_at=CURRENT_TIMESTAMP,version=:v WHERE id=:id AND household_id=:h",

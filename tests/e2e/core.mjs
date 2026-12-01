@@ -360,6 +360,7 @@ for (const engine of [chromium, webkit]) {
   const habit = page.locator('article').filter({ hasText: habitName });
   await habit.getByRole('button', { name: 'Check in today' }).click();
   await habit.getByText('1 day streak').waitFor();
+  await habit.getByText('Next milestone: 7 consecutive check-ins').waitFor();
   const habitDate = await page.locator('.greeting .subtle').textContent();
   await page.getByRole('button', { name: 'New habit' }).click();
   const weeklyHabitName = `Practice piano ${engine.name()}`;
