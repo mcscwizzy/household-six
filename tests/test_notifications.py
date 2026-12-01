@@ -2,6 +2,7 @@
 import importlib
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 from app import database
@@ -11,6 +12,7 @@ class NotificationSchedulerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.notifications = importlib.import_module("app.notifications")
+        cls.inventory = importlib.import_module("app.inventory")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="household-six-notifications-")
@@ -35,6 +37,110 @@ class NotificationSchedulerTest(unittest.TestCase):
             return dict(con.exec_driver_sql(
                 "SELECT id,household_id,role FROM users WHERE id=?", (member,),
             ).mappings().one())
+
+    def inventory_actor(self, member="owner"):
+        with database.LegacyConnection(self.path) as con:
+            return con.execute("""SELECT u.id,u.household_id,u.role,h.timezone
+                FROM users u JOIN households h ON h.id=u.household_id WHERE u.id=?""", (member,)).fetchone()
+
+    def inventory_write(self, actor, operation, target, fields):
+        return self.inventory.write(self.engine, actor, operation, target, {
+            **fields, "mutationId": str(uuid.uuid4()),
+        })
+
+    def test_inventory_expiration_uses_household_local_time_and_archive_cancels_job(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
+        actor = self.inventory_actor()
+        status, item, _ = self.inventory_write(actor, "inventory.create", None, {
+            "title": "Milk", "location": "refrigerator", "quantity": "1", "unit": "carton",
+            "threshold": "0", "expiresOn": "2027-04-30",
+        })
+        self.assertEqual(status, 201)
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT id,due_at,state FROM scheduled_reminders
+                WHERE household_id='home' AND category='inventory.expiration'""").mappings().one_or_none()
+        self.assertIsNotNone(reminder, "inventory expiry should create a persistent reminder job")
+        self.assertEqual(reminder["due_at"], "2027-04-30T14:00:00+00:00")
+        self.inventory_write(actor, "inventory.archive", item["id"], {"expectedVersion": item["version"]})
+        with self.engine.connect() as con:
+            state = con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?", (reminder["id"],)).scalar_one()
+        self.assertEqual(state, "cancelled")
+
+    def test_low_stock_transition_schedules_alert_for_active_non_display_members(self):
+        actor = self.inventory_actor()
+        _, item, _ = self.inventory_write(actor, "inventory.create", None, {
+            "title": "Rice", "location": "pantry", "quantity": "2", "unit": "bags",
+            "threshold": "1", "expiresOn": "",
+        })
+        self.assertFalse(self.notifications.load(self.engine, actor)["reminders"])
+        _, low_item, _ = self.inventory_write(actor, "inventory.stock", item["id"], {
+            "direction": "use", "amount": "1", "expectedVersion": item["version"],
+        })
+        self.assertTrue(low_item["low"])
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT id,due_at,member_ids FROM scheduled_reminders
+                WHERE household_id='home' AND category='inventory.low_stock' AND state='active'""").mappings().one_or_none()
+        self.assertIsNotNone(reminder, "crossing the stock threshold should create a persistent alert")
+        processed = self.notifications.process_due(self.engine, now=reminder["due_at"])
+        self.assertEqual(processed["notificationsCreated"], 3)
+        with self.engine.connect() as con:
+            recipients = {row[0] for row in con.exec_driver_sql(
+                "SELECT user_id FROM notifications WHERE reminder_id=?", (reminder["id"],)).all()}
+        self.assertEqual(recipients, {"owner", "adult", "child"})
+
+    def test_restock_cancels_low_stock_job_and_later_threshold_crossing_reactivates_it(self):
+        actor = self.inventory_actor()
+        _, item, _ = self.inventory_write(actor, "inventory.create", None, {
+            "title": "Beans", "location": "pantry", "quantity": "2", "unit": "cans",
+            "threshold": "1", "expiresOn": "",
+        })
+        _, low_item, _ = self.inventory_write(actor, "inventory.stock", item["id"], {
+            "direction": "use", "amount": "1", "expectedVersion": item["version"],
+        })
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT id,state,version FROM scheduled_reminders
+                WHERE household_id='home' AND category='inventory.low_stock'""").mappings().one()
+        self.notifications.cancel_reminder(self.engine, actor, reminder["id"], {
+            "mutationId": str(uuid.uuid4()), "expectedVersion": reminder["version"],
+        })
+        _, renamed_item, _ = self.inventory_write(actor, "inventory.update", item["id"], {
+            "title": "Black beans", "location": "pantry", "quantity": "1", "unit": "cans",
+            "threshold": "1", "expiresOn": "", "expectedVersion": low_item["version"],
+        })
+        with self.engine.connect() as con:
+            self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                                 (reminder["id"],)).scalar_one(), "cancelled")
+        self.inventory_write(actor, "inventory.stock", item["id"], {
+            "direction": "restock", "amount": "1", "expectedVersion": renamed_item["version"],
+        })
+        with self.engine.connect() as con:
+            self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                                 (reminder["id"],)).scalar_one(), "cancelled")
+        _, stocked_item, _ = self.inventory_write(actor, "inventory.stock", item["id"], {
+            "direction": "use", "amount": "1", "expectedVersion": renamed_item["version"] + 1,
+        })
+        self.assertTrue(stocked_item["low"])
+        with self.engine.connect() as con:
+            state = con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE id=?",
+                                        (reminder["id"],)).scalar_one()
+        self.assertEqual(state, "active")
+
+    def test_inventory_low_alert_is_recovered_after_database_engine_restart(self):
+        actor = self.inventory_actor()
+        _, item, _ = self.inventory_write(actor, "inventory.create", None, {
+            "title": "Oats", "location": "pantry", "quantity": "0", "unit": "bags",
+            "threshold": "1", "expiresOn": "",
+        })
+        self.assertTrue(item["low"])
+        with self.engine.connect() as con:
+            due = con.exec_driver_sql("""SELECT due_at FROM scheduled_reminders
+                WHERE household_id='home' AND category='inventory.low_stock' AND state='active'""").scalar_one()
+        database.engine.cache_clear()
+        reopened = database.engine(self.path)
+        result = self.notifications.process_due(reopened, now=due)
+        self.assertEqual(result["notificationsCreated"], 3)
+        self.assertEqual(self.notifications.process_due(reopened, now=due)["processed"], 0)
 
     def reminder(self, suffix, **fields):
         return {"mutationId": f"123e4567-e89b-42d3-a456-{suffix:012d}", **fields}

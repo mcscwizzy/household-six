@@ -26,7 +26,7 @@ docker compose ps
 docker compose logs --tail=100 household-six
 ```
 
-Migration 027 was built with Docker Compose v1.29.2 through `docker-compose` on a local x86_64 Docker Engine. The app reached healthy status, preserved an authenticated session, task, ordered routines, completed checklist chore, checked weekly habit, uploaded document, due reminder, tagged favorite recipe, targeted announcement audience and inventory barcode after container restart. A separate disposable schema-27 database passed `PRAGMA integrity_check` and verified the barcode column. A single 20-second idle-period sample reported 0.26% CPU and 61.25 MiB / 512 MiB; this does not establish current sustained capacity. Compose v2 and a physical NAS are not established by these local runs.
+Migration 028 was built with Docker Compose v1.29.2 through `docker-compose` on a local x86_64 Docker Engine. The app reached healthy status, preserved an authenticated session and synthetic household records, retained the inventory expiration job, and delivered a low-stock notice after container restart. A separate named-volume restore passed `PRAGMA integrity_check` at schema 28 and retained reminder sources, an uploaded file and the configuration snapshot. One post-restart sample read 0.24% CPU and 57.78 MiB / 512 MiB; this is not a sustained capacity test. Compose v2 and a physical NAS are not established by these local runs.
 
 The service uses a non-root user, read-only container filesystem, dropped capabilities, `no-new-privileges`, health check, restart policy, bounded CPU/memory, and rotated JSON logs. Persistent data and backups use separate named volumes by default. Review port and volume names before deploying alongside existing NAS applications.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added migration 028 for source-linked inventory reminders. Expiration jobs are scheduled at 9 a.m. household local time; low-stock alerts are emitted when an item is created at or below threshold or stock first crosses into low stock. They respect member notification preferences and quiet hours, are withdrawn when restocked or archived, and do not consume the manual reminder limit.
 - Added migration 027 for optional inventory barcodes with manual entry and local camera scanning in browsers that provide `BarcodeDetector`. Scanning begins only after the user taps the control; camera data stays in the browser and no external barcode lookup is performed.
 - Added migration 026 for household-scoped announcement audiences. Adults can target active members; child views and acknowledgments are audience-scoped, and read-only display sessions receive household-wide announcements only. No targeted notification delivery is implied.
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
@@ -13,7 +14,7 @@
 - Added migration 022 for daily or selected-weekday habit schedules. Existing habits migrate as daily; check-ins are accepted only on scheduled days, and streaks count consecutive scheduled occurrences across rest days.
 - Added migration 021 for ordered chore subtasks and occurrence-level completion snapshots. Assigned household members can mark steps complete or reopen them; the server validates the assignment and versions and prevents chore completion until all steps are checked. Template edits do not rewrite a checklist once its occurrence has started.
 - Added migration 020 for durable scheduled reminders, per-member notification preferences/inboxes and read states. Reminder jobs support once/daily/weekly/monthly/yearly cadence, bounded SQLite execution, deduplicated delivery, quiet hours, up to five retries, cancellation and recovery after restart. Adults can target active household members; children can create only personal low-risk reminders; display roles are denied.
-- Added an authenticated reminders/notifications view, member notification preferences, SSE refresh signals on delivery, responsive Chromium/WebKit coverage and Compose restart smoke coverage for due reminder recovery. External push remains disabled and no planner module automatically emits reminder jobs yet.
+- Added an authenticated reminders/notifications view, member notification preferences, SSE refresh signals on delivery, responsive Chromium/WebKit coverage and Compose restart smoke coverage for due reminder recovery. Inventory expiry and low-stock now generate durable local jobs; other planner sources, external push and durable SSE replay remain incomplete.
 - Improved in-progress account form preservation across SSE refreshes, including blurred profile, invitation and managed-profile edits; successfully saved forms now become clean render baselines.
 - Added an explicit owner, administrator, adult, child and read-only display permission matrix and additive account fields for member avatars, managed-profile markers and device sessions.
 - Added household-scoped profile edits, account disable/reactivation, administrator-assisted password reset, session revocation and owner/administrator session listing.

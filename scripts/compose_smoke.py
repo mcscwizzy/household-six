@@ -107,10 +107,12 @@ def create_and_complete():
     _, favorite = request(f"/api/recipes/{recipe['id']}/favorite", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "favorite": True,
     })
+    expiry_date = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                   + timedelta(days=7)).isoformat()
     _, inventory = request("/api/inventory", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": INVENTORY_TITLE,
-        "location": "pantry", "quantity": "3", "unit": "cans", "threshold": "1",
-        "barcode": INVENTORY_BARCODE,
+        "location": "pantry", "quantity": "1", "unit": "cans", "threshold": "1",
+        "expiresOn": expiry_date, "barcode": INVENTORY_BARCODE,
     })
     _, chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
@@ -160,7 +162,9 @@ def create_and_complete():
         raise AssertionError("targeted announcement audience was not saved")
     if inventory["barcode"] != INVENTORY_BARCODE:
         raise AssertionError("inventory barcode was not saved")
-    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode, document and reminder: {TITLE}")
+    if not inventory["low"]:
+        raise AssertionError("inventory low-stock state was not saved")
+    print(f"Created disposable task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, low-stock inventory item, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -216,10 +220,30 @@ def verify_persisted():
     inventory = next((item for item in stock["items"] if item["title"] == INVENTORY_TITLE), None)
     if not inventory or inventory["barcode"] != INVENTORY_BARCODE:
         raise AssertionError("inventory barcode did not survive container restart")
+    if not inventory["low"]:
+        raise AssertionError("inventory stock level did not survive container restart")
+    _, reminder_state = request("/api/notifications")
+    expiry_reminder = next((reminder for reminder in reminder_state["reminders"]
+                            if reminder["category"] == "inventory.expiration"
+                            and reminder["title"] == f"Inventory expires today: {INVENTORY_TITLE}"), None)
+    if not expiry_reminder:
+        raise AssertionError("inventory expiration job did not survive container restart")
+    deadline = time.monotonic() + 12
+    low_stock_notice = None
+    while time.monotonic() < deadline:
+        _, inbox = request("/api/notifications")
+        low_stock_notice = next((item for item in inbox["notifications"]
+                                 if item["category"] == "inventory.low_stock"
+                                 and item["title"] == f"Low stock: {INVENTORY_TITLE}"), None)
+        if low_stock_notice:
+            break
+        time.sleep(.25)
+    if not low_stock_notice:
+        raise AssertionError("inventory low-stock job was not delivered after restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode, document and reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist chore, weekly habit, tagged favorite recipe, targeted announcement, inventory barcode and reminders, document and manual reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

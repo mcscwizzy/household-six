@@ -5,6 +5,7 @@ import re
 import uuid
 from zoneinfo import ZoneInfo
 
+from app import notifications
 from app.calendar_service import parse_date
 from app.dates import local_day
 from app.ledger import ADULT_ROLES
@@ -125,7 +126,12 @@ def write(database, user, operation, target, data):
         mutation = Mutation(connection, user, operation, data, target)
         entity = mutation.replay_id
         if not entity:
+            before = find(connection, user["household_id"], target) if target else None
             entity, version = save(connection, user, operation, target, data)
+            archived = operation == "inventory.archive"
+            reminder_item = exposed(before, user) if archived else exposed(
+                find(connection, user["household_id"], entity), user)
+            notifications.sync_inventory_reminders(connection, user, reminder_item, archived=archived)
             mutation.finish(entity, version)
             connection.commit()
         changed = None if mutation.replay_id else entity

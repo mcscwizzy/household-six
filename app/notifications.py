@@ -6,7 +6,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
@@ -52,7 +52,9 @@ def _parse_time(value, *, required=True):
 
 
 def _iso(value):
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+    utc_value = value.astimezone(timezone.utc)
+    precision = "microseconds" if utc_value.microsecond else "seconds"
+    return utc_value.isoformat(timespec=precision)
 
 
 def _clean_clock(value):
@@ -145,6 +147,82 @@ def _serialize_notification(record):
     return {"id": record["id"], "category": record["category"], "title": record["title"],
             "body": record["body"], "availableAt": record["available_at"],
             "createdAt": record["created_at"], "readAt": record["read_at"]}
+
+
+def _sync_inventory_source(connection, actor, *, key, category, signature, title, body, due_at):
+    household = actor["household_id"]
+    existing = row(connection, """SELECT * FROM scheduled_reminders
+        WHERE household_id=:household AND source_key=:key""", household=household, key=key)
+    if signature is None:
+        if existing and existing["source_signature"] is not None:
+            state = "cancelled" if existing["state"] == "active" else existing["state"]
+            statement(connection, """UPDATE scheduled_reminders SET source_signature=NULL,state=:state,
+                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                state=state, id=existing["id"])
+        return
+
+    recipients = [member[0] for member in statement(connection, """SELECT id FROM users
+        WHERE household_id=:household AND disabled_at IS NULL AND role!='display' ORDER BY id""",
+        household=household).all()]
+    members_json = json.dumps(recipients, separators=(",", ":"))
+    if not existing:
+        statement(connection, """INSERT INTO scheduled_reminders
+            (id,household_id,created_by,title,body,category,due_at,recurrence,interval_count,
+             member_ids,state,source_key,source_signature)
+            VALUES(:id,:household,:created_by,:title,:body,:category,:due,'once',1,:members,
+                   'active',:key,:signature)""",
+            id=str(uuid.uuid4()), household=household, created_by=actor["id"], title=title,
+            body=body, category=category, due=due_at, members=members_json,
+            key=key, signature=signature)
+        return
+
+    if existing["source_signature"] == signature:
+        keep_due = existing["due_at"] if category == "inventory.low_stock" else due_at
+        if existing["state"] == "active" and (
+            existing["title"] != title or existing["body"] != body
+            or existing["member_ids"] != members_json or existing["due_at"] != keep_due
+        ):
+            statement(connection, """UPDATE scheduled_reminders SET title=:title,body=:body,
+                member_ids=:members,due_at=:due,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                title=title, body=body, members=members_json, due=keep_due, id=existing["id"])
+        return
+
+    statement(connection, """UPDATE scheduled_reminders SET created_by=:created_by,title=:title,body=:body,
+        category=:category,due_at=:due,recurrence='once',interval_count=1,member_ids=:members,state='active',
+        attempts=0,retry_at=NULL,last_error=NULL,source_signature=:signature,version=version+1,
+        updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+        created_by=actor["id"], title=title, body=body, category=category, due=due_at,
+        members=members_json, signature=signature, id=existing["id"])
+
+
+def sync_inventory_reminders(connection, actor, item, *, archived=False):
+    """Synchronize local expiry/low-stock jobs in the caller's inventory transaction."""
+    item_id = item["id"]
+    title = item["title"]
+    expiry = item.get("expires_on")
+    if archived or not expiry:
+        expiry_signature = None
+        expiry_due = None
+    else:
+        try:
+            local_date = datetime.strptime(str(expiry)[:10], "%Y-%m-%d").date()
+            zone = _zone(actor["timezone"])
+        except (ValueError, TypeError):
+            raise DomainError(422, "Choose a supported inventory expiration date.") from None
+        expiry_signature = f"expiry:{local_date.isoformat()}"
+        expiry_due = _iso(datetime.combine(local_date, datetime_time(9, 0), tzinfo=zone))
+    _sync_inventory_source(connection, actor, key=f"inventory.expiration:{item_id}",
+                           category="inventory.expiration", signature=expiry_signature,
+                           title=f"Inventory expires today: {title}",
+                           body="Check this item’s date and stock.", due_at=expiry_due)
+
+    low = bool(item.get("low")) and not archived
+    low_signature = "low" if low else None
+    low_due = datetime.now(timezone.utc).isoformat(timespec="microseconds") if low else None
+    _sync_inventory_source(connection, actor, key=f"inventory.low_stock:{item_id}",
+                           category="inventory.low_stock", signature=low_signature,
+                           title=f"Low stock: {title}", body="This item is at or below its stock threshold.",
+                           due_at=low_due)
 
 
 def preferences(database, actor):
@@ -251,7 +329,8 @@ def create_reminder(database, actor, data):
             return 201, _serialize_reminder(record)
         active_limit = MAX_ACTIVE_HOUSEHOLD_REMINDERS if adult else MAX_ACTIVE_PERSONAL_REMINDERS
         active_count = statement(connection, """SELECT count(*) FROM scheduled_reminders
-            WHERE household_id=:household AND state='active' AND (:adult=1 OR created_by=:actor)""",
+            WHERE household_id=:household AND state='active' AND source_key IS NULL
+            AND (:adult=1 OR created_by=:actor)""",
             household=actor["household_id"], adult=int(adult), actor=actor["id"]).scalar_one()
         if active_count >= active_limit:
             raise DomainError(429, "This household has reached its active reminder limit.")
