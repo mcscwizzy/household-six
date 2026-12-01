@@ -237,6 +237,7 @@ for (const engine of [chromium, webkit]) {
   await page.getByLabel('Chore name').fill(choreName);
   await page.getByLabel('Repeat').selectOption('daily');
   await page.getByLabel('Routine').selectOption('morning');
+  await page.getByLabel('Checklist').fill('Pack lunch\nFill water bottle');
   await page.getByLabel(`Child ${engine.name()}`, { exact: true }).check();
   await page.getByLabel('Points', { exact: true }).fill('8');
   await page.getByLabel('Require adult approval').check();
@@ -249,6 +250,8 @@ for (const engine of [chromium, webkit]) {
   await childPage.locator('#auth-form').getByLabel('Password').fill(memberResetPassword);
   await childPage.getByRole('button', { name: 'Sign in' }).click();
   await childPage.locator('.nav-item[data-nav=tasks]:visible').click();
+  await childPage.getByRole('button', { name: 'Complete Pack lunch' }).click();
+  await childPage.getByRole('button', { name: 'Complete Fill water bottle' }).click();
   await childPage.getByRole('button', { name: `Check off ${choreName}` }).click();
   await childPage.getByText('Sent for approval.').waitFor();
   await page.getByRole('button', { name: `Approve chore ${choreName}` }).click();

@@ -3,24 +3,33 @@ import { escapeHtml as h } from './html.js';
 
 const ROUTINES = { morning: 'Morning routine', anytime: 'Anytime', bedtime: 'Bedtime routine' };
 const STATUS = { pending: 'Waiting for approval', approved: 'Completed', declined: 'Try again' };
-export function choreCard(item, canComplete) {
+export function choreCard(item, canComplete, stepSaving = false) {
   const ready = ['open', 'declined'].includes(item.status);
+  const checklist = item.checklist || [];
+  const checklistDone = checklist.every(step => step.checked);
+  const stepsEditable = ready && canComplete;
   return `<article class="card row item-card chore-card">
-    ${ready && canComplete ? `<button class="check" data-chore-complete="${h(item.id)}" aria-label="Check off ${h(item.title)}"></button>` : ''}
+    ${ready && canComplete && checklistDone ? `<button class="check" data-chore-complete="${h(item.id)}" aria-label="Check off ${h(item.title)}"></button>` : ''}
     <div class="item-main"><div class="item-title">${h(item.title)}</div>
       <div class="item-detail">${h([item.memberName || 'Shared', item.details].filter(Boolean).join(' · '))}</div>
+      ${checklist.length ? `<div class="chore-checklist" aria-label="Checklist for ${h(item.title)}">${checklist.map(step => `
+        <button class="check chore-step-check ${step.checked ? 'done' : ''}" data-chore-step-occurrence="${h(item.id)}"
+          data-chore-step-id="${h(step.id)}" aria-pressed="${step.checked ? 'true' : 'false'}"
+          aria-label="${step.checked ? `Mark ${h(step.title)} incomplete` : `Complete ${h(step.title)}`}" ${stepsEditable && !stepSaving ? '' : 'disabled'}>${step.checked ? '✓' : ''}</button>
+        <span class="${step.checked ? 'chore-step-done' : ''}">${h(step.title)}</span>`).join('')}</div>` : ''}
+      ${ready && canComplete && checklist.length && !checklistDone ? '<span class="item-detail">Complete each step first</span>' : ''}
       ${item.status !== 'open' ? `<span class="badge">${STATUS[item.status]}</span>` : ''}
     </div>
     ${item.points ? `<strong class="badge">${item.points} pts</strong>` : ''}
   </article>`;
 }
 
-export function choresView(data, day, today, role, legacy, renderTask) {
+export function choresView(data, day, today, role, legacy, renderTask, stepSaving = false) {
   const adult = ['owner', 'admin', 'adult'].includes(role);
   const sections = Object.entries(ROUTINES).flatMap(([routine, name]) => {
     const entries = data?.scheduled.filter(item => item.routine === routine) || [];
     return entries.length ? [`<section><div class="section-head"><h2>${name}</h2></div>
-      <div class="list">${entries.map(item => choreCard(item, role !== 'display' && day <= today)).join('')}</div></section>`] : [];
+      <div class="list">${entries.map(item => choreCard(item, role !== 'display' && day <= today, stepSaving)).join('')}</div></section>`] : [];
   });
   const history = data?.history || [];
   const calendarLabel = formatDay(day, { weekday: 'long', month: 'long', day: 'numeric' });
@@ -58,6 +67,8 @@ export function choreForm(template, members, today) {
     <form id="chore-form" class="card form form-card">
       <label class="field">Chore name<input name="title" maxlength="120" value="${h(template?.title)}" required></label>
       <label class="field">Instructions<textarea name="details" maxlength="1000">${h(template?.details)}</textarea></label>
+      <label class="field">Checklist<textarea name="checklist" maxlength="3200" aria-describedby="chore-checklist-help">${h((template?.checklist || []).map(step => step.title).join('\n'))}</textarea></label>
+      <p class="item-detail" id="chore-checklist-help">One step per line, up to 20 steps. Checklist edits apply to occurrences that have not started.</p>
       <label class="field">First day<input type="date" name="start" value="${h(template?.start_date || today)}" required></label>
       <label class="field">Repeat<select name="repeat">
         ${[['once','Once'],['daily','Every day'],['weekly','Every week']].map(([id,label]) =>

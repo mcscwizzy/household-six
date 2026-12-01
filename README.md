@@ -2,7 +2,7 @@
 
 **Your household. Your hardware. Your data.**
 
-Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chore and reward approvals, meal planning, shared shopping and pantry inventory, announcements, habits, allowance, a read-only display, household member administration, home maintenance, vehicle service records, adult-only emergency information, private household documents and an adult-only manual budget. Six and private MCP are optional.
+Household Six is an independently developed, self-hosted household organizer. The local app includes a household calendar, chores with per-occurrence checklists and reward approvals, meal planning, shared shopping and pantry inventory, announcements, habits, allowance, a read-only display, household member administration, home maintenance, vehicle service records, adult-only emergency information, private household documents and an adult-only manual budget. Six and private MCP are optional.
 
 See [implementation status](IMPLEMENTATION_STATUS.md) and the [feature matrix](docs/FEATURE_PARITY.md) for tested workflows and the remaining product backlog.
 
@@ -81,7 +81,7 @@ APP_URL=http://127.0.0.1:3000 DATA_DIR=/tmp/household-six-e2e \
 npm run test:e2e
 ```
 
-The checked-in Compose smoke script creates synthetic data and a document, then verifies session, database and file persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
+The checked-in Compose smoke script creates synthetic data, a checklist chore and a document, then verifies session, database and file persistence across a container restart. Run it only with a disposable project and data volume. See [testing](docs/TESTING.md).
 
 ## Architecture note
 
@@ -89,6 +89,6 @@ Uvicorn serves the FastAPI application. SQLAlchemy configures local SQLite conne
 
 `requirements.lock` pins and hashes the runtime dependency tree for Python 3.12. `requirements-optional.lock` also includes the MCP SDK. Browser test dependencies are installed with `npm ci`. Set `HOUSEHOLD_SIX_LIVE=1` when running the test suite on a machine that can bind a loopback socket.
 
-The v1.0 release candidate has not been prepared. Account administration now includes one-use local invitations, managed child profiles, parent PIN guarded profile switching, member profile controls and session revocation. Migration 020 adds persistent local reminder jobs and member inboxes with quiet hours, read states, bounded retry and restart recovery. Planner modules do not automatically create or update their reminder jobs; external push, photo albums, expanded offline viewing and several planner/calendar integrations remain incomplete. Documents support adult uploads of common local PDF and image files, household/adult visibility, metadata search, sandboxed image previews, downloads and links to events, maintenance and vehicles. Medical documents are restricted to adults; PDF inline preview and thumbnail generation are not provided. Emergency records are separate adult-only household records. Devotional and prayer basics support household-entered content; scheduled devotional reminders and editing existing reading plans are still missing. The budget is a manual adult-only module and has no institution integrations. Physical NAS and iPhone acceptance have not been performed. Do not treat the current branch as a production release.
+The v1.0 release candidate has not been prepared. Account administration now includes one-use local invitations, managed child profiles, parent PIN guarded profile switching, member profile controls and session revocation. Migration 020 adds persistent local reminder jobs and member inboxes with quiet hours, read states, bounded retry and restart recovery; migration 021 adds chore checklists with server-side assignment/version checks and per-occurrence snapshots. Planner modules do not automatically create or update their reminder jobs; external push, photo albums, expanded offline viewing and several planner/calendar integrations remain incomplete. Documents support adult uploads of common local PDF and image files, household/adult visibility, metadata search, sandboxed image previews, downloads and links to events, maintenance and vehicles. Medical documents are restricted to adults; PDF inline preview and thumbnail generation are not provided. Emergency records are separate adult-only household records. Devotional and prayer basics support household-entered content; scheduled devotional reminders and editing existing reading plans are still missing. The budget is a manual adult-only module and has no institution integrations. Physical NAS and iPhone acceptance have not been performed. Do not treat the current branch as a production release.
 
 See [implementation status](IMPLEMENTATION_STATUS.md), [known limitations](docs/KNOWN_LIMITATIONS.md), [architecture](docs/ARCHITECTURE.md), and [ADR 0001](docs/adr/0001-approved-runtime-and-data-store.md).

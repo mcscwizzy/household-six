@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import urllib.error
 import urllib.request
 import uuid
@@ -19,6 +20,7 @@ RUN_ID = os.environ["CI_RUN_ID"]
 USERNAME = f"ci-{RUN_ID[:24]}"
 PASSWORD = f"CI-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID).hex}-Safe-Passphrase"
 TITLE = f"compose-persistence-{RUN_ID}"
+CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 DOCUMENT_CONTENT = bytes.fromhex(
@@ -71,6 +73,29 @@ def create_and_complete():
     _, completed = request(f"/api/items/{item['id']}/complete", "POST", {
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
     })
+    today = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
+    _, chore = request("/api/chores", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
+        "start": today, "repeat": "once", "routine": "anytime", "points": 0,
+        "approvalRequired": False, "checklist": ["Check restart coverage", "Keep the checklist"],
+    })
+    _, board = request(f"/api/chores?date={today}")
+    occurrence = next((entry for entry in board["scheduled"] if entry["title"] == CHORE_TITLE), None)
+    if not occurrence or len(occurrence["checklist"]) != 2:
+        raise AssertionError("chore checklist was not saved before restart")
+    for step in occurrence["checklist"]:
+        _, checked = request(f"/api/chores/{chore['id']}/steps/toggle", "POST", {
+            "csrf": csrf, "mutationId": str(uuid.uuid4()), "date": today, "assignedTo": None,
+            "stepId": step["id"], "checked": True, "expectedVersion": step["version"],
+            "expectedScheduleVersion": chore["version"],
+        })
+        if not checked["checked"]:
+            raise AssertionError("chore checklist step was not checked")
+    _, chore_completed = request(f"/api/chores/{chore['id']}/complete", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "date": today,
+        "assignedTo": None, "expectedVersion": chore["version"],
+        "expectedScheduleVersion": chore["version"],
+    })
     _, reminder = request("/api/reminders", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": REMINDER_TITLE,
         "category": "announcement", "dueAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
@@ -85,7 +110,9 @@ def create_and_complete():
         raise AssertionError("document metadata was not saved")
     if reminder["title"] != REMINDER_TITLE:
         raise AssertionError("reminder was not saved")
-    print(f"Created disposable task, document and reminder: {TITLE}")
+    if chore_completed["status"] != "approved":
+        raise AssertionError("checklist chore did not complete")
+    print(f"Created disposable task, checklist chore, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -97,6 +124,13 @@ def verify_persisted():
     found = next((item for item in response["items"] if item["title"] == TITLE), None)
     if not found or found["completed"] != 1:
         raise AssertionError("task was not preserved after container restart")
+    chore_day = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
+    _, board = request(f"/api/chores?date={chore_day}")
+    chore = next((entry for entry in board["scheduled"] if entry["title"] == CHORE_TITLE), None)
+    if (not chore or chore["status"] != "approved"
+            or [step["title"] for step in chore["checklist"]] != ["Check restart coverage", "Keep the checklist"]
+            or not all(step["checked"] for step in chore["checklist"])):
+        raise AssertionError("completed checklist chore was not preserved after restart")
     _, documents = request("/api/documents")
     stored = next((document for document in documents["documents"] if document["title"] == DOCUMENT_TITLE), None)
     if not stored:
@@ -117,7 +151,7 @@ def verify_persisted():
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, document and reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist chore, document and reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

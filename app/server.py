@@ -858,7 +858,7 @@ def write_permission(operation, role):
         return "prayer.manage.self" if role == "child" else "devotional.manage"
     if operation.startswith("calendar."):
         return "calendar.write"
-    if operation == "chore.complete":
+    if operation in {"chore.complete", "chore.step.toggle"}:
         return "chore.complete.assigned" if role == "child" else "chores.manage"
     if operation.startswith("chore."):
         return "chores.manage"
@@ -1003,6 +1003,7 @@ for path, method, operation in (
     ("/{target}", "PUT", "chore.update"),
     ("/{target}", "DELETE", "chore.archive"),
     ("/{target}/complete", "POST", "chore.complete"),
+    ("/{target}/steps/toggle", "POST", "chore.step.toggle"),
     ("/occurrences/{target}/review", "POST", "chore.review"),
 ):
     app.add_api_route("/api/chores" + path, chores_write, methods=[method], name=operation)

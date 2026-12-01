@@ -70,6 +70,7 @@ let documentTargets = [];
 let documentQuery = '';
 let documentCategory = '';
 let notificationsData = null;
+let choreStepSaving = false;
 
 
 
@@ -92,6 +93,7 @@ function resetPrivateViews() {
   documentQuery = '';
   documentCategory = '';
   notificationsData = null;
+  choreStepSaving = false;
   announcementData = null;
   showExpired = false;
   inventoryData = null;
@@ -213,8 +215,8 @@ function render(){if(!me){renderAuth();return}
     : new Set();
   renderedScreen = screen;
   let content=screen==='today'?dashboardView(dashboardData, me.household, canCreateKind('task'),
-    entry => entry.choreId ? choreCard(entry, me.role !== 'display') : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
-  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard)
+    entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
+  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving)
   :screen==='chore-form'?choreForm(domainDraft, members, householdDate(me.timezone))
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
@@ -592,6 +594,24 @@ app.addEventListener('click', event => {
     void saveDomain(`/api/chores/${enc(domainDraft.id)}`, 'DELETE',
       { expectedVersion: domainDraft.version }, 'Chore schedule archived.', 'tasks');
   }
+  if (controls.choreStepOccurrence) {
+    if (choreStepSaving) return;
+    const selected = [...(choreData?.scheduled || []), ...(dashboardData?.scheduledChores || []),
+      ...(dashboardData?.scheduledOverdue || [])].find(entry => entry.id === controls.choreStepOccurrence);
+    const step = selected?.checklist.find(entry => entry.id === controls.choreStepId);
+    if (selected && step) {
+      const view = screen;
+      choreStepSaving = true;
+      render();
+      void saveDomain(`/api/chores/${enc(selected.choreId)}/steps/toggle`, 'POST', {
+        date: selected.date, assignedTo: selected.assignedTo, stepId: step.id, checked: !step.checked,
+        expectedVersion: step.version, expectedScheduleVersion: selected.scheduleVersion,
+      }, step.checked ? 'Checklist step reopened.' : 'Checklist step completed.', 'tasks').finally(() => {
+        choreStepSaving = false;
+        if (screen === view) render();
+      });
+    }
+  }
   if (controls.choreComplete) {
     const selected = [...(choreData?.scheduled || []), ...(dashboardData?.scheduledChores || []),
       ...(dashboardData?.scheduledOverdue || [])].find(entry => entry.id === controls.choreComplete);
@@ -641,6 +661,7 @@ app.addEventListener('submit', event => {
   if (isChore) {
     fields.approvalRequired = source.has('approvalRequired');
     fields.assignees = source.getAll('assignees');
+    fields.checklist = String(source.get('checklist') || '').split('\n').map(value => value.trim()).filter(Boolean);
   }
   const base = isChore ? '/api/chores' : '/api/rewards';
   const path = domainDraft ? `${base}/${encodeURIComponent(domainDraft.id)}` : base;

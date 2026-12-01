@@ -33,6 +33,40 @@ def get_assignments(connection, household):
     return assignments
 
 
+def occurrence_checklist(connection, household, chore_id, schedule_version, occurrence, *, include_template=True):
+    progress = list(statement(connection, """SELECT step_id AS id,title,position,checked,version
+        FROM chore_checklist_progress WHERE household_id=:h AND occurrence_id=:occurrence
+        ORDER BY position,step_id""", h=household, occurrence=occurrence).mappings())
+    if progress:
+        return [{"id": step["id"], "title": step["title"], "checked": bool(step["checked"]),
+                 "version": step["version"]} for step in progress]
+    if not include_template:
+        return []
+    steps = statement(connection, """SELECT id,title,position FROM chore_checklist_steps
+        WHERE household_id=:h AND chore_id=:chore AND schedule_version=:version
+        ORDER BY position,id""", h=household, chore=chore_id, version=schedule_version).mappings()
+    return [{"id": step["id"], "title": step["title"], "checked": False, "version": 1}
+            for step in steps]
+
+
+def _assigned_chore(connection, user, target, data):
+    household, actor = user["household_id"], user["id"]
+    day = parse_date(data.get("date"))
+    if day > datetime.now(ZoneInfo(user["timezone"])).date():
+        raise DomainError(422, "This chore is scheduled for a later day.")
+    chore = row(connection, "SELECT * FROM chores WHERE household_id=:h AND id=:id AND archived_at IS NULL",
+                h=household, id=target)
+    if not chore or not scheduled(chore, day):
+        raise DomainError(404, "This chore occurrence was not found.")
+    selected = clean(data.get("assignedTo") or "", 64) or None
+    assigned = [record["member_id"] for record in statement(connection,
+        "SELECT member_id FROM chore_assignments WHERE household_id=:h AND chore_id=:target",
+        h=household, target=target).mappings()]
+    if selected not in (assigned or [None]) or (user["role"] == "child" and selected not in (None, actor)):
+        raise DomainError(403, "This chore is assigned to a different member.")
+    return chore, selected, day, occurrence_id(target, day.isoformat(), selected)
+
+
 def load(database, user, day_value=None):
     day = parse_date(day_value) if day_value else datetime.now(ZoneInfo(user["timezone"])).date()
     return load_dates(database, user, [day], include_history=True)
@@ -43,9 +77,14 @@ def load_dates(database, user, days, *, include_history=False):
     child = user["role"] == "child"
     with database.connect() as connection:
         assignments = get_assignments(connection, household)
-        templates = [dict(record, assignees=assignments.get(record["id"], []))
-                     for record in statement(connection, """SELECT * FROM chores
-                       WHERE household_id=:h AND archived_at IS NULL ORDER BY routine,title,id""", h=household).mappings()]
+        templates = []
+        for record in statement(connection, """SELECT * FROM chores
+                WHERE household_id=:h AND archived_at IS NULL ORDER BY routine,title,id""", h=household).mappings():
+            template = dict(record, assignees=assignments.get(record["id"], []))
+            template["checklist"] = [dict(step) for step in statement(connection, """SELECT id,title,position
+                FROM chore_checklist_steps WHERE household_id=:h AND chore_id=:chore AND schedule_version=:version
+                ORDER BY position,id""", h=household, chore=record["id"], version=record["version"]).mappings()]
+            templates.append(template)
         history_filter = " AND c.beneficiary=:actor" if child else ""
         minimum, maximum = min(days).isoformat(), max(days).isoformat()
         completions = statement(connection, HISTORY + " AND c.due_date BETWEEN :min AND :max",
@@ -63,11 +102,14 @@ def load_dates(database, user, days, *, include_history=False):
                         continue
                     item_id = occurrence_id(template["id"], due, member)
                     state, version = status.get(item_id, ("open", template["version"]))
+                    checklist = occurrence_checklist(connection, household, template["id"], template["version"], item_id,
+                                                     include_template=state not in ("pending", "approved"))
                     board.append({
                         "id": item_id, "choreId": template["id"], "title": template["title"],
                         "details": template["details"], "date": due, "routine": template["routine"],
                         "assignedTo": member, "memberName": assignee["display_name"], "points": template["points"],
-                        "status": state, "version": version, "scheduleVersion": template["version"], "approvalRequired": bool(template["requires_approval"]),
+                        "status": state, "version": version, "scheduleVersion": template["version"],
+                        "approvalRequired": bool(template["requires_approval"]), "checklist": checklist,
                     })
         result = {"date": maximum, "scheduled": board}
         if include_history:
@@ -129,26 +171,31 @@ def save_template(connection, user, operation, target, data):
     for member in assignees:
         statement(connection, "INSERT INTO chore_assignments(chore_id,member_id,household_id) VALUES(:id,:member,:h)",
                   **params, member=member)
+    if "checklist" in data:
+        raw_checklist = data["checklist"]
+    elif target:
+        raw_checklist = [record["title"] for record in statement(connection, """SELECT title
+            FROM chore_checklist_steps WHERE household_id=:h AND chore_id=:id AND schedule_version=:version
+            ORDER BY position,id""", h=household, id=entity, version=version - 1).mappings()]
+    else:
+        raw_checklist = []
+    if not isinstance(raw_checklist, list) or len(raw_checklist) > 20 or not all(isinstance(value, str) for value in raw_checklist):
+        raise DomainError(422, "Add no more than 20 checklist steps.")
+    for position, value in enumerate(raw_checklist):
+        title = clean(value, 160, required=True)
+        statement(connection, """INSERT INTO chore_checklist_steps
+            (id,household_id,chore_id,schedule_version,position,title)
+            VALUES(:id,:h,:chore,:version,:position,:title)""",
+                  id=str(uuid.uuid4()), h=household, chore=entity, version=version, position=position, title=title)
     return entity, version
 
 
 def complete(connection, user, target, data):
     household, actor = user["household_id"], user["id"]
-    day = parse_date(data.get("date"))
-    if day > datetime.now(ZoneInfo(user["timezone"])).date():
-        raise DomainError(422, "This chore is scheduled for a later day.")
-    chore = row(connection, "SELECT * FROM chores WHERE household_id=:h AND id=:id AND archived_at IS NULL",
-                h=household, id=target)
-    if not chore or not scheduled(chore, day):
-        raise DomainError(404, "This chore occurrence was not found.")
-    selected = clean(data.get("assignedTo") or "", 64) or None
-    assigned = [record["member_id"] for record in statement(connection,
-        "SELECT member_id FROM chore_assignments WHERE household_id=:h AND chore_id=:target",
-        h=household, target=target).mappings()]
-    if selected not in (assigned or [None]) or (user["role"] == "child" and selected not in (None, actor)):
-        raise DomainError(403, "This chore is assigned to a different member.")
-
-    item_id = occurrence_id(target, day.isoformat(), selected)
+    chore, selected, day, item_id = _assigned_chore(connection, user, target, data)
+    checklist = occurrence_checklist(connection, household, target, chore["version"], item_id)
+    if any(not step["checked"] for step in checklist):
+        raise DomainError(409, "Complete each chore checklist step first.")
     prior = row(connection, HISTORY + " AND c.id=:id", h=household, id=item_id)
     current_version = prior["version"] if prior else chore["version"]
     if expected_version(data) != current_version or prior and prior["status"] != "declined":
@@ -178,6 +225,48 @@ def complete(connection, user, target, data):
     return item_id, version
 
 
+def toggle_step(connection, user, target, data):
+    household, actor = user["household_id"], user["id"]
+    chore, _, _, occurrence = _assigned_chore(connection, user, target, data)
+    step_id = clean(data.get("stepId"), 64, required=True)
+    checked = data.get("checked")
+    if type(checked) is not bool:
+        raise DomainError(422, "Choose whether this checklist step is complete.")
+    snapshot = list(statement(connection, """SELECT step_id FROM chore_checklist_progress
+        WHERE household_id=:h AND occurrence_id=:occurrence ORDER BY position""",
+                              h=household, occurrence=occurrence).mappings())
+    if snapshot:
+        existing = row(connection, """SELECT * FROM chore_checklist_progress WHERE household_id=:h
+            AND occurrence_id=:occurrence AND step_id=:step""", h=household, occurrence=occurrence, step=step_id)
+    else:
+        schedule_version = data.get("expectedScheduleVersion")
+        if type(schedule_version) is not int or schedule_version != chore["version"]:
+            raise DomainError(409, "This chore schedule changed. Refresh and try again.")
+        definitions = list(statement(connection, """SELECT id,title,position FROM chore_checklist_steps
+            WHERE household_id=:h AND chore_id=:chore AND schedule_version=:version ORDER BY position,id""",
+                                     h=household, chore=target, version=chore["version"]).mappings())
+        if not definitions:
+            raise DomainError(404, "This chore checklist step was not found.")
+        for definition in definitions:
+            statement(connection, """INSERT INTO chore_checklist_progress
+                (household_id,occurrence_id,chore_id,step_id,title,position,checked,version)
+                VALUES(:h,:occurrence,:chore,:step,:title,:position,0,1)""",
+                      h=household, occurrence=occurrence, chore=target, step=definition["id"],
+                      title=definition["title"], position=definition["position"])
+        existing = row(connection, """SELECT * FROM chore_checklist_progress WHERE household_id=:h
+            AND occurrence_id=:occurrence AND step_id=:step""", h=household, occurrence=occurrence, step=step_id)
+    if not existing:
+        raise DomainError(404, "This chore checklist step was not found.")
+    if expected_version(data) != existing["version"]:
+        raise DomainError(409, "This chore checklist changed. Refresh and try again.")
+    version = existing["version"] + 1
+    statement(connection, """UPDATE chore_checklist_progress SET checked=:checked,checked_by=:actor,
+        version=:version,updated_at=CURRENT_TIMESTAMP WHERE household_id=:h AND occurrence_id=:occurrence
+        AND step_id=:step""", checked=int(checked), actor=actor, version=version, h=household,
+              occurrence=occurrence, step=step_id)
+    return occurrence, step_id, version, checked
+
+
 def review(connection, user, target, data):
     household = user["household_id"]
     current = row(connection, HISTORY + " AND c.id=:id", h=household, id=target)
@@ -197,22 +286,29 @@ def review(connection, user, target, data):
 
 
 def write(database, user, operation, target, data):
-    if operation != "chore.complete" and user["role"] not in ADULT_ROLES:
+    if operation not in {"chore.complete", "chore.step.toggle"} and user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can manage and review chores.")
-    states = {"chore.complete": complete, "chore.review": review}
+    states = {"chore.complete": complete, "chore.review": review, "chore.step.toggle": toggle_step}
     household = user["household_id"]
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         mutation = Mutation(connection, user, operation, data, target)
         entity = mutation.replay_id
         if not entity:
-            entity, version = (states[operation](connection, user, target, data) if operation in states
-                               else save_template(connection, user, operation, target, data))
+            result = states[operation](connection, user, target, data) if operation in states else None
+            if operation == "chore.step.toggle":
+                entity, _, version, _ = result
+            elif result:
+                entity, version = result
+            else:
+                entity, version = save_template(connection, user, operation, target, data)
             mutation.finish(entity, version)
             connection.commit()
         if operation == "chore.archive":
             return 204, None, None if mutation.replay_id else entity
-        if operation in states:
+        if operation == "chore.step.toggle":
+            result = {"id": entity, "stepId": data.get("stepId"), "checked": data.get("checked")}
+        elif operation in states:
             result = row(connection, HISTORY + " AND c.id=:id", h=household, id=entity)
         else:
             result = row(connection, "SELECT * FROM chores WHERE household_id=:h AND id=:id", h=household, id=entity)

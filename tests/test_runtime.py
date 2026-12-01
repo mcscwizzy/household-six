@@ -329,13 +329,24 @@ class RuntimeTest(unittest.TestCase):
         status, chore = write(owner, owner_auth, "/api/chores", {
             "title": "Brush teeth", "start": date, "repeat": "daily", "routine": "bedtime",
             "assignees": [member["id"]], "points": 7, "approvalRequired": True,
+            "checklist": ["Brush for two minutes", "Put toothbrush away"],
         })
         self.assertEqual(status, 201)
         _, board = self.request(child, f"/api/chores?date={tomorrow}")
         self.assertEqual(board["scheduled"][0]["routine"], "bedtime")
         self.assertEqual(board["scheduled"][0]["status"], "open")
+        self.assertEqual([step["title"] for step in board["scheduled"][0]["checklist"]],
+                         ["Brush for two minutes", "Put toothbrush away"])
         finish_path = f"/api/chores/{chore['id']}/complete"
         completion = {"date": date, "assignedTo": member["id"], "expectedVersion": 1}
+        self.assertEqual(write(child, child_auth, finish_path, completion)[0], 409)
+        step_path = f"/api/chores/{chore['id']}/steps/toggle"
+        for step in board["scheduled"][0]["checklist"]:
+            status, checked = write(child, child_auth, step_path, {
+                "date": date, "assignedTo": member["id"], "stepId": step["id"], "checked": True,
+                "expectedVersion": step["version"], "expectedScheduleVersion": chore["version"],
+            })
+            self.assertEqual((status, checked["checked"]), (200, True))
         request_id = str(uuid.uuid4())
         status, done = write(child, child_auth, finish_path, completion, request_id)
         self.assertEqual((status, done["status"]), (200, "pending"))

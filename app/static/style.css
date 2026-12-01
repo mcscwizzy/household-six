@@ -19,6 +19,11 @@
 .shopping-items { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .shopping-mode-item { min-height: 64px; }
 .shopping-mode-item .check { min-width: 44px; min-height: 44px; }
+.chore-checklist { display:grid; grid-template-columns:44px minmax(0,1fr); align-items:center; gap:7px 9px; margin-top:11px; }
+.chore-step-check { width:44px; height:44px; min-width:44px; min-height:44px; border-radius:14px; }
+.chore-checklist span { font-size:14px; overflow-wrap:anywhere; }
+.chore-step-done { color:var(--muted); text-decoration:line-through; }
+.chore-step-check:disabled { opacity:.55; cursor:not-allowed; }
 
 .calendar-controls { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:end; gap:12px; margin:12px 0; }
 .calendar-views { display:flex; gap:6px; flex-wrap:wrap; text-transform:capitalize; }
