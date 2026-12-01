@@ -25,6 +25,7 @@ TITLE = f"compose-persistence-{RUN_ID}"
 CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 APPROVAL_CHORE_TITLE = f"compose-approval-chore-{RUN_ID}"
 MEAL_TITLE = f"compose-meal-reminder-{RUN_ID}"
+CALENDAR_TITLE = f"compose-calendar-reminder-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
@@ -132,6 +133,13 @@ def create_and_complete():
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": MEAL_TITLE,
         "details": "Restart check", "date": meal_day, "slot": "dinner", "servings": 4,
     })
+    calendar_day = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                    + timedelta(days=2)).isoformat()
+    _, calendar_event = request("/api/calendar", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CALENDAR_TITLE,
+        "start": f"{calendar_day}T11:00", "end": f"{calendar_day}T12:00",
+        "assignedTo": setup["user"]["id"],
+    })
     _, routine_order = request("/api/chores/routines/order", "PUT", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "order": ROUTINE_ORDER,
     })
@@ -208,6 +216,8 @@ def create_and_complete():
         raise AssertionError("weekly habit check-in was not saved")
     if planned_meal["title"] != MEAL_TITLE:
         raise AssertionError("planned meal was not saved")
+    if calendar_event["title"] != CALENDAR_TITLE:
+        raise AssertionError("calendar event was not saved")
     if routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2:
         raise AssertionError("chore routine order was not saved")
     if not favorite["favorite"] or favorite["tags"] != ["compose", "favorite"]:
@@ -291,6 +301,11 @@ def verify_persisted():
                               for service in vehicle_state["services"]):
         raise AssertionError("vehicle profile or service history did not survive container restart")
     _, reminder_state = request("/api/notifications")
+    calendar_reminder = next((reminder for reminder in reminder_state["reminders"]
+                              if reminder["category"] == "calendar"
+                              and reminder["title"] == f"Upcoming event: {CALENDAR_TITLE}"), None)
+    if not calendar_reminder or calendar_reminder["memberIds"] != [me["user"]["id"]]:
+        raise AssertionError("household-local calendar reminder did not survive restart with adult-only scope")
     expiry_reminder = next((reminder for reminder in reminder_state["reminders"]
                             if reminder["category"] == "inventory.expiration"
                             and reminder["title"] == f"Inventory expires today: {INVENTORY_TITLE}"), None)
@@ -352,7 +367,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist and approval chores, weekly habit and meal reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders, document and manual reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders, document and manual reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

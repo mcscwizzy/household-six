@@ -7,13 +7,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil.rrule import rrulestr
 from icalendar import Calendar, Event, Timezone
 
+from app import notifications
 from app.dates import local_day
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
 ONE_DAY = timedelta(days=1)
+MAX_OCCURRENCE_SCAN = 600
 REPEAT = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
 RULE_FIELDS = {"FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"}
-EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,u.display_name,u.color,
+EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i.created_by,u.display_name,u.color,
     c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone
     FROM items i LEFT JOIN calendar_events c ON c.item_id=i.id AND c.household_id=i.household_id
     LEFT JOIN users u ON u.id=i.assigned_to AND u.household_id=i.household_id AND u.disabled_at IS NULL
@@ -151,7 +153,11 @@ def occurrence_points(event, zone, start_window, end_window):
         low, high = (datetime.combine(d, time.min, zone).astimezone(event_zone) for d in (start_window, end_window))
     duration = ends - starts
     if event["rule"]:
-        occurrences = rrulestr(event["rule"], dtstart=starts).xafter(low - duration, count=440, inc=True)
+        # A 366-day event plus 200 allowed exception dates needs at most 567
+        # daily candidates before the next non-excluded occurrence.
+        occurrences = rrulestr(event["rule"], dtstart=starts).xafter(
+            low - duration, count=MAX_OCCURRENCE_SCAN, inc=True,
+        )
     else:
         occurrences = (starts,)
     excluded = set(event["exceptions"])
@@ -173,6 +179,61 @@ def occurrence_points(event, zone, start_window, end_window):
             actual_start, actual_end = start.astimezone(zone), end.astimezone(zone)
             yield (actual_start.replace(tzinfo=None).isoformat(), actual_end.replace(tzinfo=None).isoformat(),
                    actual_start.isoformat()[-6:], start.date().isoformat())
+
+
+def sync_event_reminder(connection, actor, event_id, *, now=None, after_start=None):
+    """Keep one durable reminder for an event's next valid occurrence."""
+    household = actor["household_id"]
+    household_zone = ZoneInfo(actor["timezone"])
+    key = f"calendar.event:{event_id}"
+    record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=event_id)
+    event = event_data(record, household_zone) if record else None
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    threshold = max(now_utc, after_start.astimezone(timezone.utc)) if after_start else now_utc
+    selected = None
+    if event and event["start"]:
+        start_window = now_utc.astimezone(household_zone).date() - timedelta(days=2)
+        for starts, ends, offset, _ in occurrence_points(event, household_zone, start_window, date(2101, 1, 1)):
+            if event["allDay"]:
+                occurrence_start = date.fromisoformat(starts)
+                if occurrence_start < now_utc.astimezone(household_zone).date():
+                    continue
+                day_start = datetime.combine(occurrence_start, time.min, household_zone)
+                day_end = datetime.combine(date.fromisoformat(ends), time.min, household_zone)
+                if day_end.astimezone(timezone.utc) <= now_utc:
+                    continue
+                if after_start and day_start.astimezone(timezone.utc) <= after_start.astimezone(timezone.utc):
+                    continue
+                due = datetime.combine(occurrence_start, time(9), household_zone)
+                signature = f"all-day:{occurrence_start.isoformat()}"
+                if due.astimezone(timezone.utc) < now_utc:
+                    due = now_utc
+            else:
+                local_start = datetime.fromisoformat(f"{starts}{offset}")
+                if local_start.astimezone(timezone.utc) <= threshold:
+                    continue
+                due = local_start - timedelta(minutes=15)
+                signature = local_start.isoformat()
+            if due.astimezone(timezone.utc) < now_utc:
+                due = now_utc
+            selected = (signature, due)
+            break
+    if selected:
+        signature, due = selected
+        all_day = bool(event["allDay"])
+        title = f"Today's event: {event['title']}" if all_day else f"Upcoming event: {event['title']}"
+        body = "All-day calendar reminder." if all_day else "Household calendar reminder."
+        notifications.sync_source_reminder(
+            connection, actor, key=key, category="calendar", signature=signature,
+            title=title, body=body, due_at=notifications._iso(due),
+            recipient_ids=[event["assignedTo"]] if event["assignedTo"] else None,
+            created_by=record["created_by"],
+        )
+        return
+    notifications.sync_source_reminder(
+        connection, actor, key=key, category="calendar", signature=None,
+        title="", body="", due_at=None,
+    )
 
 
 def load(database, user, start_value, end_value, member=None):
@@ -217,6 +278,7 @@ def save_event(connection, user, entity, fields, version, uid=None):
         VALUES(:id,:h,:starts,:ends,:all_day,:rule,:exceptions,:uid,:event_timezone)
         ON CONFLICT(item_id) DO UPDATE SET starts_at=:starts,ends_at=:ends,all_day=:all_day,
         recurrence_rule=:rule,exceptions=:exceptions,event_timezone=:event_timezone WHERE household_id=:h""", **params)
+    sync_event_reminder(connection, user, entity)
 
 
 def write(database, user, operation, target, data):
@@ -258,6 +320,7 @@ def write(database, user, operation, target, data):
                 statement(connection, """UPDATE items SET deleted_at=CURRENT_TIMESTAMP,version=:v,
                     updated_at=CURRENT_TIMESTAMP WHERE household_id=:h AND id=:id AND kind='event'""",
                           id=entity, h=household, v=version)
+                sync_event_reminder(connection, user, entity)
             else:
                 fields = validate(connection, household, data, zone)
                 save_event(connection, user, entity, fields, version)

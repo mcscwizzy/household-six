@@ -17,6 +17,8 @@ An announcement is household-wide by default. When publishing or editing one, ad
 
 Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Scheduled chores, habit check-ins and planned meals also produce persistent 9 a.m. household-local alerts on their due dates. Chore or reward requests that need adult review alert active adults. Choose the date and time in the device's local timezone for manual reminders. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.
 
+Calendar events also create a persistent in-app reminder for their next valid occurrence: timed events alert 15 minutes before start, and all-day events alert at 9 a.m. household-local time. An assigned event alerts its assignee; an unassigned event alerts active non-display members. Event edits, deletions, imports and recurrence exceptions update the reminder automatically.
+
 ## Documents and emergency information
 
 Adults can open More → Documents and upload a PDF, PNG, JPEG or WebP file up to 10 MB. Choose whether the file is visible to household members or adults only, then optionally attach it to an event, maintenance schedule or vehicle. Medical-category files are always adults-only. Children can read only household-scoped documents; read-only display profiles cannot access documents. Images have a protected in-app preview. PDFs download as attachments for viewing in a trusted local app.

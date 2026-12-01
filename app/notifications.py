@@ -519,16 +519,34 @@ def process_due(database, *, now=None, limit=100):
                             reminder=job["id"], occurrence=occurrence, available=_iso(available),
                             category=job["category"], title=job["title"], body=job["body"])
                         created_for_job += max(0, inserted.rowcount)
-                    due_dt = _parse_time(occurrence)
-                    next_due = _advance_occurrence(due_dt, now_dt, job["recurrence"],
-                                                   job["interval_count"], job["household_timezone"])
-                    if next_due is None:
-                        statement(connection, """UPDATE scheduled_reminders SET state='complete',attempts=0,
-                            retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""", id=job["id"])
+                    if job["source_key"] and job["source_key"].startswith("calendar.event:"):
+                        from app.calendar_service import sync_event_reminder
+
+                        signature = job["source_signature"]
+                        if signature.startswith("all-day:"):
+                            event_day = datetime.fromisoformat(signature.removeprefix("all-day:")).date()
+                            event_start = datetime.combine(event_day, datetime_time.min, _zone(job["household_timezone"]))
+                        else:
+                            event_start = datetime.fromisoformat(signature)
+                            if event_start.tzinfo is None or event_start.utcoffset() is None:
+                                raise ValueError("invalid_calendar_occurrence")
+                        source_actor = {"id": job["created_by"], "household_id": job["household_id"],
+                                        "timezone": job["household_timezone"]}
+                        event_id = job["source_key"].removeprefix("calendar.event:")
+                        if not event_id:
+                            raise ValueError("invalid_calendar_source")
+                        sync_event_reminder(connection, source_actor, event_id, now=now_dt, after_start=event_start)
                     else:
-                        statement(connection, """UPDATE scheduled_reminders SET due_at=:due,attempts=0,
-                            retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-                            due=_iso(next_due), id=job["id"])
+                        due_dt = _parse_time(occurrence)
+                        next_due = _advance_occurrence(due_dt, now_dt, job["recurrence"],
+                                                       job["interval_count"], job["household_timezone"])
+                        if next_due is None:
+                            statement(connection, """UPDATE scheduled_reminders SET state='complete',attempts=0,
+                                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""", id=job["id"])
+                        else:
+                            statement(connection, """UPDATE scheduled_reminders SET due_at=:due,attempts=0,
+                                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                                due=_iso(next_due), id=job["id"])
                 result["processed"] += 1
                 result["notificationsCreated"] += created_for_job
                 if created_for_job and job["household_id"] not in result["households"]:
