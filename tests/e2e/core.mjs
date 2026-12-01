@@ -359,7 +359,20 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Save habit' }).click();
   const habit = page.locator('article').filter({ hasText: habitName });
   await habit.getByRole('button', { name: 'Check in today' }).click();
-  await habit.getByText('1-day streak').waitFor();
+  await habit.getByText('1 day streak').waitFor();
+  const habitDate = await page.locator('.greeting .subtle').textContent();
+  await page.getByRole('button', { name: 'New habit' }).click();
+  const weeklyHabitName = `Practice piano ${engine.name()}`;
+  await page.getByLabel('Habit name').fill(weeklyHabitName);
+  await page.getByLabel('Frequency').selectOption('weekly');
+  const nextWeekday = new Date(`${habitDate}T12:00:00Z`).getUTCDay();
+  const weekdayChecks = page.locator('#habit-form input[name=weekdays]');
+  for (let index = 0; index < 7; index += 1) {
+    if (index !== nextWeekday) await weekdayChecks.nth(index).uncheck();
+  }
+  await page.getByRole('button', { name: 'Save habit' }).click();
+  const weeklyHabit = page.locator('article').filter({ hasText: weeklyHabitName });
+  await weeklyHabit.getByText('Weekly ·', { exact: false }).waitFor();
 
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=allowance]:visible').click();

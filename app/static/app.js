@@ -980,9 +980,19 @@ app.addEventListener('submit', event => {
     return;
   }
   const id = domainDraft?.id;
+  const weekdays = new FormData(form).getAll('weekdays').map(Number);
   void saveDomain(id ? `/api/habits/${encodeURIComponent(id)}` : '/api/habits', id ? 'PUT' : 'POST',
-    { ...data, memberId: domainDraft?.member_id || data.memberId || me.id, expectedVersion: domainDraft?.version },
+    { ...data, weekdays, memberId: domainDraft?.member_id || data.memberId || me.id, expectedVersion: domainDraft?.version },
     'Habit saved.', 'habits');
+});
+
+app.addEventListener('change', event => {
+  if (!event.target.matches('#habit-form [name="frequency"]')) return;
+  const weekdays = document.querySelector('#habit-form .weekday-picks');
+  if (!weekdays) return;
+  const weekly = event.target.value === 'weekly';
+  weekdays.hidden = !weekly;
+  weekdays.disabled = !weekly;
 });
 
 async function saveShopping(path, method, fields) {

@@ -23,6 +23,7 @@ TITLE = f"compose-persistence-{RUN_ID}"
 CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
+HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
     "000000494441540000000049454e44ae426082"
@@ -74,6 +75,13 @@ def create_and_complete():
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
     })
     today = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
+    _, habit = request("/api/habits", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": HABIT_TITLE,
+        "frequency": "weekly", "weekdays": [datetime.fromisoformat(today).date().weekday()],
+    })
+    _, habit_checkin = request(f"/api/habits/{habit['id']}/check", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": habit["version"], "date": today,
+    })
     _, chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
         "start": today, "repeat": "once", "routine": "anytime", "points": 0,
@@ -112,7 +120,9 @@ def create_and_complete():
         raise AssertionError("reminder was not saved")
     if chore_completed["status"] != "approved":
         raise AssertionError("checklist chore did not complete")
-    print(f"Created disposable task, checklist chore, document and reminder: {TITLE}")
+    if not habit_checkin["checked"] or habit_checkin["frequency"] != "weekly":
+        raise AssertionError("weekly habit check-in was not saved")
+    print(f"Created disposable task, checklist chore, weekly habit, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -148,10 +158,14 @@ def verify_persisted():
         time.sleep(.25)
     if not delivered:
         raise AssertionError("due reminder was not delivered after the container restart")
+    _, habits = request("/api/habits")
+    habit = next((entry for entry in habits["habits"] if entry["title"] == HABIT_TITLE), None)
+    if not habit or habit["frequency"] != "weekly" or not habit["checked"] or habit["streak"] != 1:
+        raise AssertionError("weekly habit schedule/check-in did not survive container restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist chore, document and reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist chore, weekly habit, document and reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

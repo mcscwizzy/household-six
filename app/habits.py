@@ -6,13 +6,37 @@ from zoneinfo import ZoneInfo
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
-HABITS = """SELECT a.id,a.member_id,a.title,a.details,a.version,u.display_name
+HABITS = """SELECT a.id,a.member_id,a.title,a.details,a.version,u.display_name,a.frequency,a.weekdays
     FROM habits a JOIN users u ON u.id=a.member_id AND u.household_id=a.household_id
     WHERE a.household_id=:h AND a.archived_at IS NULL AND u.disabled_at IS NULL"""
 
 
 def local_today(user):
     return datetime.now(ZoneInfo(user["timezone"])).date()
+
+
+def _weekdays(value):
+    if isinstance(value, str):
+        try:
+            parsed = [int(day) for day in value.split(",")]
+        except ValueError:
+            return []
+    elif isinstance(value, list) and all(type(day) is int for day in value):
+        parsed = value
+    else:
+        return []
+    if not parsed or len(parsed) > 7 or any(day < 0 or day > 6 for day in parsed) or len(set(parsed)) != len(parsed):
+        return []
+    return sorted(parsed)
+
+
+def _previous_due(day, weekdays):
+    if not weekdays:
+        return None
+    candidate = day - timedelta(days=1)
+    while candidate.weekday() not in weekdays:
+        candidate -= timedelta(days=1)
+    return candidate
 
 
 def habits_for(connection, user, entity=None):
@@ -32,14 +56,18 @@ def habits_for(connection, user, entity=None):
         dates = [date.fromisoformat(record["day"]) for record in statement(connection, """SELECT day
              FROM habit_checkins WHERE household_id=:h AND habit_id=:id ORDER BY day DESC""",
              h=household, id=habit["id"]).mappings()]
-        expected = today if dates and dates[0] == today else today - timedelta(days=1)
+        weekdays = _weekdays(habit["weekdays"])
+        due_today = today.weekday() in weekdays
+        checked_days = set(dates)
+        expected = today if due_today else _previous_due(today, weekdays)
+        if expected == today and expected not in checked_days:
+            expected = _previous_due(expected, weekdays)
         streak = 0
-        for day in dates:
-            if day != expected:
-                break
+        while expected is not None and expected in checked_days:
             streak += 1
-            expected -= timedelta(days=1)
-        result.append({**habit, "streak": streak, "checked": bool(dates and dates[0] == today),
+            expected = _previous_due(expected, weekdays)
+        result.append({**habit, "weekdays": weekdays, "streak": streak, "checked": today in checked_days,
+                       "dueToday": due_today,
                        "days": [day.isoformat() for day in dates[:30]]})
     return result
 
@@ -74,6 +102,8 @@ def write(database, user, operation, target, data):
                 day = local_today(user).isoformat()
                 if data.get("date") != day:
                     raise DomainError(409, "The household date changed. Refresh and check in again.")
+                if date.fromisoformat(day).weekday() not in _weekdays(previous["weekdays"]):
+                    raise DomainError(409, "This habit is not scheduled for today.")
                 statement(connection, """INSERT INTO habit_checkins(habit_id,day,household_id,actor_id)
                     VALUES(:id,:day,:h,:actor) ON CONFLICT(habit_id,day) DO NOTHING""", **params, day=day)
             elif operation == "habit.archive":
@@ -90,13 +120,27 @@ def write(database, user, operation, target, data):
                     raise DomainError(422, "Keep the original member for this habit.")
                 fields = {"member": member, "title": clean(data.get("title"), 120, required=True),
                           "details": clean(data.get("details", ""), 1000)}
+                frequency = data.get("frequency", previous["frequency"] if previous else "daily")
+                if not isinstance(frequency, str) or frequency not in {"daily", "weekly"}:
+                    raise DomainError(422, "Choose a supported habit frequency.")
+                raw_weekdays = data.get("weekdays", _weekdays(previous["weekdays"]) if previous else list(range(7)))
+                if frequency == "daily":
+                    weekdays = list(range(7))
+                else:
+                    if (not isinstance(raw_weekdays, list) or not raw_weekdays or len(raw_weekdays) > 7
+                            or any(type(value) is not int or value < 0 or value > 6 for value in raw_weekdays)
+                            or len(set(raw_weekdays)) != len(raw_weekdays)):
+                        raise DomainError(422, "Select one or more unique weekdays.")
+                    weekdays = sorted(raw_weekdays)
+                fields["frequency"], fields["weekdays"] = frequency, ",".join(str(day) for day in weekdays)
                 if previous:
                     version += 1
-                    statement(connection, """UPDATE habits SET title=:title, details=:details,version=:v
+                    statement(connection, """UPDATE habits SET title=:title, details=:details,frequency=:frequency,
+                        weekdays=:weekdays,version=:v
                         WHERE household_id=:h AND id=:id""", **params, **fields, v=version)
                 else:
-                    statement(connection, """INSERT INTO habits(id,household_id,member_id,title,details)
-                        VALUES(:id,:h,:member,:title,:details)""", **params, **fields)
+                    statement(connection, """INSERT INTO habits(id,household_id,member_id,title,details,frequency,weekdays)
+                        VALUES(:id,:h,:member,:title,:details,:frequency,:weekdays)""", **params, **fields)
             mutation.finish(entity, version)
             connection.commit()
         changed = None if mutation.replay_id else entity

@@ -1,13 +1,15 @@
 # Database
 
-## Current alpha
+## Runtime database
 
-The running alpha uses SQLite in WAL mode at `$DATA_DIR/household.sqlite3`. Foreign keys are enabled for each connection, writes use short transactions, task points have a uniqueness constraint, and item queries are scoped by household ID. The current alpha schema still contains a generic `items` table and is not the normalized product schema.
+The application stores household data in one local SQLite file at `$DATA_DIR/household.sqlite3`. SQLite runs in WAL mode with foreign keys and a bounded busy timeout. The container keeps this file in its persistent data volume; do not place an active database on SMB or NFS storage.
 
-Numbered SQL files under `migrations/` are applied in order and recorded in `schema_migrations`. Each migration and its version insert run in one `BEGIN IMMEDIATE` transaction. Migration 001 represents the alpha schema. Migration 002 adds disabled-account state and household/member-bound mutation receipts without replacing alpha records.
+`app/database.py` configures the SQLAlchemy engine for SQLite. Domain services use that shared engine and keep short, household-scoped transactions. Alembic applies the versioned revisions in `app/db_migrations/versions/` in a single SQLite write transaction. The original alpha SQL bootstrap remains under `migrations/` and is adopted by revision 001; existing IDs, password hashes, timestamps, assignments, mutation receipts and ledger entries are preserved.
 
-The migration test reruns upgrades over a disposable alpha-shaped database and verifies an existing task remains. No production household DB was available for a live upgrade. Back up the active database before upgrades, keep it local to the NAS's local filesystem, and never place the active SQLite database on SMB/NFS.
+The current schema is version 22. Revisions 020–022 add durable reminders, chore checklist definitions and per-occurrence snapshots, and daily or selected-weekday habit schedules. Legacy habits receive a daily schedule by database default. The historical `items` table remains for the original planner records; normalized domain tables support the newer modules.
 
-## Approved target
+## Upgrade and recovery
 
-The target persists dedicated domain entities through SQLAlchemy on the same local SQLite database and uses Alembic revisions for schema changes. FastAPI routes, background work, AI and MCP must call shared application services. That adapter and model conversion are not implemented yet. Preserve user IDs, password hashes, timestamps, assignments, existing item IDs and points-ledger history during any normalization.
+The migration tests upgrade a disposable alpha-shaped database and verify that original task, user and reward-ledger values remain. A local Compose smoke has also run through version 22, restarted the container, and confirmed session, task, checklist chore, weekly habit, document and reminder persistence with `PRAGMA integrity_check` returning `ok`. No production household database or physical NAS was available for a live upgrade.
+
+Before upgrading household data, make a protected backup of the database, uploaded documents and configuration snapshot with `scripts/backup.py`. Check the archive and restore into a separate empty data directory before switching the application. Roll back by stopping the app and restoring the verified pre-upgrade backup into a new data directory; do not edit migration history or downgrade the active database in place. See [backup and restore](BACKUP_AND_RESTORE.md) and [upgrades](UPGRADES.md).

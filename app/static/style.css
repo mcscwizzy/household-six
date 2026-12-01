@@ -24,6 +24,11 @@
 .chore-checklist span { font-size:14px; overflow-wrap:anywhere; }
 .chore-step-done { color:var(--muted); text-decoration:line-through; }
 .chore-step-check:disabled { opacity:.55; cursor:not-allowed; }
+.weekday-picks { border:1px solid var(--line); border-radius:14px; padding:12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px; }
+.weekday-picks legend { padding:0 6px; font-weight:700; }
+.weekday-picks label { display:flex; align-items:center; gap:8px; min-height:40px; }
+.weekday-picks input { width:20px; height:20px; }
+.weekday-picks[hidden] { display:none; }
 
 .calendar-controls { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:end; gap:12px; margin:12px 0; }
 .calendar-views { display:flex; gap:6px; flex-wrap:wrap; text-transform:capitalize; }
