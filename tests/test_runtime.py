@@ -386,8 +386,37 @@ class RuntimeTest(unittest.TestCase):
         status, request = write(child, child_auth, f"/api/rewards/{reward['id']}/request", {"expectedVersion": 1})
         self.assertEqual((status, request["status"]), (201, "pending"))
         self.assertEqual(write(child, child_auth, f"/api/rewards/{reward['id']}/request", {"expectedVersion": 1})[0], 409)
+        deadline = time.monotonic() + 8
+        reward_notice = None
+        while time.monotonic() < deadline:
+            _, adult_inbox = self.request(owner, "/api/notifications")
+            reward_notice = next((item for item in adult_inbox["notifications"]
+                                  if item["category"] == "reward.approval"
+                                  and item["title"] == "Reward approval needed"), None)
+            if reward_notice:
+                break
+            time.sleep(.1)
+        self.assertIsNotNone(reward_notice, "a pending reward redemption should alert adults")
+        self.assertFalse(any(item["category"] == "reward.approval"
+                             and item["title"] == "Reward approval needed"
+                             for item in self.request(child, "/api/notifications")[1]["notifications"]))
+        with sqlite3.connect(self.database_path) as con:
+            source_id, source_version = con.execute("""SELECT id,version FROM scheduled_reminders
+                WHERE household_id=(SELECT id FROM households LIMIT 1) AND source_key=?""",
+                (f"reward.approval:{request['id']}",)).fetchone()
+        _, child_inbox = self.request(child, "/api/notifications")
+        self.assertNotIn(source_id, {item["id"] for item in child_inbox["reminders"]})
+        self.assertEqual(self.request(child, f"/api/reminders/{source_id}", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": source_version,
+        }, method="DELETE")[0], 404)
         review_path = f"/api/rewards/redemptions/{request['id']}/review"
         self.assertEqual(write(owner, owner_auth, review_path, {"approved": True, "expectedVersion": 1})[1]["status"], "approved")
+        with sqlite3.connect(self.database_path) as con:
+            source_state, source_signature = con.execute("""SELECT state,source_signature FROM scheduled_reminders
+                WHERE household_id=(SELECT id FROM households LIMIT 1) AND source_key=?""",
+                (f"reward.approval:{request['id']}",)).fetchone()
+        self.assertEqual((source_state, source_signature), ("complete", None))
         _, store = self.request(child, "/api/rewards")
         self.assertEqual(store["balance"], 2)
         self.assertEqual(store["requests"][0]["title"], "Choose a movie")

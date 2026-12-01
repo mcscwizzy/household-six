@@ -1,6 +1,8 @@
 """Reward store and point-backed redemption approvals."""
 import uuid
+from datetime import datetime, timezone
 
+from app import notifications
 from app.ledger import ADULT_ROLES, balance, entry, point_value, reviewed_status
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
@@ -93,6 +95,22 @@ def review(connection, user, target, data):
     return target, version
 
 
+def sync_approval_reminder(connection, user, redemption_id):
+    record = row(connection, """SELECT r.status,i.created_by FROM reward_redemptions r
+        JOIN items i ON i.id=r.reward_id AND i.household_id=r.household_id
+        WHERE r.id=:redemption AND r.household_id=:household""",
+        redemption=redemption_id, household=user["household_id"])
+    pending = bool(record and record["status"] == "pending")
+    notifications.sync_source_reminder(
+        connection, user, key=f"reward.approval:{redemption_id}", category="reward.approval",
+        signature="pending" if pending else None, title="Reward approval needed",
+        body="A reward redemption is waiting for an adult decision." if pending else "",
+        due_at=(datetime.now(timezone.utc).isoformat(timespec="microseconds") if pending else None),
+        recipient_roles=ADULT_ROLES, created_by=record["created_by"] if record else user["id"],
+        preserve_due_when_same=True,
+    )
+
+
 def write(database, user, operation, target, data):
     if operation != "reward.request" and user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can manage and review rewards.")
@@ -105,6 +123,8 @@ def write(database, user, operation, target, data):
         if not entity:
             entity, version = (transitions[operation](connection, user, target, data) if operation in transitions
                                else reward_change(connection, user, operation, target, data))
+            if operation in {"reward.request", "reward.review"}:
+                sync_approval_reminder(connection, user, entity)
             mutation.finish(entity, version)
             connection.commit()
         changed = None if mutation.replay_id else entity
