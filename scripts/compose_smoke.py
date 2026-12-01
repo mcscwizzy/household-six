@@ -24,6 +24,7 @@ CHILD_PASSWORD = f"Child-{uuid.uuid5(uuid.NAMESPACE_DNS, RUN_ID).hex}-Passphrase
 TITLE = f"compose-persistence-{RUN_ID}"
 CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 APPROVAL_CHORE_TITLE = f"compose-approval-chore-{RUN_ID}"
+MEAL_TITLE = f"compose-meal-reminder-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 MAINTENANCE_TITLE = f"compose-maintenance-{RUN_ID}"
@@ -125,6 +126,12 @@ def create_and_complete():
     _, habit_checkin = request(f"/api/habits/{habit['id']}/check", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": habit["version"], "date": today,
     })
+    meal_day = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                + timedelta(days=1)).isoformat()
+    _, planned_meal = request("/api/meals", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": MEAL_TITLE,
+        "details": "Restart check", "date": meal_day, "slot": "dinner", "servings": 4,
+    })
     _, routine_order = request("/api/chores/routines/order", "PUT", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "order": ROUTINE_ORDER,
     })
@@ -199,6 +206,8 @@ def create_and_complete():
         raise AssertionError("checklist chore did not complete")
     if not habit_checkin["checked"] or habit_checkin["frequency"] != "weekly":
         raise AssertionError("weekly habit check-in was not saved")
+    if planned_meal["title"] != MEAL_TITLE:
+        raise AssertionError("planned meal was not saved")
     if routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2:
         raise AssertionError("chore routine order was not saved")
     if not favorite["favorite"] or favorite["tags"] != ["compose", "favorite"]:
@@ -337,11 +346,13 @@ def verify_persisted():
         time.sleep(.25)
     if not approval_notice:
         raise AssertionError("pending chore approval did not notify an adult after restart")
+    if not any(item["title"] == f"Meal planned: {MEAL_TITLE}" for item in adult_inbox["reminders"]):
+        raise AssertionError("planned meal reminder did not persist across restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, checklist and approval chores, weekly habit, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders, document and manual reminder after restart: {TITLE}")
+    print(f"Verified authenticated task, checklist and approval chores, weekly habit and meal reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders, document and manual reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

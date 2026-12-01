@@ -1,11 +1,12 @@
 """Weekly meals, structured recipes, and exact grocery quantities."""
-from datetime import datetime, timedelta
+from datetime import datetime, time as datetime_time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
 import re
 import uuid
 from zoneinfo import ZoneInfo
 
+from app import notifications
 from app.calendar_service import parse_date
 from app.dates import local_day
 from app.ledger import ADULT_ROLES
@@ -158,6 +159,34 @@ def current_entity(connection, household, operation, entity):
     if not selected:
         raise DomainError(404, "This recipe or meal was not found.")
     return dict(selected)
+
+
+def sync_meal_reminder(connection, user, meal_id):
+    household = user["household_id"]
+    meal = row(connection, """SELECT i.title,i.due_at,i.created_by,i.version,i.deleted_at,s.day,s.slot
+        FROM items i LEFT JOIN meal_slots s ON s.id=i.id AND s.household_id=i.household_id
+        WHERE i.household_id=:household AND i.id=:meal AND i.kind='meal'""",
+        household=household, meal=meal_id)
+    due_day = None
+    if meal and not meal["deleted_at"]:
+        day_text = meal["day"] or (local_day(meal["due_at"], ZoneInfo(user["timezone"])).isoformat()
+                                    if meal["due_at"] else None)
+        if day_text:
+            candidate = parse_date(day_text)
+            if candidate >= today(user):
+                due_day = candidate
+    signature = None
+    due_at = None
+    if due_day:
+        slot = meal["slot"] or "dinner"
+        signature = f"{meal['version']}:{due_day.isoformat()}:{slot}:{meal['title']}"
+        due_at = datetime.combine(due_day, datetime_time(9, 0), tzinfo=ZoneInfo(user["timezone"])).isoformat()
+    notifications.sync_source_reminder(
+        connection, user, key=f"meal.due:{meal_id}", category="meal", signature=signature,
+        title=f"Meal planned: {meal['title']}" if meal else "Meal planned",
+        body="A meal is planned for today.", due_at=due_at,
+        created_by=meal["created_by"] if meal else user["id"], preserve_due_when_same=True,
+    )
 
 
 def save(connection, user, operation, target, data):
@@ -320,6 +349,8 @@ def write(database, user, operation, target, data):
         if not entity:
             entity, version = (set_favorite(connection, user, target, data) if operation == "recipe.favorite"
                                else save(connection, user, operation, target, data))
+            if operation.startswith("meal."):
+                sync_meal_reminder(connection, user, entity)
             mutation.finish(entity, version)
             connection.commit()
         event = None if mutation.replay_id else entity

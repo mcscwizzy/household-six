@@ -15,7 +15,7 @@ An announcement is household-wide by default. When publishing or editing one, ad
 
 ## Reminders and notifications
 
-Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Scheduled chores and habit check-ins also produce persistent 9 a.m. household-local alerts on their due days. Choose the date and time in the device's local timezone for manual reminders. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.
+Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Scheduled chores, habit check-ins and planned meals also produce persistent 9 a.m. household-local alerts on their due dates. Chore or reward requests that need adult review alert active adults. Choose the date and time in the device's local timezone for manual reminders. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.
 
 ## Documents and emergency information
 
