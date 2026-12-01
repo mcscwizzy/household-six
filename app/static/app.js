@@ -71,6 +71,7 @@ let documentQuery = '';
 let documentCategory = '';
 let notificationsData = null;
 let choreStepSaving = false;
+let routineOrderEditing = false;
 
 
 
@@ -94,6 +95,7 @@ function resetPrivateViews() {
   documentCategory = '';
   notificationsData = null;
   choreStepSaving = false;
+  routineOrderEditing = false;
   announcementData = null;
   showExpired = false;
   inventoryData = null;
@@ -216,7 +218,7 @@ function render(){if(!me){renderAuth();return}
   renderedScreen = screen;
   let content=screen==='today'?dashboardView(dashboardData, me.household, canCreateKind('task'),
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
-  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving)
+  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving)
   :screen==='chore-form'?choreForm(domainDraft, members, householdDate(me.timezone))
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
@@ -582,6 +584,23 @@ app.addEventListener('click', event => {
   if (!controls || !me) return;
   const enc = encodeURIComponent;
   if (controls.domainOpen) return openDomainForm(controls.domainOpen);
+  if ('choreOrderMode' in controls) {
+    routineOrderEditing = !routineOrderEditing;
+    render();
+    return;
+  }
+  if (controls.choreRoutineMove) {
+    const order = [...(choreData?.routineOrder || ['morning', 'anytime', 'bedtime'])];
+    const index = order.indexOf(controls.choreRoutineMove);
+    const next = index + (controls.direction === 'up' ? -1 : 1);
+    if (index >= 0 && next >= 0 && next < order.length && !domainSaving) {
+      [order[index], order[next]] = [order[next], order[index]];
+      void saveDomain('/api/chores/routines/order', 'PUT', {
+        order, expectedVersion: choreData.routineOrderVersion,
+      }, 'Routine order saved.', 'tasks');
+    }
+    return;
+  }
   if (controls.choreStep) {
     choreDay = controls.choreStep === '0' ? householdDate(me.timezone) : shiftDay(choreDay, Number(controls.choreStep));
     void loadData();

@@ -12,6 +12,7 @@ HISTORY = """SELECT c.id,c.chore_id,c.due_date,c.beneficiary,c.status,c.version,
     FROM chore_completions c JOIN items i ON i.id=c.id AND i.household_id=c.household_id
     JOIN users u ON u.id=c.beneficiary AND u.household_id=c.household_id
     WHERE c.household_id=:h"""
+ROUTINE_ORDER = ("morning", "anytime", "bedtime")
 
 
 def occurrence_id(chore_id, day, member):
@@ -31,6 +32,35 @@ def get_assignments(connection, household):
         WHERE a.household_id=:h ORDER BY u.display_name,a.member_id""", h=household).mappings():
         assignments.setdefault(record["chore_id"], []).append(dict(record))
     return assignments
+
+
+def get_routine_order(connection, household):
+    preferences = row(connection, "SELECT routine_order,version FROM household_chore_preferences WHERE household_id=:h",
+                      h=household)
+    if not preferences:
+        return list(ROUTINE_ORDER), 1
+    order = preferences["routine_order"].split(",")
+    # A malformed stored value should never hide chore groups or invent routines.
+    if len(order) != len(ROUTINE_ORDER) or set(order) != set(ROUTINE_ORDER):
+        return list(ROUTINE_ORDER), preferences["version"]
+    return order, preferences["version"]
+
+
+def save_routine_order(connection, user, target, data):
+    order = data.get("order")
+    if (not isinstance(order, list) or len(order) != len(ROUTINE_ORDER)
+            or any(not isinstance(value, str) for value in order) or set(order) != set(ROUTINE_ORDER)):
+        raise DomainError(422, "Choose each chore routine once.")
+    household = user["household_id"]
+    _, version = get_routine_order(connection, household)
+    if expected_version(data) != version:
+        raise DomainError(409, "The chore routine order changed. Refresh and try again.")
+    next_version = version + 1
+    statement(connection, """INSERT INTO household_chore_preferences(household_id,routine_order,version)
+        VALUES(:h,:order,:version) ON CONFLICT(household_id) DO UPDATE SET
+        routine_order=excluded.routine_order,version=excluded.version,updated_at=CURRENT_TIMESTAMP""",
+              h=household, order=",".join(order), version=next_version)
+    return household, next_version
 
 
 def occurrence_checklist(connection, household, chore_id, schedule_version, occurrence, *, include_template=True):
@@ -111,7 +141,9 @@ def load_dates(database, user, days, *, include_history=False):
                         "status": state, "version": version, "scheduleVersion": template["version"],
                         "approvalRequired": bool(template["requires_approval"]), "checklist": checklist,
                     })
-        result = {"date": maximum, "scheduled": board}
+        routine_order, routine_order_version = get_routine_order(connection, household)
+        result = {"date": maximum, "scheduled": board, "routineOrder": routine_order,
+                  "routineOrderVersion": routine_order_version}
         if include_history:
             if user["role"] == "display":
                 history = []
@@ -288,7 +320,8 @@ def review(connection, user, target, data):
 def write(database, user, operation, target, data):
     if operation not in {"chore.complete", "chore.step.toggle"} and user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can manage and review chores.")
-    states = {"chore.complete": complete, "chore.review": review, "chore.step.toggle": toggle_step}
+    states = {"chore.complete": complete, "chore.review": review, "chore.step.toggle": toggle_step,
+              "chore.routines.order": save_routine_order}
     household = user["household_id"]
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -298,6 +331,8 @@ def write(database, user, operation, target, data):
             result = states[operation](connection, user, target, data) if operation in states else None
             if operation == "chore.step.toggle":
                 entity, _, version, _ = result
+            elif operation == "chore.routines.order":
+                entity, version = result
             elif result:
                 entity, version = result
             else:
@@ -308,6 +343,9 @@ def write(database, user, operation, target, data):
             return 204, None, None if mutation.replay_id else entity
         if operation == "chore.step.toggle":
             result = {"id": entity, "stepId": data.get("stepId"), "checked": data.get("checked")}
+        elif operation == "chore.routines.order":
+            order, current_version = get_routine_order(connection, household)
+            result = {"routineOrder": order, "routineOrderVersion": current_version}
         elif operation in states:
             result = row(connection, HISTORY + " AND c.id=:id", h=household, id=entity)
         else:

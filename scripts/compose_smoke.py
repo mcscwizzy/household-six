@@ -24,6 +24,7 @@ CHORE_TITLE = f"compose-checklist-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
 REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
+ROUTINE_ORDER = ["bedtime", "morning", "anytime"]
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
     "000000494441540000000049454e44ae426082"
@@ -82,6 +83,9 @@ def create_and_complete():
     _, habit_checkin = request(f"/api/habits/{habit['id']}/check", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": habit["version"], "date": today,
     })
+    _, routine_order = request("/api/chores/routines/order", "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "order": ROUTINE_ORDER,
+    })
     _, chore = request("/api/chores", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": CHORE_TITLE,
         "start": today, "repeat": "once", "routine": "anytime", "points": 0,
@@ -122,6 +126,8 @@ def create_and_complete():
         raise AssertionError("checklist chore did not complete")
     if not habit_checkin["checked"] or habit_checkin["frequency"] != "weekly":
         raise AssertionError("weekly habit check-in was not saved")
+    if routine_order["routineOrder"] != ROUTINE_ORDER or routine_order["routineOrderVersion"] != 2:
+        raise AssertionError("chore routine order was not saved")
     print(f"Created disposable task, checklist chore, weekly habit, document and reminder: {TITLE}")
 
 
@@ -136,6 +142,8 @@ def verify_persisted():
         raise AssertionError("task was not preserved after container restart")
     chore_day = datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date().isoformat()
     _, board = request(f"/api/chores?date={chore_day}")
+    if board["routineOrder"] != ROUTINE_ORDER or board["routineOrderVersion"] != 2:
+        raise AssertionError("chore routine order was not preserved after restart")
     chore = next((entry for entry in board["scheduled"] if entry["title"] == CHORE_TITLE), None)
     if (not chore or chore["status"] != "approved"
             or [step["title"] for step in chore["checklist"]] != ["Check restart coverage", "Keep the checklist"]

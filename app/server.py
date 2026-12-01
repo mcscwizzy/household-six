@@ -999,6 +999,7 @@ async def rewards_write(request: Request):
 
 
 for path, method, operation in (
+    ("/routines/order", "PUT", "chore.routines.order"),
     ("", "POST", "chore.create"),
     ("/{target}", "PUT", "chore.update"),
     ("/{target}", "DELETE", "chore.archive"),

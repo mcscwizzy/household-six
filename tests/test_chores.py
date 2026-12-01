@@ -2,7 +2,9 @@
 import importlib
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from app import database
 
@@ -43,6 +45,59 @@ class ChoreChecklistTest(unittest.TestCase):
         return self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
             suffix, title="Tidy room", start="2026-12-01", repeat="once", routine="anytime",
             assignees=[member], points=2, checklist=checklist or []))[1]
+
+    def test_routine_order_defaults_and_saves_per_household(self):
+        default = self.chores.load(self.engine, self.actor())
+        other = self.chores.load(self.engine, self.actor("foreign"))
+
+        self.assertEqual(default["routineOrder"], ["morning", "anytime", "bedtime"])
+        self.assertEqual(default["routineOrderVersion"], 1)
+        self.assertEqual(other["routineOrder"], ["morning", "anytime", "bedtime"])
+
+        request = self.mutation(20, expectedVersion=1, order=["bedtime", "morning", "anytime"])
+        status, saved, entity = self.chores.write(self.engine, self.actor(), "chore.routines.order", None, request)
+        replay = self.chores.write(self.engine, self.actor(), "chore.routines.order", None, request)
+
+        self.assertEqual((status, saved["routineOrder"], saved["routineOrderVersion"]),
+                         (200, ["bedtime", "morning", "anytime"], 2))
+        self.assertEqual(entity, "home")
+        self.assertEqual(replay[1], saved)
+        self.assertEqual(self.chores.load(self.engine, self.actor("foreign"))["routineOrder"],
+                         ["morning", "anytime", "bedtime"])
+
+        with self.assertRaises(self.chores.DomainError) as stale:
+            self.chores.write(self.engine, self.actor(), "chore.routines.order", None,
+                              self.mutation(21, expectedVersion=1, order=["morning", "bedtime", "anytime"]))
+        self.assertEqual(stale.exception.status, 409)
+
+    def test_routine_order_rejects_invalid_values_and_child_changes(self):
+        for suffix, order in ((22, ["morning", "morning", "bedtime"]), (23, ["morning", "bedtime"])):
+            with self.subTest(order=order), self.assertRaises(self.chores.DomainError) as invalid:
+                self.chores.write(self.engine, self.actor(), "chore.routines.order", None,
+                                  self.mutation(suffix, expectedVersion=1, order=order))
+            self.assertEqual(invalid.exception.status, 422)
+
+        with self.assertRaises(self.chores.DomainError) as denied:
+            self.chores.write(self.engine, self.actor("child"), "chore.routines.order", None,
+                              self.mutation(24, expectedVersion=1, order=["morning", "anytime", "bedtime"]))
+        self.assertEqual(denied.exception.status, 403)
+
+    def test_today_dashboard_uses_the_household_routine_order(self):
+        from app import dashboard
+
+        today = datetime.now(ZoneInfo("UTC")).date().isoformat()
+        for suffix, routine in enumerate(("morning", "anytime", "bedtime"), start=30):
+            self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
+                suffix, title=f"{routine} task", start=today, repeat="daily", routine=routine,
+                assignees=["child"], points=0, checklist=[]))
+        self.chores.write(self.engine, self.actor(), "chore.routines.order", None,
+                          self.mutation(40, expectedVersion=1, order=["bedtime", "morning", "anytime"]))
+
+        result = dashboard.load(self.engine, self.actor())
+
+        self.assertEqual(result["routineOrder"], ["bedtime", "morning", "anytime"])
+        self.assertEqual([entry["routine"] for entry in result["scheduledChores"]],
+                         ["bedtime", "morning", "anytime"])
 
     def test_scheduled_occurrence_exposes_its_ordered_unchecked_checklist(self):
         self.create_chore(checklist=["Put books away", "Make the bed"])

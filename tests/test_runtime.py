@@ -333,6 +333,17 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         _, board = self.request(child, f"/api/chores?date={tomorrow}")
+        self.assertEqual(board["routineOrder"], ["morning", "anytime", "bedtime"])
+        reorder = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+                   "order": ["bedtime", "morning", "anytime"]}
+        status, updated_order = self.request(owner, "/api/chores/routines/order", reorder, method="PUT")
+        self.assertEqual((status, updated_order["routineOrder"], updated_order["routineOrderVersion"]),
+                         (200, ["bedtime", "morning", "anytime"], 2))
+        child_reorder = {**reorder, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                         "expectedVersion": 2, "order": ["morning", "anytime", "bedtime"]}
+        self.assertEqual(self.request(child, "/api/chores/routines/order", child_reorder, method="PUT")[0], 403)
+        _, board = self.request(child, f"/api/chores?date={tomorrow}")
+        self.assertEqual(board["routineOrder"], ["bedtime", "morning", "anytime"])
         self.assertEqual(board["scheduled"][0]["routine"], "bedtime")
         self.assertEqual(board["scheduled"][0]["status"], "open")
         self.assertEqual([step["title"] for step in board["scheduled"][0]["checklist"]],

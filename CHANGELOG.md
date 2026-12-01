@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
+- Added migration 024 for household-specific chore routine ordering. Existing households keep the morning, anytime, bedtime default; adult changes use version checks, mutation receipts, and server-side role enforcement.
 - Added migration 023 for durable 7, 30 and 100 check-in habit achievements. Habit cards show unlocked badges and the next consecutive-check-in milestone.
 - Added migration 022 for daily or selected-weekday habit schedules. Existing habits migrate as daily; check-ins are accepted only on scheduled days, and streaks count consecutive scheduled occurrences across rest days.
 - Added migration 021 for ordered chore subtasks and occurrence-level completion snapshots. Assigned household members can mark steps complete or reopen them; the server validates the assignment and versions and prevents chore completion until all steps are checked. Template edits do not rewrite a checklist once its occurrence has started.

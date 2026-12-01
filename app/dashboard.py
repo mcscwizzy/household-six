@@ -23,6 +23,11 @@ def load(database, user):
     board = chore_service.load_dates(database, user, [day - timedelta(days=offset) for offset in range(29, -1, -1)])
     scheduled = [entry for entry in board['scheduled'] if entry['date'] == today]
     scheduled_overdue = [entry for entry in board['scheduled'] if entry['date'] < today and entry['status'] in {'open', 'declined'}]
+    routine_rank = {routine: position for position, routine in enumerate(board["routineOrder"])}
+    scheduled.sort(key=lambda entry: (routine_rank.get(entry["routine"], len(routine_rank)),
+                                      entry["title"].casefold(), entry["memberName"] or ""))
+    scheduled_overdue.sort(key=lambda entry: (entry["date"], routine_rank.get(entry["routine"], len(routine_rank)),
+                                              entry["title"].casefold(), entry["memberName"] or ""))
     chores, overdue, unscheduled, meals = [], [], [], []
     household = user["household_id"]
     with database.connect() as connection:
@@ -75,5 +80,6 @@ def load(database, user):
             care = {"maintenance": [dict(entry) for entry in maintenance],
                     "vehicleReminders": [dict(entry) for entry in list(service_due) + list(registrations)]}
         return {"date": today, "appointments": appointments, "upcoming": upcoming,
+                "routineOrder": board["routineOrder"],
                 "chores": chores, "overdue": overdue, "scheduledChores": scheduled, "scheduledOverdue": scheduled_overdue, "unscheduled": unscheduled, "meals": meals,
                 "shopping": [dict(entry) for entry in shopping], "balances": [dict(entry) for entry in balances], **care}

@@ -24,9 +24,11 @@ export function choreCard(item, canComplete, stepSaving = false) {
   </article>`;
 }
 
-export function choresView(data, day, today, role, legacy, renderTask, stepSaving = false) {
+export function choresView(data, day, today, role, legacy, renderTask, stepSaving = false, routineOrderEditing = false, domainSaving = false) {
   const adult = ['owner', 'admin', 'adult'].includes(role);
-  const sections = Object.entries(ROUTINES).flatMap(([routine, name]) => {
+  const order = data?.routineOrder?.length === Object.keys(ROUTINES).length ? data.routineOrder : Object.keys(ROUTINES);
+  const ordered = order.map(routine => [routine, ROUTINES[routine]]).filter(([, name]) => name);
+  const sections = ordered.flatMap(([routine, name]) => {
     const entries = data?.scheduled.filter(item => item.routine === routine) || [];
     return entries.length ? [`<section><div class="section-head"><h2>${name}</h2></div>
       <div class="list">${entries.map(item => choreCard(item, role !== 'display' && day <= today, stepSaving)).join('')}</div></section>`] : [];
@@ -34,7 +36,8 @@ export function choresView(data, day, today, role, legacy, renderTask, stepSavin
   const history = data?.history || [];
   const calendarLabel = formatDay(day, { weekday: 'long', month: 'long', day: 'numeric' });
   return `<header class="greeting"><div><h1>Chore board</h1><p class="subtle">${h(calendarLabel)}</p></div>
-      ${adult ? '<button class="primary" data-domain-open="chore">New chore</button>' : ''}</header>
+      ${adult ? `<div class="actions"><button class="secondary" data-chore-order-mode>${routineOrderEditing ? 'Done ordering' : 'Reorder routines'}</button><button class="primary" data-domain-open="chore">New chore</button></div>` : ''}</header>
+    ${adult && routineOrderEditing ? `<section class="card chore-routine-order" aria-label="Routine order"><h2>Routine order</h2><p class="item-detail">Choose how routine groups appear on the chore board.</p><ol>${ordered.map(([routine, name], index) => `<li><strong>${h(name)}</strong><div class="actions"><button class="secondary" data-chore-routine-move="${h(routine)}" data-direction="up" aria-label="Move ${h(name)} earlier" ${index === 0 || domainSaving ? 'disabled' : ''}>↑ Earlier</button><button class="secondary" data-chore-routine-move="${h(routine)}" data-direction="down" aria-label="Move ${h(name)} later" ${index === ordered.length - 1 || domainSaving ? 'disabled' : ''}>↓ Later</button></div></li>`).join('')}</ol></section>` : ''}
     <div class="actions">
       <button class="secondary" data-chore-step="-1" aria-label="Previous chore day">‹</button>
       <button class="secondary" data-chore-step="0">Today</button>

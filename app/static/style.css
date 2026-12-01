@@ -24,6 +24,12 @@
 .chore-checklist span { font-size:14px; overflow-wrap:anywhere; }
 .chore-step-done { color:var(--muted); text-decoration:line-through; }
 .chore-step-check:disabled { opacity:.55; cursor:not-allowed; }
+.chore-routine-order { margin: 12px 0 18px; }
+.chore-routine-order h2 { margin: 0 0 6px; font-size: 1.05rem; }
+.chore-routine-order ol { display:grid; gap:8px; margin:12px 0 0; padding:0; list-style:none; }
+.chore-routine-order li { display:flex; align-items:center; justify-content:space-between; gap:10px; border-top:1px solid var(--line); padding-top:8px; }
+.chore-routine-order .actions { margin:0; }
+.chore-routine-order button { min-height:44px; }
 .weekday-picks { border:1px solid var(--line); border-radius:14px; padding:12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px; }
 .weekday-picks legend { padding:0 6px; font-weight:700; }
 .weekday-picks label { display:flex; align-items:center; gap:8px; min-height:40px; }

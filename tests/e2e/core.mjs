@@ -243,6 +243,27 @@ for (const engine of [chromium, webkit]) {
   await page.getByLabel('Require adult approval').check();
   await page.getByRole('button', { name: 'Save chore' }).click();
   await page.getByRole('heading', { name: 'Chore board' }).waitFor();
+  await page.getByRole('button', { name: 'Reorder routines' }).click();
+  await page.getByRole('button', { name: 'Move Morning routine later' }).click();
+  await page.getByText('Routine order saved.').waitFor();
+  const savedRoutineOrder = await page.locator('.chore-routine-order li strong').allTextContents();
+  await page.getByRole('button', { name: 'Done ordering' }).click();
+  const anytimeName = `Anytime task ${engine.name()}`;
+  const bedtimeName = `Bedtime task ${engine.name()}`;
+  for (const [routine, title] of [['anytime', anytimeName], ['bedtime', bedtimeName]]) {
+    await page.getByRole('button', { name: 'New chore' }).click();
+    await page.getByLabel('Chore name').fill(title);
+    await page.getByLabel('Routine').selectOption(routine);
+    await page.getByRole('button', { name: 'Save chore' }).click();
+    await page.getByRole('heading', { name: 'Chore board' }).waitFor();
+  }
+  await page.locator('.nav-item[data-nav=today]:visible').click();
+  await page.locator('.dashboard-columns .chore-card .item-title').first().waitFor();
+  const dashboardRoutineTitles = await page.locator('.dashboard-columns .chore-card .item-title').allTextContents();
+  const titleByRoutine = { 'Anytime': anytimeName, 'Morning routine': choreName, 'Bedtime routine': bedtimeName };
+  assert.deepEqual(dashboardRoutineTitles.filter(title => title.endsWith(engine.name())),
+    savedRoutineOrder.map(routine => titleByRoutine[routine]), 'Today follows the saved household routine order');
+  await page.locator('.nav-item[data-nav=tasks]:visible').click();
   const child = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const childPage = await child.newPage();
   await childPage.goto(baseURL);
@@ -250,6 +271,7 @@ for (const engine of [chromium, webkit]) {
   await childPage.locator('#auth-form').getByLabel('Password').fill(memberResetPassword);
   await childPage.getByRole('button', { name: 'Sign in' }).click();
   await childPage.locator('.nav-item[data-nav=tasks]:visible').click();
+  assert.equal(await childPage.locator('[data-chore-order-mode]').count(), 0, 'children cannot edit household routine order');
   await childPage.getByRole('button', { name: 'Complete Pack lunch' }).click();
   await childPage.getByRole('button', { name: 'Complete Fill water bottle' }).click();
   await childPage.getByRole('button', { name: `Check off ${choreName}` }).click();
