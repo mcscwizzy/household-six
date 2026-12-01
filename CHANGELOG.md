@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Continued from the FastAPI/Uvicorn + SQLite/WAL baseline on `feat/operation-homefront`; PR #1 remains open and unmerged.
+- Added migration 020 for durable scheduled reminders, per-member notification preferences/inboxes and read states. Reminder jobs support once/daily/weekly/monthly/yearly cadence, bounded SQLite execution, deduplicated delivery, quiet hours, up to five retries, cancellation and recovery after restart. Adults can target active household members; children can create only personal low-risk reminders; display roles are denied.
+- Added an authenticated reminders/notifications view, member notification preferences, SSE refresh signals on delivery, responsive Chromium/WebKit coverage and Compose restart smoke coverage for due reminder recovery. External push remains disabled and no planner module automatically emits reminder jobs yet.
+- Improved in-progress account form preservation across SSE refreshes, including blurred profile, invitation and managed-profile edits; successfully saved forms now become clean render baselines.
 - Added an explicit owner, administrator, adult, child and read-only display permission matrix and additive account fields for member avatars, managed-profile markers and device sessions.
 - Added household-scoped profile edits, account disable/reactivation, administrator-assisted password reset, session revocation and owner/administrator session listing.
 - Added migration 019 for local one-use invitations, durable parent-PIN lockout state and session links for managed profiles. Invitations cannot grant administrator access; managed child profiles cannot sign in directly. Adult profile switching is PIN-protected, household-scoped and limited to the current session; successful switches rotate CSRF credentials.
@@ -21,4 +24,4 @@
 - Bound document-upload mutation receipts to the SHA-256 of the file bytes, so reusing an upload operation ID with altered content returns a conflict.
 - Expanded Chromium/WebKit UI coverage for account administration, invitations, managed child switching, property-care screens, responsive widths and signed-out offline reload. Added the new app module to the versioned PWA shell cache.
 - Added migration 015 for household-scoped budget records, with exact integer-cent storage, scoped HTTP routes, export cache restrictions and adult-only authorization.
-- Kept the v1.0 release candidate unprepared: photos, durable reminders, provider integrations and other feature gaps remain. Devotional reminders and additional plan editing remain incomplete. No physical NAS/iPhone verification is claimed.
+- Kept the v1.0 release candidate unprepared: photos, automatic reminder sources, provider integrations and other feature gaps remain. Devotional reminders and additional plan editing remain incomplete. No physical NAS/iPhone verification is claimed.

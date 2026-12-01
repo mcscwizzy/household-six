@@ -16,10 +16,11 @@ import { budgetView } from './budget.js';
 import { devotionalView } from './devotional.js';
 import { emergencyView } from './emergency.js';
 import { documentsView } from './documents.js';
+import { notificationsView } from './notifications.js';
 const $=s=>document.querySelector(s);const app=$('#app');
 const SIGNED_OUT = 'hs-explicit-signout';
 const documentUploadRequests = new WeakMap();
-const modules={today:['Today','☀️'],calendar:['Calendar','▦'],tasks:['Chores','✓'],meals:['Meals','♨'],more:['More','⌘'],shopping:['Shopping lists','🛒'],recipes:['Recipes','🍲'],inventory:['Pantry & freezer','🥕'],rewards:['Rewards','⭐'],announcements:['Announcements','📌'],habits:['Habits','◉'],allowance:['Allowance','$'],budget:['Budget','💵'],maintenance:['Maintenance','⌂'],vehicles:['Vehicles','🚗'],devotional:['Devotional & prayer','✦'],emergency:['Emergency information','⚕'],documents:['Documents','▧']};
+const modules={today:['Today','☀️'],calendar:['Calendar','▦'],tasks:['Chores','✓'],meals:['Meals','♨'],more:['More','⌘'],shopping:['Shopping lists','🛒'],recipes:['Recipes','🍲'],inventory:['Pantry & freezer','🥕'],rewards:['Rewards','⭐'],announcements:['Announcements','📌'],habits:['Habits','◉'],allowance:['Allowance','$'],budget:['Budget','💵'],maintenance:['Maintenance','⌂'],vehicles:['Vehicles','🚗'],devotional:['Devotional & prayer','✦'],emergency:['Emergency information','⚕'],documents:['Documents','▧'],notifications:['Reminders & notifications','🔔']};
 let me=null,csrf='',screen='today',members=[],items=[],message='',error='',offline=false,authState='signed-out',live=null,quickOpen=false;
 let shoppingData = null;
 let shoppingList = 'default';
@@ -68,6 +69,7 @@ let documentData = null;
 let documentTargets = [];
 let documentQuery = '';
 let documentCategory = '';
+let notificationsData = null;
 
 
 
@@ -89,6 +91,7 @@ function resetPrivateViews() {
   documentTargets = [];
   documentQuery = '';
   documentCategory = '';
+  notificationsData = null;
   announcementData = null;
   showExpired = false;
   inventoryData = null;
@@ -120,12 +123,39 @@ function resetPrivateViews() {
 
 async function expireLocalSession(){const expiredId=me?.id;if(expiredId)try{await clearQueued(expiredId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';if(live){live.close();live=null}renderAuth(false)}
 clearLegacyCaches();
+function changedFromDefault(form) {
+  return Array.from(form.elements).some(element => {
+    if (element.disabled || ['submit', 'button', 'reset'].includes(element.type)) return false;
+    if (element.type === 'file') return !!element.files?.length;
+    if (element.type === 'checkbox' || element.type === 'radio') return element.checked !== element.defaultChecked;
+    if (element.tagName === 'SELECT') {
+      const selected = Array.from(element.selectedOptions, option => option.value).join('\u0000');
+      let initialOptions = Array.from(element.options).filter(option => option.defaultSelected);
+      if (!initialOptions.length && !element.multiple) initialOptions = [element.options[0]].filter(Boolean);
+      const initial = initialOptions.map(option => option.value).join('\u0000');
+      return selected !== initial;
+    }
+    return 'defaultValue' in element && element.value !== element.defaultValue;
+  });
+}
+function markFormClean(form) {
+  for (const element of form.elements) {
+    if (element.type === 'checkbox' || element.type === 'radio') element.defaultChecked = element.checked;
+    else if (element.tagName === 'SELECT') {
+      for (const option of element.options) option.defaultSelected = option.selected;
+    } else if ('defaultValue' in element) element.defaultValue = element.value;
+  }
+}
 function formHasDraft(){
   if (['calendar-form', 'chore-form', 'reward-form', 'meal-form', 'recipe-form','inventory-form','announcement-form','habit-form','maintenance-form','vehicle-form','vehicle-service-form','budget-bill-form','budget-goal-form'].includes(screen) || document.querySelector('#calendar-import input')?.files?.length) return true;
   if (screen === 'devotional' && document.activeElement?.closest('.devotional-form')) return true;
   if (screen === 'emergency' && document.activeElement?.closest('.emergency-form')) return true;
   if (screen === 'documents' && document.activeElement?.closest('.document-form')) return true;
-  if (['members', 'settings'].includes(screen) && document.activeElement?.closest('form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#invitation-form,#managed-child-form,#parent-pin-form')) return true;
+  if (['members', 'settings'].includes(screen)) {
+    const accountForms = 'form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#member-form,#invitation-form,#managed-child-form,#parent-pin-form';
+    if (document.activeElement?.closest(accountForms)) return true;
+    if (Array.from(document.querySelectorAll(accountForms)).some(changedFromDefault)) return true;
+  }
   if (screen === 'allowance' && document.activeElement?.closest('#allowance-form')) return true;
   if (screen === 'budget' && document.activeElement?.closest('.budget-form')) return true;
   if (screen === 'inventory' && document.activeElement?.closest('.inventory-stock-form')) return true;
@@ -142,7 +172,7 @@ function avatarColor(color){return ({'#233C32':'forest','#78937D':'sage','#C69A5
 function canCreateKind(kind){if(!me||me.role==='display')return false;if(['owner','admin','adult'].includes(me.role))return true;return me.role==='child'&&['task','shopping'].includes(kind)}
 function quickMenu(){const choices=[['task','Task'],['chore','Chore'],['event','Calendar event'],['shopping','Shopping item'],['meal','Meal'],['inventory','Inventory item'],['recipe','Recipe'],['reward','Reward'],['announcement','Announcement']].filter(([kind])=>canCreateKind(kind === 'chore' ? 'event' : kind));return `<div class="quick-menu card" role="group" aria-label="Quick add">${choices.map(([kind,label])=>`<button class="quick-choice" data-new-kind="${kind}">${label}</button>`).join('')}</div>`}
 function itemCard(item){const who=item.assigned_name||members.find(m=>m.id===item.assigned_to)?.display_name;const completable=['task','shopping'].includes(item.kind);const label={event:'Scheduled',meal:'Planned',inventory:'In stock',recipe:'Saved',reward:'Available',announcement:'Posted'}[item.kind]||'Saved';const control=me.role==='display'?`<span class="badge">${item.completed?'Done':'Read only'}</span>`:completable?`<button class="check ${item.completed?'done':''}" data-complete="${esc(item.id)}" aria-label="${item.completed?'Completed':'Complete'} ${esc(item.title)}">${item.completed?'✓':''}</button>`:`<span class="badge">${item.completed?'Done':label}</span>`;return `<article class="card row item-card ${item.completed?'completed':''}">${control}<div class="item-main"><div class="item-title">${esc(item.title)}</div><div class="item-detail">${esc(item.details||item.due_at||'')}${who?' · '+esc(who):''}</div></div>${item.value?`<span class="badge">⭐ ${item.value}</span>`:''}</article>`}
-function moreView(){const tiles=['shopping','recipes','inventory','rewards','announcements',...(me.role === 'display' ? [] : ['habits','allowance','devotional','documents']),...(['owner','admin','adult'].includes(me.role)?['budget','maintenance','vehicles','emergency']:[])];return `<div class="greeting"><div><div class="eyebrow">Your family toolkit</div><h1>More</h1><div class="subtle">Everything the household shares.</div></div></div><div class="more-grid">${tiles.map(id=>`<button class="card more-tile" data-nav="${id}"><span class="tile-icon">${modules[id][1]}</span><strong>${modules[id][0]}</strong><span class="item-detail">Open shared ${modules[id][0].toLowerCase()}</span></button>`).join('')}${['owner','admin','adult'].includes(me.role)?'<button class="card more-tile" data-nav="six"><span class="tile-icon">✦</span><strong>Six</strong><span class="item-detail">Local assistant</span></button>':''}<button class="card more-tile" data-nav="members"><span class="tile-icon">👨‍👩‍👧</span><strong>Members</strong><span class="item-detail">Household profiles</span></button><button class="card more-tile" data-nav="wall"><span class="tile-icon">▦</span><strong>Household display</strong><span class="item-detail">Clock and family schedule</span></button><button class="card more-tile" data-nav="settings"><span class="tile-icon">⚙️</span><strong>Settings</strong><span class="item-detail">Account and privacy</span></button></div>`}
+function moreView(){const tiles=['shopping','recipes','inventory','rewards','announcements',...(me.role === 'display' ? [] : ['habits','allowance','devotional','documents','notifications']),...(['owner','admin','adult'].includes(me.role)?['budget','maintenance','vehicles','emergency']:[])];return `<div class="greeting"><div><div class="eyebrow">Your family toolkit</div><h1>More</h1><div class="subtle">Everything the household shares.</div></div></div><div class="more-grid">${tiles.map(id=>`<button class="card more-tile" data-nav="${id}"><span class="tile-icon">${modules[id][1]}</span><strong>${modules[id][0]}</strong><span class="item-detail">Open shared ${modules[id][0].toLowerCase()}</span></button>`).join('')}${['owner','admin','adult'].includes(me.role)?'<button class="card more-tile" data-nav="six"><span class="tile-icon">✦</span><strong>Six</strong><span class="item-detail">Local assistant</span></button>':''}<button class="card more-tile" data-nav="members"><span class="tile-icon">👨‍👩‍👧</span><strong>Members</strong><span class="item-detail">Household profiles</span></button><button class="card more-tile" data-nav="wall"><span class="tile-icon">▦</span><strong>Household display</strong><span class="item-detail">Clock and family schedule</span></button><button class="card more-tile" data-nav="settings"><span class="tile-icon">⚙️</span><strong>Settings</strong><span class="item-detail">Account and privacy</span></button></div>`}
 function formView(kind){const label={task:'Task',event:'Calendar event',shopping:'Shopping item',meal:'Meal',inventory:'Inventory item',recipe:'Recipe',reward:'Reward',announcement:'Announcement'}[kind]||'Item';return `<div class="greeting"><div><div class="eyebrow">${esc(me.household)}</div><h1>Add ${label.toLowerCase()}</h1><div class="subtle">Your change is saved to your household server.</div></div></div><form class="card form-card form" id="item-form"><label class="field">Title<input name="title" maxlength="120" required autofocus placeholder="${kind==='shopping'?'e.g. Milk':'What would you like to add?'}"></label><label class="field">Notes<textarea name="details" maxlength="1000" placeholder="Add a helpful note (optional)"></textarea></label>${['task','event','meal','inventory'].includes(kind)?`<label class="field">${kind==='event'?'Date and time':'Date'}<input name="dueAt" type="${kind==='event'?'datetime-local':'date'}"></label>`:''}${kind==='task'&&me.role!=='child'?`<label class="field">Assign to<select name="assignedTo"><option value="">Anyone</option>${members.map(m=>`<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('')}</select></label><label class="field">Points for completion<input type="number" name="points" min="0" max="10000" value="0"></label>`:''}<div class="actions"><button class="primary" type="submit">Save ${label.toLowerCase()}</button><button class="secondary" type="button" data-nav="${kind==='event'?'calendar':kind==='task'?'tasks':'more'}">Cancel</button></div></form>`}
 function avatarChoices(selected='person'){const options={person:'Person',fox:'Fox',bear:'Bear',rabbit:'Rabbit',sun:'Sun',leaf:'Leaf',star:'Star'};return Object.entries(options).map(([id,label])=>`<option value="${id}" ${id===selected?'selected':''}>${label}</option>`).join('')}
 function memberProfileForm(member){return `<form class="card form" data-profile-id="${esc(member.id)}"><label class="field">Name<input name="displayName" maxlength="70" value="${esc(member.display_name)}" required></label><label class="field">Member color<select name="color">${[['#78937D','Sage'],['#233C32','Forest'],['#C69A5D','Gold'],['#54768C','Blue'],['#9B6B72','Rose'],['#7B6C9B','Violet']].map(([value,label])=>`<option value="${value}" ${member.color===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="field">Avatar<select name="avatar">${avatarChoices(member.avatar_key)}</select></label><button class="secondary">Save profile</button></form>`}
@@ -201,6 +231,7 @@ function render(){if(!me){renderAuth();return}
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
   :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
   :screen==='documents'?documentsView(documentData,documentTargets,['owner','admin','adult'].includes(me.role),documentQuery,documentCategory)
+  :screen==='notifications'?notificationsView(notificationsData,me.role,members,me.id)
   :screen==='maintenance-form'?maintenanceForm(domainDraft,members,propertyCareData?.templates)
   :screen==='maintenance-complete-form'?maintenanceCompleteForm(domainDraft,householdDate(me.timezone))
   :screen==='vehicles'?vehiclesView(propertyCareData,['owner','admin','adult'].includes(me.role))
@@ -260,6 +291,7 @@ async function loadData({ background = false } = {}) {
         ...(['owner','admin','adult'].includes(me.role) ? ['/api/documents/targets'] : [])]
     : view === 'devotional' ? ['/api/devotional']
     : view === 'emergency' ? ['/api/emergency']
+    : view === 'notifications' ? ['/api/notifications']
     : view === 'inventory' ? [`/api/inventory?location=${encodeURIComponent(inventoryLocation)}`]
     : view === 'maintenance' || view === 'vehicles' ? ['/api/maintenance']
     : view === 'members' ? [
@@ -310,6 +342,9 @@ async function loadData({ background = false } = {}) {
       items = [];
     } else if (view === 'emergency') {
       [emergencyData] = records;
+      items = [];
+    } else if (view === 'notifications') {
+      [notificationsData] = records;
       items = [];
     } else if (view === 'documents') {
       [documentData] = records;
@@ -1110,7 +1145,70 @@ app.addEventListener('click', event => {
     }
   }
 });
-app.addEventListener('submit',async e=>{const form=e.target;if(form.id==='item-form'){e.preventDefault();await submitItem(form);return}if(form.id==='member-form'){e.preventDefault();try{const payload=Object.fromEntries(new FormData(form));payload.csrf=csrf;const r=await api('/api/members',{method:'POST',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);message='Member added.';await loadData()}catch(err){error=err.message;render()}return}if(form.dataset.profileId){e.preventDefault();document.activeElement?.blur();try{const payload={...Object.fromEntries(new FormData(form)),targetId:form.dataset.profileId,csrf};const r=await api('/api/members/profile',{method:'PUT',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);if(d.id===me.id)Object.assign(me,{displayName:d.displayName,color:d.color,avatar:d.avatar});message='Profile saved.';await loadData()}catch(err){error=err.message;render()}return}if(form.dataset.memberReset){e.preventDefault();document.activeElement?.blur();try{const payload={...Object.fromEntries(new FormData(form)),targetId:form.dataset.memberReset,csrf};const r=await api('/api/members/password/reset',{method:'POST',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);message='Password reset. Active sessions were revoked.';await loadData()}catch(err){error=err.message;render()}return}if(form.id==='password-form'){e.preventDefault();document.activeElement?.blur();try{const payload=Object.fromEntries(new FormData(form));payload.csrf=csrf;const r=await api('/api/password',{method:'POST',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);message='Password updated. Other sessions were signed out.';await loadData()}catch(err){error=err.message;render()}}});
+app.addEventListener('submit',async e=>{const form=e.target;if(form.id==='item-form'){e.preventDefault();await submitItem(form);return}if(form.id==='member-form'){e.preventDefault();try{const payload=Object.fromEntries(new FormData(form));payload.csrf=csrf;const r=await api('/api/members',{method:'POST',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);form.reset();message='Member added.';await loadData()}catch(err){error=err.message;render()}return}if(form.dataset.profileId){e.preventDefault();document.activeElement?.blur();try{const payload={...Object.fromEntries(new FormData(form)),targetId:form.dataset.profileId,csrf};const r=await api('/api/members/profile',{method:'PUT',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);if(d.id===me.id)Object.assign(me,{displayName:d.displayName,color:d.color,avatar:d.avatar});markFormClean(form);message='Profile saved.';await loadData()}catch(err){error=err.message;render()}return}if(form.dataset.memberReset){e.preventDefault();document.activeElement?.blur();try{const payload={...Object.fromEntries(new FormData(form)),targetId:form.dataset.memberReset,csrf};const r=await api('/api/members/password/reset',{method:'POST',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);form.reset();message='Password reset. Active sessions were revoked.';await loadData()}catch(err){error=err.message;render()}return}if(form.id==='password-form'){e.preventDefault();document.activeElement?.blur();try{const payload=Object.fromEntries(new FormData(form));payload.csrf=csrf;const r=await api('/api/password',{method:'POST',body:JSON.stringify(payload)}),d=await r.json();if(!r.ok)throw Error(d.error);form.reset();message='Password updated. Other sessions were signed out.';await loadData()}catch(err){error=err.message;render()}}});
+
+app.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id === 'reminder-form') {
+    event.preventDefault();
+    document.activeElement?.blur();
+    const source = new FormData(form);
+    const payload = Object.fromEntries(source);
+    payload.dueAt = new Date(payload.dueAt).toISOString();
+    payload.interval = Number(payload.interval);
+    payload.memberIds = source.getAll('memberIds');
+    payload.csrf = csrf;
+    payload.mutationId = crypto.randomUUID();
+    try {
+      const response = await api('/api/reminders', { method: 'POST', body: JSON.stringify(payload) });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'The reminder could not be saved.');
+      message = 'Reminder saved.';
+      error = '';
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+    return;
+  }
+  if (form.id === 'notification-preferences-form') {
+    event.preventDefault();
+    const source = new FormData(form);
+    const payload = { enabled: source.has('enabled'), quietStart: source.get('quietStart') || null,
+      quietEnd: source.get('quietEnd') || null, timezone: source.get('timezone'), csrf };
+    try {
+      const response = await api('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify(payload) });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'Notification preferences could not be saved.');
+      message = 'Notification preferences saved.';
+      error = '';
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+  }
+});
+
+app.addEventListener('click', async event => {
+  const read = event.target.closest('[data-notification-read]');
+  const cancel = event.target.closest('[data-reminder-cancel]');
+  if (read) {
+    try {
+      const response = await api(`/api/notifications/${encodeURIComponent(read.dataset.notificationRead)}/read`,
+        { method: 'POST', body: JSON.stringify({ csrf }) });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'The notification could not be updated.');
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+  } else if (cancel) {
+    const mutationId = crypto.randomUUID();
+    try {
+      const response = await api(`/api/reminders/${encodeURIComponent(cancel.dataset.reminderCancel)}`,
+        { method: 'DELETE', body: JSON.stringify({ csrf, expectedVersion: Number(cancel.dataset.version), mutationId }) });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'The reminder could not be cancelled.');
+      message = 'Reminder cancelled.';
+      error = '';
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+  }
+});
 app.addEventListener('click',async e=>{const status=e.target.closest('[data-account-status]'),revoke=e.target.closest('[data-session-revoke]');if(status){const disabled=status.dataset.active==='true';if(disabled&&!window.confirm('Disable this account and sign out its active devices?'))return;try{const r=await api('/api/members/status',{method:'POST',body:JSON.stringify({csrf,targetId:status.dataset.accountStatus,disabled})}),d=await r.json();if(!r.ok)throw Error(d.error);message=disabled?'Account disabled.':'Account reactivated.';await loadData()}catch(err){error=err.message;render()}return}if(revoke){if(!window.confirm('Revoke this device session?'))return;try{const r=await api('/api/sessions/revoke',{method:'POST',body:JSON.stringify({csrf,deviceId:revoke.dataset.sessionRevoke})}),d=await r.json();if(!r.ok)throw Error(d.error);if(d.current){await expireLocalSession();return}message='Device session revoked.';await loadData()}catch(err){error=err.message;render()}}});
 app.addEventListener('click', async event => {
   const control = event.target.closest('[data-member-sessions]');
@@ -1174,7 +1272,7 @@ app.addEventListener('submit', async event => {
       startLive();
       return;
     }
-    if (form.id === 'invitation-form') invitationCode = data.code;
+    if (form.id === 'invitation-form') { invitationCode = data.code; form.reset(); }
     if (form.id === 'managed-child-form') form.reset();
     if (form.id === 'parent-pin-form') { parentPinConfigured = true; form.reset(); }
     document.activeElement?.blur();

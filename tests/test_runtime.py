@@ -27,7 +27,8 @@ class RuntimeTest(unittest.TestCase):
         process = subprocess.Popen(
             [sys.executable, "-m", "app.server"],
             env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": self.base.rsplit(":", 1)[1],
-                 "DATA_DIR": directory.name, "APP_URL": self.base, "HOUSEHOLD_TIMEZONE": "America/Chicago"},
+                 "DATA_DIR": directory.name, "APP_URL": self.base, "HOUSEHOLD_TIMEZONE": "America/Chicago",
+                 "REMINDER_POLL_SECONDS": "1"},
             stdout=log, stderr=log,
         )
 
@@ -147,6 +148,76 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(change(owner, item_path, {"expectedVersion": 3}, method="DELETE")[0], 204)
         self.assertEqual(change(child, legacy_path, {"expectedVersion": 3}, child_login)[0], 404)
         self.assertEqual(self.request(owner, url)[1]["items"], [])
+
+    def test_reminders_deliver_to_selected_member_and_enforce_role_scope(self):
+        from datetime import datetime, timedelta, timezone
+
+        owner, child, display = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        _, child_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child",
+            "role": "child", "password": password,
+        })
+        _, display_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Display", "username": "display",
+            "role": "display", "password": password,
+        })
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        _, display_auth = self.request(display, "/api/login", {"username": "display", "password": password})
+
+        with owner.open(self.base + "/api/events", timeout=5) as events:
+            self.assertEqual(events.readline(), b"retry: 3000\n")
+            self.assertEqual(events.readline(), b"\n")
+            due = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            status, reminder = self.request(owner, "/api/reminders", {
+                "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                "title": "Pickup reminder", "body": "Meet by the library", "category": "calendar",
+                "dueAt": due, "memberIds": [child_member["id"]], "recurrence": "once", "interval": 1,
+            })
+            self.assertEqual(status, 201)
+            self.assertEqual(reminder["createdBy"], owner_auth["user"]["id"])
+            self.assertEqual(events.readline(), b"event: household-change\n")
+            self.assertEqual(json.loads(events.readline()[6:])["action"], "reminder.created")
+            self.assertEqual(events.readline(), b"\n")
+
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                child_inbox = self.request(child, "/api/notifications")[1]
+                if child_inbox["notifications"]:
+                    break
+                time.sleep(.05)
+            self.assertEqual(len(child_inbox["notifications"]), 1)
+            self.assertEqual(child_inbox["notifications"][0]["title"], "Pickup reminder")
+            self.assertEqual(child_inbox["unreadCount"], 1)
+            self.assertEqual(self.request(owner, "/api/notifications")[1]["notifications"], [])
+            self.assertEqual(self.request(display, "/api/notifications")[0], 403)
+
+            notification_id = child_inbox["notifications"][0]["id"]
+            self.assertEqual(self.request(owner, f"/api/notifications/{notification_id}/read",
+                                          {"csrf": owner_auth["csrf"]})[0], 404)
+            self.assertEqual(self.request(child, f"/api/notifications/{notification_id}/read",
+                                          {"csrf": child_auth["csrf"]})[0], 200)
+            self.assertEqual(self.request(child, "/api/notifications")[1]["unreadCount"], 0)
+
+            self.assertEqual(events.readline(), b"event: household-change\n")
+            delivered = json.loads(events.readline()[6:])
+            self.assertEqual((delivered["kind"], delivered["action"]), ("notification", "delivered"))
+            self.assertEqual(events.readline(), b"\n")
+
+        forbidden = {"csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                     "title": "Private budget", "category": "calendar", "dueAt": due,
+                     "memberIds": [owner_auth["user"]["id"]]}
+        self.assertEqual(self.request(child, "/api/reminders", forbidden)[0], 403)
+        self.assertEqual(self.request(display, "/api/reminders", {
+            "csrf": display_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "No",
+            "category": "calendar", "dueAt": due,
+        })[0], 403)
+        self.assertEqual(self.request(child, "/api/reminders", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Wrong category",
+            "category": "inventory.low_stock", "dueAt": due,
+        })[0], 403)
+        self.assertNotEqual(child_member["id"], display_member["id"])
 
 
     def setup_owner(self, client):

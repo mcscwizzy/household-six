@@ -163,6 +163,7 @@ for (const engine of [chromium, webkit]) {
   const memberResetPassword = `Reset-${crypto.randomUUID()}-Safe-Passphrase`;
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=members]:visible').click();
+  await page.getByRole('heading', { name: 'Members' }).waitFor();
   const memberCard = page.locator('article.card').filter({ hasText: childName }).last();
   await memberCard.getByText('Edit profile', { exact: true }).click();
   const profileForm = memberCard.locator('form[data-profile-id]');
@@ -617,8 +618,11 @@ for (const engine of [chromium, webkit]) {
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-documents.png`, fullPage: true });
   screenshots.push(`${engine.name()}-documents.png`);
 
+  await page.reload();
+  await page.locator('.shell').waitFor();
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=members]:visible').click();
+  await page.getByRole('heading', { name: 'Members' }).waitFor();
   const parentPinForm = page.locator('#parent-pin-form');
   await parentPinForm.locator('input[name=pin]').fill('539182');
   await parentPinForm.getByRole('button', { name: /^(Set|Update) parent PIN$/ }).click();
@@ -627,7 +631,15 @@ for (const engine of [chromium, webkit]) {
   await page.locator('#managed-child-form input[name=displayName]').fill(managedName);
   await page.locator('#managed-child-form select[name=color]').selectOption('#54768C');
   await page.locator('#managed-child-form select[name=avatar]').selectOption('fox');
+  const managedDraft = await page.locator('#managed-child-form').evaluate(form => ({
+    valid: form.checkValidity(), name: form.elements.namedItem('displayName').value,
+    color: form.elements.namedItem('color').value, avatar: form.elements.namedItem('avatar').value,
+  }));
+  assert.deepEqual(managedDraft, { valid: true, name: managedName, color: '#54768C', avatar: 'fox' },
+    `${engine.name()} should preserve the managed-profile form draft before submit`);
+  const managedCreate = page.waitForResponse(response => response.url().endsWith('/api/members/managed-child'));
   await page.locator('#managed-child-form').getByRole('button', { name: 'Create managed profile' }).click();
+  assert.equal((await managedCreate).status(), 201, `${engine.name()} managed profile should be created`);
   const managedCard = page.locator('article.card.domain-row').filter({ hasText: managedName });
   await managedCard.waitFor();
   await managedCard.locator('input[name=pin]').fill('539182');
@@ -698,6 +710,36 @@ for (const engine of [chromium, webkit]) {
   assert.equal((await documentChildPage.request.get(`${baseURL}${medicalDownloadPath}`)).status(), 404,
     `${engine.name()} child cannot directly download adult-only documents`);
   await documentChildContext.close();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=notifications]:visible').click();
+  await page.getByRole('heading', { name: 'Reminders & notifications' }).waitFor();
+  const reminderTitle = `Browser reminder ${engine.name()}`;
+  const reminderForm = page.locator('#reminder-form');
+  await reminderForm.locator('input[name=title]').fill(reminderTitle);
+  await reminderForm.locator('select[name=category]').selectOption('calendar');
+  const localReminderTime = new Date(Date.now() - 10 * 60_000 - new Date().getTimezoneOffset() * 60_000)
+    .toISOString().slice(0, 16);
+  await reminderForm.locator('input[name=dueAt]').fill(localReminderTime);
+  const preferencesResponse = page.waitForResponse(response => response.url().endsWith('/api/reminders'));
+  await reminderForm.getByRole('button', { name: 'Save reminder' }).click();
+  assert.equal((await preferencesResponse).status(), 201, `${engine.name()} reminder create should persist`);
+  await page.waitForTimeout(1_200);
+  await page.reload();
+  await page.locator('.shell').waitFor();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=notifications]:visible').click();
+  const unreadReminder = page.locator('.notification-row.unread').filter({ hasText: reminderTitle });
+  await unreadReminder.waitFor({ timeout: 10_000 });
+  await unreadReminder.getByRole('button', { name: 'Mark read' }).click();
+  await page.getByText('Notification preferences', { exact: true }).waitFor();
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} notifications overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-notifications.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-notifications.png`);
   await page.locator('button[data-nav=more]:visible').click();
   await page.getByRole('heading', { name: 'More' }).waitFor();
   await page.locator('button[data-nav=shopping]:visible').click();

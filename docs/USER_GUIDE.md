@@ -7,6 +7,10 @@
 5. Mark a task or list entry complete with its check button. A task with points assigned to a member adds those points exactly once.
 6. More → Settings changes appearance or password. Household records are not cached in the browser. A completion may be queued only within the authenticated member's current browser context; offline reload is signed out. Signing out clears that member's pending completion intents.
 
+## Reminders and notifications
+
+Open More → Reminders & notifications to create a one-time or repeating reminder. Adults can choose active household members; children can create only personal chore, routine, habit or meal reminders. Choose the date and time in the device's local timezone. Each member can set their own quiet hours, timezone and in-app notification preference. Inbox items appear when available and have separate read states for each member. Delivery is local to the signed-in app; background web push is not configured.
+
 ## Documents and emergency information
 
 Adults can open More → Documents and upload a PDF, PNG, JPEG or WebP file up to 10 MB. Choose whether the file is visible to household members or adults only, then optionally attach it to an event, maintenance schedule or vehicle. Medical-category files are always adults-only. Children can read only household-scoped documents; read-only display profiles cannot access documents. Images have a protected in-app preview. PDFs download as attachments for viewing in a trusted local app.

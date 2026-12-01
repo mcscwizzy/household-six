@@ -19,6 +19,8 @@
   | Set parent PIN or switch an adult session to a managed child | Yes | Yes | Yes | No | No |
   | Manage budget, maintenance, vehicles, emergency records, documents or family devotional content | Yes | Yes | Yes | No | No |
   | Perform limited child actions (own task, assigned chore, shopping, reward request, own habit/progress/prayer) | As household manager | As household manager | As household manager | Yes, within each domain rule | No |
+  | Read own notifications and change own notification preferences | Yes | Yes | Yes | Yes | No |
+  | Create household reminder / personal child reminder | Yes | Yes | Yes | Personal chore/routine/habit/meal only | No |
 
   The owner alone can create administrators. Managed profiles are child accounts with no direct sign-in; a linked adult PIN gates switching.
 - Completion writes require a positive expected item version and a bounded unique mutation ID. A stale version returns a conflict; an exact replay is bound to household, actor, operation and entity through a receipt.
@@ -35,6 +37,7 @@
 - Login failures are delayed and temporarily throttled in process memory. This throttle is not shared across replicas and does not persist through restart.
 - Static content uses a restrictive CSP. There is no remote URL fetch surface, public file URL or unauthenticated document-serving route.
 - Uvicorn HTTP access logging is disabled so request paths, document identifiers and search strings are not written to container logs. Keep Docker startup/error logs private and rotated.
+- Reminder jobs and inbox records are household/member-scoped, bounded, deduplicated and retried at most five times. Delivery happens only inside the authenticated application; no push subscription or external message is sent. Child reminder writes bind recipients to the authenticated child, and display roles have no notification permission.
 - Containers drop Linux capabilities, use a non-root account, and mount the app filesystem read-only.
 
 This implementation needs a professional security review before broad LAN exposure. Automated checks do not establish zero vulnerabilities. There is no PostgreSQL RLS or persistent distributed authentication rate limiter. Browser-based PIN entry cannot protect a device that is already unlocked, and browser storage is not a strong isolation boundary. Use unique household passwords, keep backups private, and restrict ingress at the reverse proxy/firewall.

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, permissions, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -435,6 +435,26 @@ class RequestContext:
                     raise DomainError(401, "Sign in to continue.")
                 EVENTS.publish(user["household_id"], {"kind": "member", "action": "profile.switched"})
                 return self.json(200, {"user": self.user_json(current), "csrf": csrf})
+            if operation == "reminders.create":
+                status, reminder = notifications.create_reminder(database.engine(DB_PATH), user,
+                    {key: value for key, value in data.items() if key != "csrf"})
+                EVENTS.publish(user["household_id"], {"kind": "notification", "action": "reminder.created"})
+                return self.json(status, reminder)
+            if operation == "reminders.cancel":
+                result = notifications.cancel_reminder(database.engine(DB_PATH), user,
+                    self.request.path_params.get("reminder_id"),
+                    {key: value for key, value in data.items() if key != "csrf"})
+                EVENTS.publish(user["household_id"], {"kind": "notification", "action": "reminder.cancelled"})
+                return self.json(200, result)
+            if operation == "notifications.preferences.update":
+                result = notifications.set_preferences(database.engine(DB_PATH), user,
+                    {key: value for key, value in data.items() if key != "csrf"})
+                return self.json(200, result)
+            if operation == "notifications.read":
+                if set(data) - {"csrf"}:
+                    raise DomainError(422, "Check the notification request and try again.")
+                return self.json(200, notifications.mark_read(database.engine(DB_PATH), user,
+                    self.request.path_params.get("notification_id")))
             if operation == "members.profile.update":
                 result = accounts.update_profile(database.engine(DB_PATH), user,
                                                  data.get("targetId"),
@@ -711,11 +731,14 @@ def secure_cookie():
 async def lifespan(_):
     await run_in_threadpool(migrate)
     stop = await run_in_threadpool(assistant.start_worker, database.engine(DB_PATH)) if assistant.enabled() else None
+    reminder_stop = await run_in_threadpool(notifications.start_worker, database.engine(DB_PATH),
+        on_delivery=lambda household: EVENTS.publish(household, {"kind": "notification", "action": "delivered"}))
     try:
         yield
     finally:
         if stop:
             stop.set()
+        reminder_stop.set()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -775,6 +798,10 @@ app.add_api_route("/api/invitations/{invitation_id}", write_api, methods=["DELET
 app.add_api_route("/api/invitations/redeem", write_api, methods=["POST"], name="invitations.redeem")
 app.add_api_route("/api/parent-pin", write_api, methods=["PUT"], name="parent-pin.update")
 app.add_api_route("/api/profiles/switch", write_api, methods=["POST"], name="profiles.switch")
+app.add_api_route("/api/reminders", write_api, methods=["POST"], name="reminders.create")
+app.add_api_route("/api/reminders/{reminder_id}", write_api, methods=["DELETE"], name="reminders.cancel")
+app.add_api_route("/api/notifications/preferences", write_api, methods=["PUT"], name="notifications.preferences.update")
+app.add_api_route("/api/notifications/{notification_id}/read", write_api, methods=["POST"], name="notifications.read")
 
 
 @app.get("/api/invitations")
@@ -789,6 +816,12 @@ def parent_pin_status_read(request: Request):
     user = authorized(RequestContext(request))
     require_permission(user, "parent_pin.manage")
     return accounts.parent_pin_status(database.engine(DB_PATH), user)
+
+
+@app.get("/api/notifications")
+def notifications_read(request: Request):
+    user = authorized(RequestContext(request))
+    return notifications.load(database.engine(DB_PATH), user)
 
 
 def authorized(context, *, mutation=None):
@@ -1343,7 +1376,7 @@ app.add_api_route("/api/allowance", allowance_write, methods=["POST"], name="all
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript", "notifications.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",

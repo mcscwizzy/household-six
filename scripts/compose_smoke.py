@@ -6,7 +6,9 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 import uuid
@@ -18,6 +20,7 @@ USERNAME = f"ci-{RUN_ID[:24]}"
 PASSWORD = f"CI-{uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID).hex}-Safe-Passphrase"
 TITLE = f"compose-persistence-{RUN_ID}"
 DOCUMENT_TITLE = f"compose-private-document-{RUN_ID}"
+REMINDER_TITLE = f"compose-reminder-{RUN_ID}"
 DOCUMENT_CONTENT = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000"
     "000000494441540000000049454e44ae426082"
@@ -68,6 +71,11 @@ def create_and_complete():
     _, completed = request(f"/api/items/{item['id']}/complete", "POST", {
         "csrf": csrf, "expectedVersion": item["version"], "mutationId": str(uuid.uuid4()),
     })
+    _, reminder = request("/api/reminders", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": REMINDER_TITLE,
+        "category": "announcement", "dueAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+        "memberIds": [setup["user"]["id"]], "recurrence": "once", "interval": 1,
+    })
     document = upload_document(csrf)
     os.umask(0o077)
     JAR.save(ignore_discard=True)
@@ -75,7 +83,9 @@ def create_and_complete():
         raise AssertionError("task completion was not persisted")
     if document["title"] != DOCUMENT_TITLE:
         raise AssertionError("document metadata was not saved")
-    print(f"Created disposable task and document: {TITLE}")
+    if reminder["title"] != REMINDER_TITLE:
+        raise AssertionError("reminder was not saved")
+    print(f"Created disposable task, document and reminder: {TITLE}")
 
 
 def verify_persisted():
@@ -94,10 +104,20 @@ def verify_persisted():
     with CLIENT.open(BASE + stored["downloadUrl"], timeout=8) as response:
         if response.read() != DOCUMENT_CONTENT:
             raise AssertionError("document file did not survive container restart")
+    deadline = time.monotonic() + 12
+    delivered = None
+    while time.monotonic() < deadline:
+        _, inbox = request("/api/notifications")
+        delivered = next((item for item in inbox["notifications"] if item["title"] == REMINDER_TITLE), None)
+        if delivered:
+            break
+        time.sleep(.25)
+    if not delivered:
+        raise AssertionError("due reminder was not delivered after the container restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task and document file after restart: {TITLE}")
+    print(f"Verified authenticated task, document and reminder after restart: {TITLE}")
 
 
 if __name__ == "__main__":

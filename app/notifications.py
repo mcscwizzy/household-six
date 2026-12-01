@@ -1,0 +1,441 @@
+"""Persistent SQLite reminders and private in-app notification delivery."""
+import json
+import calendar
+import os
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import text
+
+from app.mutations import DomainError, Mutation, clean, row, statement
+from app.permissions import allowed
+
+ADULT_ROLES = {"owner", "admin", "adult"}
+CATEGORIES = {
+    "calendar", "chore", "routine", "habit", "meal", "inventory.expiration",
+    "inventory.low_stock", "maintenance", "vehicle", "reward.approval", "announcement",
+}
+CHILD_CATEGORIES = {"chore", "routine", "habit", "meal"}
+RECURRENCES = {"once", "daily", "weekly", "monthly", "yearly"}
+MAX_RECIPIENTS = 50
+MAX_BATCH = 100
+MAX_ATTEMPTS = 5
+MAX_ACTIVE_HOUSEHOLD_REMINDERS = 200
+MAX_ACTIVE_PERSONAL_REMINDERS = 20
+
+
+def _require(actor, permission, message):
+    try:
+        role = actor["role"]
+    except (TypeError, KeyError, IndexError):
+        role = None
+    if not allowed(role, permission):
+        raise DomainError(403, message)
+
+
+def _parse_time(value, *, required=True):
+    if value is None and not required:
+        return None
+    if not isinstance(value, str):
+        raise DomainError(422, "Choose a valid reminder date and time.")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise DomainError(422, "Choose a valid reminder date and time.") from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise DomainError(422, "Reminder times must include a timezone.")
+    return parsed.astimezone(timezone.utc)
+
+
+def _iso(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _clean_clock(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        raise DomainError(422, "Quiet hours must use 24-hour HH:MM times.")
+    return value
+
+
+def _zone(value):
+    try:
+        return ZoneInfo(value)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        raise DomainError(422, "Choose a supported household timezone.") from None
+
+
+def _quiet_end(now, quiet_start, quiet_end, tz_name):
+    if not quiet_start or not quiet_end or quiet_start == quiet_end:
+        return now
+    zone = _zone(tz_name)
+    local = now.astimezone(zone)
+    current_clock = local.strftime("%H:%M")
+    if quiet_start < quiet_end:
+        in_quiet = quiet_start <= current_clock < quiet_end
+        end_day = local.date()
+    else:
+        in_quiet = current_clock >= quiet_start or current_clock < quiet_end
+        end_day = local.date() if current_clock < quiet_end else (local + timedelta(days=1)).date()
+    if not in_quiet:
+        return now
+    hour, minute = map(int, quiet_end.split(":"))
+    end_local = datetime(end_day.year, end_day.month, end_day.day, hour, minute, tzinfo=zone)
+    return end_local.astimezone(timezone.utc)
+
+
+def _advance_occurrence(due, now, recurrence, interval, tz_name):
+    if recurrence == "once":
+        return None
+    zone = _zone(tz_name)
+    candidate = due.astimezone(zone)
+    now_local = now.astimezone(zone)
+    for _ in range(4096):
+        if recurrence == "daily":
+            candidate += timedelta(days=interval)
+        elif recurrence == "weekly":
+            candidate += timedelta(weeks=interval)
+        elif recurrence == "monthly":
+            month = candidate.month - 1 + interval
+            year = candidate.year + month // 12
+            month = month % 12 + 1
+            day = min(candidate.day, calendar.monthrange(year, month)[1])
+            candidate = candidate.replace(year=year, month=month, day=day)
+        elif recurrence == "yearly":
+            year = candidate.year + interval
+            day = min(candidate.day, calendar.monthrange(year, candidate.month)[1])
+            candidate = candidate.replace(year=year, day=day)
+        if candidate > now_local:
+            return candidate.astimezone(timezone.utc)
+    # The bounded catch-up prevents a very old recurring job monopolizing the
+    # worker. Resume from the current time while keeping its scheduled cadence.
+    base = now_local
+    if recurrence == "daily":
+        candidate = base + timedelta(days=interval)
+    elif recurrence == "weekly":
+        candidate = base + timedelta(weeks=interval)
+    elif recurrence == "monthly":
+        month = base.month - 1 + interval
+        year = base.year + month // 12
+        month = month % 12 + 1
+        day = min(base.day, calendar.monthrange(year, month)[1])
+        candidate = base.replace(year=year, month=month, day=day)
+    else:
+        year = base.year + interval
+        day = min(base.day, calendar.monthrange(year, base.month)[1])
+        candidate = base.replace(year=year, day=day)
+    return candidate.astimezone(timezone.utc)
+
+
+def _serialize_reminder(record):
+    return {"id": record["id"], "title": record["title"], "body": record["body"],
+            "category": record["category"], "dueAt": record["due_at"],
+            "recurrence": record["recurrence"], "interval": record["interval_count"],
+            "memberIds": json.loads(record["member_ids"]), "state": record["state"],
+            "version": record["version"], "createdBy": record["created_by"],
+            "createdAt": record["created_at"]}
+
+
+def _serialize_notification(record):
+    return {"id": record["id"], "category": record["category"], "title": record["title"],
+            "body": record["body"], "availableAt": record["available_at"],
+            "createdAt": record["created_at"], "readAt": record["read_at"]}
+
+
+def preferences(database, actor):
+    _require(actor, "notifications.read.self", "You are not allowed to view notifications.")
+    with database.connect() as connection:
+        record = row(connection, """SELECT p.enabled,p.quiet_start,p.quiet_end,p.timezone,h.timezone household_timezone
+            FROM households h LEFT JOIN notification_preferences p
+              ON p.household_id=h.id AND p.user_id=:user
+            WHERE h.id=:household""", user=actor["id"], household=actor["household_id"])
+    if not record:
+        raise DomainError(404, "This household profile was not found.")
+    return {"enabled": bool(record["enabled"]) if record["enabled"] is not None else True,
+            "quietStart": record["quiet_start"], "quietEnd": record["quiet_end"],
+            "timezone": record["timezone"] or record["household_timezone"]}
+
+
+def set_preferences(database, actor, data):
+    _require(actor, "notifications.preferences.self", "You are not allowed to change notification preferences.")
+    if set(data) - {"enabled", "quietStart", "quietEnd", "timezone", "mutationId"}:
+        raise DomainError(422, "Check the notification preference fields and try again.")
+    enabled = data.get("enabled", True)
+    if type(enabled) is not bool:
+        raise DomainError(422, "Choose whether notifications are enabled.")
+    quiet_start = _clean_clock(data.get("quietStart"))
+    quiet_end = _clean_clock(data.get("quietEnd"))
+    if (quiet_start is None) != (quiet_end is None):
+        raise DomainError(422, "Set both quiet-hours times or clear both.")
+    with database.connect() as connection:
+        household = row(connection, "SELECT timezone FROM households WHERE id=:household", household=actor["household_id"])
+        if not household:
+            raise DomainError(404, "This household profile was not found.")
+        tz_name = data.get("timezone", household["timezone"])
+        if not isinstance(tz_name, str) or len(tz_name) > 64:
+            raise DomainError(422, "Choose a supported household timezone.")
+        _zone(tz_name)
+        statement(connection, """INSERT INTO notification_preferences
+            (household_id,user_id,enabled,quiet_start,quiet_end,timezone,updated_at)
+            VALUES(:household,:user,:enabled,:start,:end,:timezone,CURRENT_TIMESTAMP)
+            ON CONFLICT(household_id,user_id) DO UPDATE SET enabled=excluded.enabled,
+            quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,
+            timezone=excluded.timezone,updated_at=CURRENT_TIMESTAMP""",
+            household=actor["household_id"], user=actor["id"], enabled=int(enabled),
+            start=quiet_start, end=quiet_end, timezone=tz_name)
+        connection.commit()
+    return preferences(database, actor)
+
+
+def create_reminder(database, actor, data):
+    adult = actor["role"] in ADULT_ROLES
+    if adult:
+        _require(actor, "reminders.manage", "You are not allowed to create household reminders.")
+    else:
+        _require(actor, "reminder.create.self", "This account cannot create reminders.")
+    allowed_fields = {"mutationId", "title", "body", "category", "dueAt", "memberIds", "recurrence", "interval"}
+    if set(data) - allowed_fields:
+        raise DomainError(422, "Check the reminder fields and try again.")
+    title = clean(data.get("title"), 120, required=True)
+    body = clean(data.get("body", ""), 700)
+    category = data.get("category")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        raise DomainError(422, "Choose an available reminder category.")
+    if not adult and category not in CHILD_CATEGORIES:
+        raise DomainError(403, "This account can only create personal routine reminders.")
+    due = _parse_time(data.get("dueAt"))
+    now = datetime.now(timezone.utc)
+    if due < now - timedelta(days=3650) or due > now + timedelta(days=3650):
+        raise DomainError(422, "Choose a reminder time within the supported ten-year range.")
+    recurrence = data.get("recurrence", "once")
+    if not isinstance(recurrence, str) or recurrence not in RECURRENCES:
+        raise DomainError(422, "Choose a supported reminder frequency.")
+    interval = data.get("interval", 1)
+    if type(interval) is not int or not 1 <= interval <= 52:
+        raise DomainError(422, "Reminder frequency interval must be from 1 to 52.")
+    if recurrence == "once" and interval != 1:
+        raise DomainError(422, "One-time reminders use an interval of one.")
+    requested_members = data.get("memberIds")
+    if requested_members is None:
+        if adult:
+            with database.connect() as connection:
+                requested_members = [record[0] for record in statement(connection, """SELECT id FROM users
+                    WHERE household_id=:household AND disabled_at IS NULL AND role!='display' ORDER BY id""",
+                    household=actor["household_id"]).all()]
+        else:
+            requested_members = [actor["id"]]
+    if not isinstance(requested_members, list) or len(requested_members) > MAX_RECIPIENTS or any(
+        not isinstance(member, str) or not member for member in requested_members
+    ):
+        raise DomainError(422, "Choose household members for this reminder.")
+    recipient_ids = sorted(set(requested_members))
+    if not recipient_ids:
+        raise DomainError(422, "Choose at least one household member.")
+    if not adult and recipient_ids != [actor["id"]]:
+        raise DomainError(403, "This account can only create reminders for itself.")
+    identifier = str(uuid.uuid4())
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        mutation = Mutation(connection, actor, "reminder.create", data, None)
+        if mutation.replay_id:
+            record = row(connection, """SELECT * FROM scheduled_reminders WHERE id=:id
+                AND household_id=:household""", id=mutation.replay_id, household=actor["household_id"])
+            if not record:
+                raise DomainError(409, "This reminder request could not be replayed.")
+            connection.commit()
+            return 201, _serialize_reminder(record)
+        active_limit = MAX_ACTIVE_HOUSEHOLD_REMINDERS if adult else MAX_ACTIVE_PERSONAL_REMINDERS
+        active_count = statement(connection, """SELECT count(*) FROM scheduled_reminders
+            WHERE household_id=:household AND state='active' AND (:adult=1 OR created_by=:actor)""",
+            household=actor["household_id"], adult=int(adult), actor=actor["id"]).scalar_one()
+        if active_count >= active_limit:
+            raise DomainError(429, "This household has reached its active reminder limit.")
+        members = statement(connection, """SELECT id,role FROM users WHERE household_id=:household
+            AND disabled_at IS NULL""", household=actor["household_id"]).all()
+        eligible_members = {record[0] for record in members if record[1] != "display"}
+        found = set(recipient_ids) & eligible_members
+        if found != set(recipient_ids):
+            raise DomainError(404, "A selected household member was not found.")
+        record = {"id": identifier, "household_id": actor["household_id"], "created_by": actor["id"],
+                  "title": title, "body": body, "category": category, "due_at": _iso(due),
+                  "recurrence": recurrence, "interval_count": interval,
+                  "member_ids": json.dumps(recipient_ids), "state": "active", "version": 1}
+        statement(connection, """INSERT INTO scheduled_reminders
+            (id,household_id,created_by,title,body,category,due_at,recurrence,interval_count,member_ids,state)
+            VALUES(:id,:household_id,:created_by,:title,:body,:category,:due_at,:recurrence,:interval_count,:member_ids,:state)""",
+            **record)
+        record = row(connection, "SELECT * FROM scheduled_reminders WHERE id=:id", id=identifier)
+        mutation.finish(identifier, 1)
+        connection.commit()
+    return 201, _serialize_reminder(record)
+
+
+def load(database, actor, *, now=None):
+    _require(actor, "notifications.read.self", "You are not allowed to view notifications.")
+    now_text = _iso(_parse_time(now)) if now else _iso(datetime.now(timezone.utc))
+    role = actor["role"]
+    with database.connect() as connection:
+        inbox = statement(connection, """SELECT id,category,title,body,available_at,created_at,read_at
+            FROM notifications WHERE household_id=:household AND user_id=:user AND available_at<=:now
+            ORDER BY created_at DESC,id DESC LIMIT 100""", household=actor["household_id"],
+            user=actor["id"], now=now_text).mappings().all()
+        unread = statement(connection, """SELECT count(*) FROM notifications
+            WHERE household_id=:household AND user_id=:user AND available_at<=:now AND read_at IS NULL""",
+            household=actor["household_id"], user=actor["id"], now=now_text).scalar_one()
+        if role in ADULT_ROLES:
+            reminder_records = statement(connection, """SELECT * FROM scheduled_reminders
+                WHERE household_id=:household AND state='active' ORDER BY due_at,id LIMIT 100""",
+                household=actor["household_id"]).mappings().all()
+        else:
+            reminder_records = statement(connection, """SELECT * FROM scheduled_reminders
+                WHERE household_id=:household AND created_by=:user AND state='active'
+                ORDER BY due_at,id LIMIT 100""", household=actor["household_id"], user=actor["id"]).mappings().all()
+    return {"notifications": [_serialize_notification(record) for record in inbox],
+            "unreadCount": unread, "reminders": [_serialize_reminder(record) for record in reminder_records],
+            "preferences": preferences(database, actor)}
+
+
+def mark_read(database, actor, notification_id):
+    _require(actor, "notifications.read.self", "You are not allowed to update notification state.")
+    if not isinstance(notification_id, str):
+        raise DomainError(404, "This notification was not found.")
+    with database.connect() as connection:
+        result = statement(connection, """UPDATE notifications SET read_at=COALESCE(read_at,:now)
+            WHERE id=:id AND household_id=:household AND user_id=:user""",
+            now=_iso(datetime.now(timezone.utc)), id=notification_id,
+            household=actor["household_id"], user=actor["id"])
+        if not result.rowcount:
+            raise DomainError(404, "This notification was not found.")
+        connection.commit()
+    return {"read": True, "id": notification_id}
+
+
+def cancel_reminder(database, actor, reminder_id, data):
+    if actor["role"] not in ADULT_ROLES:
+        _require(actor, "reminder.create.self", "This account cannot cancel reminders.")
+    if set(data) - {"mutationId", "expectedVersion"}:
+        raise DomainError(422, "Check the reminder cancellation fields and try again.")
+    expected = data.get("expectedVersion")
+    if type(expected) is not int or expected < 1:
+        raise DomainError(422, "Refresh this reminder and try again.")
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        record = row(connection, """SELECT id,created_by,state,version FROM scheduled_reminders
+            WHERE id=:id AND household_id=:household""", id=reminder_id, household=actor["household_id"])
+        if not record:
+            raise DomainError(404, "This reminder was not found.")
+        if actor["role"] not in ADULT_ROLES and record["created_by"] != actor["id"]:
+            raise DomainError(404, "This reminder was not found.")
+        mutation = Mutation(connection, actor, "reminder.cancel", data, reminder_id)
+        if mutation.replay_id:
+            connection.commit()
+            return {"cancelled": True, "id": reminder_id}
+        if record["version"] != expected:
+            raise DomainError(409, "This reminder changed. Refresh and try again.")
+        statement(connection, "UPDATE scheduled_reminders SET state='cancelled',version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id",
+                  id=reminder_id)
+        mutation.finish(reminder_id, expected + 1)
+        connection.commit()
+    return {"cancelled": True, "id": reminder_id}
+
+
+def process_due(database, *, now=None, limit=100):
+    if type(limit) is not int or not 1 <= limit <= MAX_BATCH:
+        limit = MAX_BATCH
+    now_dt = now.astimezone(timezone.utc) if isinstance(now, datetime) else _parse_time(now) if now else datetime.now(timezone.utc)
+    now_text = _iso(now_dt)
+    result = {"processed": 0, "notificationsCreated": 0, "failures": 0, "households": []}
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        jobs = statement(connection, """SELECT r.*,h.timezone household_timezone FROM scheduled_reminders r
+            JOIN households h ON h.id=r.household_id WHERE r.state='active'
+            AND COALESCE(r.retry_at,r.due_at)<=:now ORDER BY COALESCE(r.retry_at,r.due_at),r.id LIMIT :limit""",
+            now=now_text, limit=limit).mappings().all()
+        for job in jobs:
+            occurrence = job["due_at"]
+            created_for_job = 0
+            try:
+                with connection.begin_nested():
+                    recipients = json.loads(job["member_ids"])
+                    for recipient in recipients:
+                        member = row(connection, """SELECT u.id,h.timezone FROM users u
+                            JOIN households h ON h.id=u.household_id
+                            WHERE u.id=:user AND u.household_id=:household AND u.disabled_at IS NULL AND u.role!='display'""",
+                            user=recipient, household=job["household_id"])
+                        if not member:
+                            continue
+                        pref = row(connection, """SELECT enabled,quiet_start,quiet_end,timezone
+                            FROM notification_preferences WHERE household_id=:household AND user_id=:user""",
+                            household=job["household_id"], user=recipient)
+                        if pref and not pref["enabled"]:
+                            continue
+                        tz_name = (pref["timezone"] if pref else None) or member["timezone"]
+                        available = _quiet_end(now_dt, pref["quiet_start"] if pref else None,
+                                               pref["quiet_end"] if pref else None, tz_name)
+                        inserted = statement(connection, """INSERT INTO notifications
+                            (id,household_id,user_id,reminder_id,occurrence_at,available_at,category,title,body)
+                            VALUES(:id,:household,:user,:reminder,:occurrence,:available,:category,:title,:body)
+                            ON CONFLICT(reminder_id,user_id,occurrence_at) DO NOTHING""",
+                            id=str(uuid.uuid4()), household=job["household_id"], user=recipient,
+                            reminder=job["id"], occurrence=occurrence, available=_iso(available),
+                            category=job["category"], title=job["title"], body=job["body"])
+                        created_for_job += max(0, inserted.rowcount)
+                    due_dt = _parse_time(occurrence)
+                    next_due = _advance_occurrence(due_dt, now_dt, job["recurrence"],
+                                                   job["interval_count"], job["household_timezone"])
+                    if next_due is None:
+                        statement(connection, """UPDATE scheduled_reminders SET state='complete',attempts=0,
+                            retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""", id=job["id"])
+                    else:
+                        statement(connection, """UPDATE scheduled_reminders SET due_at=:due,attempts=0,
+                            retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                            due=_iso(next_due), id=job["id"])
+                result["processed"] += 1
+                result["notificationsCreated"] += created_for_job
+                if recipients and job["household_id"] not in result["households"]:
+                    result["households"].append(job["household_id"])
+            except Exception:
+                attempts = job["attempts"] + 1
+                if attempts >= MAX_ATTEMPTS:
+                    statement(connection, """UPDATE scheduled_reminders SET attempts=:attempts,state='dead',
+                        last_error='delivery_failed',updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                        attempts=attempts, id=job["id"])
+                else:
+                    delay = min(300, 2 ** attempts)
+                    statement(connection, """UPDATE scheduled_reminders SET attempts=:attempts,
+                        retry_at=:due,last_error='delivery_failed',updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                        attempts=attempts, due=_iso(now_dt + timedelta(seconds=delay)), id=job["id"])
+                result["failures"] += 1
+        connection.commit()
+    return result
+
+
+def start_worker(database, poll_seconds=None, on_delivery=None):
+    stop = threading.Event()
+    try:
+        delay = float(poll_seconds if poll_seconds is not None else os.environ.get("REMINDER_POLL_SECONDS", "5"))
+    except (TypeError, ValueError):
+        delay = 5.0
+    delay = max(1.0, min(60.0, delay))
+
+    def loop():
+        while not stop.is_set():
+            try:
+                result = process_due(database, limit=MAX_BATCH)
+                if on_delivery and result["notificationsCreated"]:
+                    for household_id in result["households"]:
+                        try:
+                            on_delivery(household_id)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            stop.wait(delay)
+
+    threading.Thread(target=loop, name="household-reminders", daemon=True).start()
+    return stop

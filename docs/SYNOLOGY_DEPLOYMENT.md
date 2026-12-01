@@ -26,7 +26,7 @@ docker compose ps
 docker compose logs --tail=100 household-six
 ```
 
-Migration 019 was built with Docker Compose v1.29.2 through `docker-compose` on a local x86_64 Docker Engine. The app reached healthy status, preserved an authenticated session, completed task and uploaded document through restart, and restored the backup to a separate volume with SQLite integrity, schema 19, document bytes/hash, task and configuration snapshot verified. A single idle-period resource sample reported 0.25% CPU and 57.02 MiB / 512 MiB. This does not establish sustained capacity. Compose v2 and a physical NAS are not established by these local runs.
+Migration 020 was built with Docker Compose v1.29.2 through `docker-compose` on a local x86_64 Docker Engine. The app reached healthy status, preserved an authenticated session, task and uploaded document, and delivered a due reminder after container restart; SQLite integrity passed. An earlier migration-019 rehearsal restored a backup into a separate volume and verified schema 19, document bytes/hash, task and configuration snapshot. A single idle-period resource sample reported 0.25% CPU and 57.02 MiB / 512 MiB before migration 020; this does not establish current sustained capacity. Compose v2 and a physical NAS are not established by these local runs.
 
 The service uses a non-root user, read-only container filesystem, dropped capabilities, `no-new-privileges`, health check, restart policy, bounded CPU/memory, and rotated JSON logs. Persistent data and backups use separate named volumes by default. Review port and volume names before deploying alongside existing NAS applications.
 

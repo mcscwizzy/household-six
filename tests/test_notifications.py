@@ -1,0 +1,143 @@
+"""Durable local reminders, per-member notification state and bounded recovery."""
+import importlib
+import tempfile
+import unittest
+from pathlib import Path
+
+from app import database
+
+
+class NotificationSchedulerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.notifications = importlib.import_module("app.notifications")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="household-six-notifications-")
+        self.path = Path(self.temp.name) / "household.sqlite3"
+        database.migrate(self.path)
+        self.engine = database.engine(self.path)
+        with self.engine.begin() as con:
+            con.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('home','Home','UTC'),('other','Other','UTC')")
+            con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('owner','home','owner','unused','Owner','owner'),
+                      ('adult','home','adult','unused','Adult','adult'),
+                      ('child','home','child','unused','Child','child'),
+                      ('display','home','display','unused','Display','display'),
+                      ('foreign','other','foreign','unused','Foreign','owner')""")
+
+    def tearDown(self):
+        database.engine.cache_clear()
+        self.temp.cleanup()
+
+    def actor(self, member="owner"):
+        with self.engine.connect() as con:
+            return dict(con.exec_driver_sql(
+                "SELECT id,household_id,role FROM users WHERE id=?", (member,),
+            ).mappings().one())
+
+    def reminder(self, suffix, **fields):
+        return {"mutationId": f"123e4567-e89b-42d3-a456-{suffix:012d}", **fields}
+
+    def test_due_reminder_recovers_after_restart_and_notification_is_private_and_idempotent(self):
+        due = "2026-11-30T08:00:00+00:00"
+        created = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            1, title="School pickup", body="Meet at the north entrance", category="calendar",
+            dueAt=due, memberIds=["owner", "adult"], recurrence="once"))
+        replay = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            1, title="School pickup", body="Meet at the north entrance", category="calendar",
+            dueAt=due, memberIds=["owner", "adult"], recurrence="once"))
+        self.assertEqual(created, replay)
+
+        database.engine.cache_clear()
+        reopened = database.engine(self.path)
+        result = self.notifications.process_due(reopened, now="2026-11-30T09:00:00+00:00", limit=5)
+        self.assertEqual(result["processed"], 1)
+        self.assertEqual(self.notifications.process_due(
+            reopened, now="2026-11-30T09:01:00+00:00", limit=5)["processed"], 0)
+
+        owner_rows = self.notifications.load(reopened, self.actor("owner"))
+        adult_rows = self.notifications.load(reopened, self.actor("adult"))
+        child_rows = self.notifications.load(reopened, self.actor("child"))
+        self.assertEqual(len(owner_rows["notifications"]), 1)
+        self.assertEqual(len(adult_rows["notifications"]), 1)
+        self.assertEqual(child_rows["notifications"], [])
+        notification_id = owner_rows["notifications"][0]["id"]
+        self.notifications.mark_read(reopened, self.actor("owner"), notification_id)
+        self.assertEqual(self.notifications.load(reopened, self.actor("owner"))["notifications"][0]["readAt"] is not None, True)
+        self.assertIsNone(self.notifications.load(reopened, self.actor("adult"))["notifications"][0]["readAt"])
+
+    def test_member_preferences_defer_quiet_hours_and_support_opt_out(self):
+        self.notifications.set_preferences(self.engine, self.actor("owner"), {
+            "enabled": True, "quietStart": "22:00", "quietEnd": "07:00",
+        })
+        self.notifications.set_preferences(self.engine, self.actor("child"), {"enabled": False})
+        self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            2, title="Water plants", body="", category="routine", dueAt="2026-11-30T23:00:00+00:00",
+            memberIds=["owner", "child"]))
+        self.notifications.process_due(self.engine, now="2026-11-30T23:05:00+00:00")
+        self.assertEqual(self.notifications.load(self.engine, self.actor("child"))["notifications"], [])
+        self.assertEqual(self.notifications.load(self.engine, self.actor("owner"), now="2026-11-30T23:05:00+00:00")["notifications"], [])
+        self.assertEqual(self.notifications.load(self.engine, self.actor("owner"), now="2026-12-01T06:59:59+00:00")["notifications"], [])
+        delivered = self.notifications.load(self.engine, self.actor("owner"), now="2026-12-01T07:00:00+00:00")["notifications"]
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(delivered[0]["availableAt"], "2026-12-01T07:00:00+00:00")
+
+    def test_children_can_only_create_personal_low_risk_reminders(self):
+        personal = self.notifications.create_reminder(self.engine, self.actor("child"), self.reminder(
+            3, title="Read after dinner", body="", category="habit", dueAt="2026-12-01T18:00:00+00:00"))[1]
+        self.assertEqual(personal["memberIds"], ["child"])
+        with self.assertRaises(self.notifications.DomainError) as denied:
+            self.notifications.create_reminder(self.engine, self.actor("child"), self.reminder(
+                4, title="Inventory expiration", body="", category="inventory.expiration",
+                dueAt="2026-12-01T18:00:00+00:00"))
+        self.assertEqual(denied.exception.status, 403)
+        with self.assertRaises(self.notifications.DomainError) as foreign:
+            self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+                5, title="Pickup", body="", category="calendar", dueAt="2026-12-01T18:00:00+00:00",
+                memberIds=["foreign"]))
+        self.assertEqual(foreign.exception.status, 404)
+
+    def test_recurring_job_advances_from_due_time_and_deduplicates_occurrences(self):
+        self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            6, title="Refill water filter", body="", category="maintenance",
+            dueAt="2026-11-28T09:00:00+00:00", memberIds=["owner"], recurrence="weekly"))
+        first = self.notifications.process_due(self.engine, now="2026-11-30T10:00:00+00:00")
+        second = self.notifications.process_due(self.engine, now="2026-11-30T10:01:00+00:00")
+        self.assertEqual(first["processed"], 1)
+        self.assertEqual(second["processed"], 0)
+        loaded = self.notifications.load(self.engine, self.actor())
+        self.assertEqual(len(loaded["notifications"]), 1)
+        self.assertEqual(loaded["reminders"][0]["dueAt"], "2026-12-05T09:00:00+00:00")
+
+    def test_job_batch_is_bounded_and_display_cannot_create_reminders(self):
+        for index in range(3):
+            self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+                10 + index, title=f"Reminder {index}", body="", category="announcement",
+                dueAt="2026-11-30T08:00:00+00:00", memberIds=["owner"]))
+        self.assertEqual(self.notifications.process_due(
+            self.engine, now="2026-11-30T09:00:00+00:00", limit=2)["processed"], 2)
+        with self.assertRaises(self.notifications.DomainError) as denied:
+            self.notifications.create_reminder(self.engine, self.actor("display"), self.reminder(
+                20, title="No", body="", category="calendar", dueAt="2026-12-01T08:00:00+00:00"))
+        self.assertEqual(denied.exception.status, 403)
+
+    def test_delivery_failures_retry_with_a_bound_and_leave_no_partial_notifications(self):
+        reminder = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            21, title="Test bounded retry", body="", category="calendar",
+            dueAt="2026-11-30T08:00:00+00:00", memberIds=["owner"]))[1]
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE scheduled_reminders SET member_ids='not-json' WHERE id=?", (reminder["id"],))
+        for minutes in range(6):
+            now = f"2026-11-30T09:{minutes * 10:02d}:00+00:00"
+            self.notifications.process_due(self.engine, now=now, limit=1)
+        with self.engine.connect() as con:
+            record = con.exec_driver_sql("SELECT state,attempts FROM scheduled_reminders WHERE id=?",
+                                         (reminder["id"],)).mappings().one()
+            self.assertEqual((record["state"], record["attempts"]), ("dead", 5))
+            self.assertEqual(con.exec_driver_sql("SELECT count(*) FROM notifications WHERE reminder_id=?",
+                                                 (reminder["id"],)).fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

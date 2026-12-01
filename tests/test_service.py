@@ -129,6 +129,19 @@ class HouseholdServiceTest(unittest.TestCase):
         self.assertFalse(s.permissions.allowed("child", "budget.read"))
         self.assertFalse(s.permissions.allowed("display", "private.document.read"))
 
+    def test_notification_permissions_are_explicit_by_role(self):
+        from app.permissions import allowed
+
+        for role in ("owner", "admin", "adult", "child"):
+            self.assertTrue(allowed(role, "notifications.read.self"))
+            self.assertTrue(allowed(role, "notifications.preferences.self"))
+        for role in ("owner", "admin", "adult"):
+            self.assertTrue(allowed(role, "reminders.manage"))
+        self.assertTrue(allowed("child", "reminder.create.self"))
+        for permission in ("reminders.manage", "reminder.create.self", "notifications.read.self",
+                           "notifications.preferences.self"):
+            self.assertFalse(allowed("display", permission))
+
     def test_completion_rejects_a_stale_entity_version(self):
         s=self.service
         self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('versioned','home','task','Versioned task','parent')")
@@ -185,7 +198,7 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 20)))
+                self.assertEqual(versions, set(range(1, 21)))
                 self.assertIn("disabled_at", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
                 self.assertIn("avatar_key", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
                 upgraded.close()
