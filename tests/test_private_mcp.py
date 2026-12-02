@@ -5,8 +5,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import uuid
 
-from app import assistant, database, private_mcp, shopping
+from app import assistant, database, inventory, meals, private_mcp, property_care, shopping
 from app.mutations import statement
 
 
@@ -20,6 +21,7 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
             database.migrate(path)
             engine = database.engine(path)
             owner = {"id": "owner", "household_id": "home", "role": "owner", "timezone": "America/Chicago"}
+            foreign = {"id": "neighbor", "household_id": "private", "role": "owner", "timezone": "America/Chicago"}
             with engine.begin() as connection:
                 for household, user in (("home", "owner"), ("private", "neighbor")):
                     statement(connection, "INSERT INTO households(id,name) VALUES(:id,:id)", id=household)
@@ -27,8 +29,36 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
                         VALUES(:id,:h,:id,'unused',:id,'owner')""", h=household, id=user)
                 shopping.add_item(connection, {"household_id": "private", "id": "neighbor"}, "default", "secret",
                                   {"title": "Private", "details": "", "category": "", "quantity": "1"})
+            inventory.write(engine, owner, "inventory.create", None, {
+                "mutationId": str(uuid.uuid4()), "title": "Home rice", "location": "pantry",
+                "quantity": "2", "unit": "bags", "threshold": "1",
+            })
+            inventory.write(engine, foreign, "inventory.create", None, {
+                "mutationId": str(uuid.uuid4()), "title": "Foreign corn", "location": "pantry",
+                "quantity": "1", "unit": "can", "threshold": "0",
+            })
+            property_care.write(engine, owner, "maintenance.create", None, {
+                "mutationId": str(uuid.uuid4()), "title": "Home filter", "category": "hvac",
+                "dueOn": "2027-01-01", "frequency": "once",
+            })
+            property_care.write(engine, foreign, "maintenance.create", None, {
+                "mutationId": str(uuid.uuid4()), "title": "Foreign roof", "category": "roof",
+                "dueOn": "2027-01-01", "frequency": "once",
+            })
+            property_care.write(engine, owner, "vehicle.create", None, {
+                "mutationId": str(uuid.uuid4()), "make": "Honda", "model": "Civic",
+                "year": 2021, "fuel": "gasoline",
+            })
+            meals.write(engine, owner, "recipe.create", None, {
+                "mutationId": str(uuid.uuid4()), "title": "Home soup", "details": "", "servings": 2,
+                "instructions": "Cook soup.", "ingredients": [{"name": "Rice", "quantity": "1", "unit": "cup"}],
+            })
             grant_id, raw = private_mcp.issue(engine, "owner", {"shopping"})
             _, with_proposals = private_mcp.issue(engine, "owner", {"shopping"}, True)
+            try:
+                _, expanded = private_mcp.issue(engine, "owner", {"inventory", "maintenance", "vehicles", "recipes"})
+            except private_mcp.DomainError as error:
+                self.fail(f"read-only scopes should be grantable: {error}")
 
             def settings(token):
                 return StdioServerParameters(command=sys.executable, args=["-m", "app.private_mcp", "serve"],
@@ -36,22 +66,51 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
 
             async with Client(settings(raw)) as client:
                 actual = {tool.name for tool in (await client.list_tools()).tools}
-                self.assertEqual(actual, {"household_shopping"})
+                self.assertEqual(actual, {"household_shopping", "household_summary"})
                 response = await client.call_tool("household_shopping")
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
                 self.assertEqual(data["lines"], [])
+                response = await client.call_tool("household_summary")
+                self.assertFalse(response.is_error, response.content)
+                summary = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual(set(summary["sections"]), {"shopping"})
                 private_mcp.revoke(engine, "owner", grant_id)
                 response = await client.call_tool("household_shopping")
                 self.assertTrue(response.is_error)
 
             async with Client(settings(with_proposals)) as client:
                 actual = {tool.name for tool in (await client.list_tools()).tools}
-                self.assertEqual(actual, {"household_shopping", "propose_grocery"})
+                self.assertEqual(actual, {"household_shopping", "household_summary", "propose_grocery"})
                 response = await client.call_tool("propose_grocery", {"title": "Pears", "quantity": "4"})
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
                 self.assertEqual(data["status"], "awaiting_confirmation")
+
+            async with Client(settings(expanded)) as client:
+                actual = {tool.name for tool in (await client.list_tools()).tools}
+                self.assertEqual(actual, {
+                    "household_inventory", "household_maintenance", "household_vehicles",
+                    "household_recipes", "household_summary",
+                })
+                response = await client.call_tool("household_inventory")
+                self.assertFalse(response.is_error, response.content)
+                data = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual([item["title"] for item in data["items"]], ["Home rice"])
+                response = await client.call_tool("household_maintenance")
+                self.assertFalse(response.is_error, response.content)
+                data = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual([item["title"] for item in data["schedules"]], ["Home filter"])
+                self.assertNotIn("vehicles", data)
+                response = await client.call_tool("household_vehicles")
+                self.assertFalse(response.is_error, response.content)
+                data = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual([item["model"] for item in data["vehicles"]], ["Civic"])
+                self.assertNotIn("schedules", data)
+                response = await client.call_tool("household_recipes")
+                self.assertFalse(response.is_error, response.content)
+                data = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual([item["title"] for item in data["recipes"]], ["Home soup"])
             job = assistant.list_jobs(engine, owner)["jobs"][0]
             self.assertEqual(job["state"], "proposal")
             self.assertFalse(shopping.load(engine, owner, "default")["items"])

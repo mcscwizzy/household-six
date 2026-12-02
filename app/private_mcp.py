@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import secrets
 import uuid
+from zoneinfo import ZoneInfo
 
-from app import assistant, database
+from app import assistant, database, inventory, meals, property_care
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, clean, row, statement
 
-READ_SCOPES = {"calendar", "chores", "shopping", "meals", "rewards"}
+READ_SCOPES = {"calendar", "chores", "shopping", "meals", "rewards", "recipes", "inventory",
+               "maintenance", "vehicles"}
 
 
 def enabled():
@@ -96,6 +98,53 @@ def proposed_grocery(engine, raw, title, quantity, category):
     return {"status": "awaiting_confirmation", "proposal": proposal_id}
 
 
+def read_section(engine, raw, section):
+    with engine.begin() as connection:
+        actor = grant(connection, raw, section)
+        audit(connection, actor, f"mcp.read.{section}", actor["grant_id"])
+    if section in {"calendar", "chores", "shopping", "meals", "rewards"}:
+        return assistant.question_answer(engine, actor, section)
+    if section == "inventory":
+        return inventory.load(engine, actor, "")
+    if section == "recipes":
+        return meals.recipes(engine, actor)
+    care = property_care.load(engine, actor)
+    if section == "maintenance":
+        return {"schedules": care["schedules"], "history": care["history"], "templates": care["templates"]}
+    if section == "vehicles":
+        return {"vehicles": care["vehicles"], "services": care["services"]}
+    raise DomainError(403, "This MCP credential does not allow that action.")
+
+
+def scoped_summary(engine, raw):
+    with engine.begin() as connection:
+        actor = grant(connection, raw)
+        audit(connection, actor, "mcp.read.summary", actor["grant_id"])
+    scopes = actor["authorized"] & READ_SCOPES
+    summary = {"date": datetime.now(ZoneInfo(actor["timezone"])).date().isoformat(), "sections": {}}
+    for section in sorted(scopes & {"calendar", "chores", "shopping", "meals", "rewards"}):
+        value = assistant.question_answer(engine, actor, section)
+        summary["sections"][section] = {"count": len(value["lines"])}
+    if "inventory" in scopes:
+        items = inventory.load(engine, actor, "")["items"]
+        summary["sections"]["inventory"] = {
+            "items": len(items), "lowStock": sum(item["low"] for item in items),
+            "expired": sum(item["expired"] for item in items),
+        }
+    if scopes & {"maintenance", "vehicles"}:
+        care = property_care.load(engine, actor)
+        if "maintenance" in scopes:
+            summary["sections"]["maintenance"] = {"schedules": len(care["schedules"])}
+        if "vehicles" in scopes:
+            summary["sections"]["vehicles"] = {
+                "vehicles": len(care["vehicles"]), "serviceRecords": len(care["services"]),
+            }
+    if "recipes" in scopes:
+        recipes = meals.recipes(engine, actor)["recipes"]
+        summary["sections"]["recipes"] = {"count": len(recipes)}
+    return summary
+
+
 def create_server(engine, raw):
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
@@ -107,12 +156,9 @@ def create_server(engine, raw):
     for topic in sorted(actor["authorized"] & READ_SCOPES):
         def make_reader(section):
             def reader() -> dict:
-                """Read the current household summary for this section."""
+                """Read current household records allowed by this credential's section scope."""
                 try:
-                    with engine.begin() as connection:
-                        current = grant(connection, raw, section)
-                        audit(connection, current, f"mcp.read.{section}", current["grant_id"])
-                    return assistant.question_answer(engine, current, section)
+                    return read_section(engine, raw, section)
                 except DomainError as error:
                     raise ToolError(str(error)) from None
                 except Exception:
@@ -120,6 +166,17 @@ def create_server(engine, raw):
             return reader
 
         server.tool(name=f"household_{topic}")(make_reader(topic))
+
+    if actor["authorized"] & READ_SCOPES:
+        @server.tool(name="household_summary")
+        def household_summary_tool() -> dict:
+            """Return counts for only the household sections this credential can read."""
+            try:
+                return scoped_summary(engine, raw)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household summary could not be read.") from None
 
     if "propose_grocery" in actor["authorized"]:
         @server.tool()

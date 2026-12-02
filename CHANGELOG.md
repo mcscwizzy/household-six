@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expanded private stdio MCP read scopes to recipes, inventory, maintenance and vehicles. Added section-specific household reads and a summary limited to the granted scopes. Live SDK coverage checks tool exposure, foreign-household isolation, revocation and that grocery writes remain pending proposals. Non-grocery mutation proposals and authenticated Streamable HTTP remain incomplete.
+
 - Extended deterministic recipe imports to accept plain ingredient names with blank quantities and made non-image document extraction preserve instruction-like text verbatim without model interpretation. Two new routing tests pass. A fresh 100-fixture live `qwen3.5:0.8b` evaluation scored 100/100 (83 deterministic, 17 model requests; 1.147 s median, 5.534 s p95), and live proposal-confirmation plus image/PDF extraction tests passed 2/2.
 
 - Added migration 041 for optional direct-play MP4/WebM videos in the private photo album and approved wall display. Videos are limited to 25 MB, are not transcoded, and receive a bounded JPEG thumbnail generated in the uploader browser. The server checks container signatures and size but does not validate duration, scan for malware or fully decode video. Existing photo metadata and files are preserved; photo revision triggers are recreated on upgrade and image-only rollback, backup/restore accept the new media extensions, and rollback refuses while video rows exist.
