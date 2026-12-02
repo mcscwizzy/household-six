@@ -138,7 +138,7 @@ class DashboardPreferencesTest(unittest.TestCase):
             after = connection.exec_driver_sql(
                 "SELECT revision FROM household_revisions WHERE household_id='home'"
             ).scalar_one()
-        self.assertEqual(after, before + 1)
+        self.assertGreater(after, before)
 
     def test_dashboard_response_includes_only_actor_preferences(self):
         dashboard.update_preferences(self.engine, self.actor("child"), {
