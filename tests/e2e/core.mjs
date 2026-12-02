@@ -9,6 +9,22 @@ const username = `browser-${Date.now()}`;
 const password = `Browser-${crypto.randomUUID()}-Test-Password`;
 const screenshots = [];
 
+function jpegDimensions(base64) {
+  const bytes = Buffer.from(base64, 'base64');
+  for (let offset = 2; offset + 9 < bytes.length;) {
+    if (bytes[offset] !== 0xff) { offset++; continue; }
+    const marker = bytes[offset + 1];
+    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+      return { width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
+    }
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) { offset += 2; continue; }
+    const length = bytes.readUInt16BE(offset + 2);
+    if (length < 2) return null;
+    offset += length + 2;
+  }
+  return null;
+}
+
 function pngChunk(name, content) {
   const type = Buffer.from(name, 'ascii');
   const input = Buffer.concat([type, content]);
@@ -151,6 +167,27 @@ for (const engine of engines) {
   await page.getByRole('heading', { name: 'Six' }).waitFor();
   const initialSixData = await page.request.get(`${baseURL}/api/six`).then(response => response.json());
   if (initialSixData.modelEnabled) {
+    let attachedPayload;
+    const captureAttachmentPost = request => {
+      if (request.url().endsWith('/api/six') && request.method() === 'POST') attachedPayload = request.postDataJSON();
+    };
+    page.on('request', captureAttachmentPost);
+    await page.locator('#six-form select[name=kind]').selectOption('recipe');
+    await page.locator('#six-form textarea[name=text]').fill('Read this recipe card.');
+    await page.locator('#six-form input[name=attachment]').setInputFiles('tests/fixtures/six/recipe-card-photo.png');
+    const attachmentResponse = page.waitForResponse(response => response.url().endsWith('/api/six')
+      && response.request().method() === 'POST');
+    await page.locator('#six-form').getByRole('button', { name: 'Send to Six' }).click();
+    assert.equal((await attachmentResponse).status(), 202, `${engine.name()} resized image should reach Six`);
+    page.off('request', captureAttachmentPost);
+    await page.getByText('Request queued.').waitFor();
+    assert.equal(attachedPayload?.fileType, 'image/jpeg', `${engine.name()} assistant images should be normalized to JPEG`);
+    const resizedDimensions = jpegDimensions(attachedPayload?.attachment || '');
+    assert.ok(resizedDimensions && Math.max(resizedDimensions.width, resizedDimensions.height) <= 640,
+      `${engine.name()} assistant image should be capped at 640 pixels on its longest edge`);
+    await page.locator('#six-form textarea[name=text]').fill('');
+    await page.locator('#six-form input[name=attachment]').setInputFiles([]);
+
     const maintenanceRequest = page.waitForResponse(response => response.url().endsWith('/api/six')
       && response.request().method() === 'POST');
     await page.locator('#six-form select[name=kind]').selectOption('maintenance');

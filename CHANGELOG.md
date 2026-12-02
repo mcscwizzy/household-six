@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bounded Six image inputs. PNG/JPEG attachments from the browser are normalized to white-backed JPEGs with a 640-pixel longest edge; the API validates image headers and rejects either dimension over 768 pixels. Added OCR support for month-name schedule rows and comma-spacing variants, plus clarifications instead of accepting incomplete date batches. Image OCR remains optional with a 30-second process bound. The actual local model still missed all three dates in the live printed-schedule probe; this failure and the separate Tesseract results are recorded in `docs/AI_EVALUATION.md`.
+
 - Improved Six recipe imports with deterministic parsing for labeled pasted cards and Schema.org Recipe JSON-LD, including bounded instructions, source-provided tags, common fractional amounts and servings validation. Imports remain editable, versioned proposals and require explicit confirmation; Six does not fetch remote URLs. Unit and Chromium/WebKit end-to-end tests cover extraction, invalid/ambiguous input, pending edits and confirmation.
 
 - Added live HTTP coverage for foreign-household collection reads and identified writes across calendar, inventory, maintenance, vehicles, budget and emergency records, and direct document/photo file denial. This narrows the remaining authorization gap; it does not replace a full endpoint-by-endpoint audit.

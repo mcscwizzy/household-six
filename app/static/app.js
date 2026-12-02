@@ -1229,6 +1229,52 @@ app.addEventListener('click', event => {
     { expectedVersion: job.version, confirm: control.dataset.sixConfirm === 'true' }, 'Proposal reviewed.');
 });
 
+function fileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function assistantImageForInference(file) {
+  let image;
+  if (typeof createImageBitmap === 'function') {
+    image = await createImageBitmap(file);
+  } else {
+    const url = URL.createObjectURL(file);
+    image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve({ width: element.naturalWidth, height: element.naturalHeight,
+        source: element, close: () => URL.revokeObjectURL(url) });
+      element.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image could not be read.')); };
+      element.src = url;
+    });
+  }
+  try {
+    if (!image.width || !image.height || image.width * image.height > 40_000_000) {
+      throw new Error('Image is too large to process.');
+    }
+    const scale = Math.min(1, 640 / Math.max(image.width, image.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Image could not be prepared.');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    if (image.source) context.drawImage(image.source, 0, 0, canvas.width, canvas.height);
+    else context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(value =>
+      value ? resolve(value) : reject(new Error('Image could not be prepared.')), 'image/jpeg', 0.82));
+    if (blob.size > 550_000) throw new Error('Choose a smaller image.');
+    return blob;
+  } finally {
+    image.close?.();
+  }
+}
+
 app.addEventListener('submit', async event => {
   const form = event.target;
   if (form.matches('[data-six-edit]')) {
@@ -1309,13 +1355,12 @@ app.addEventListener('submit', async event => {
       return;
     }
     try {
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      Object.assign(payload, { attachment: data, fileType: file.type });
+      if (file.type === 'image/png' || file.type === 'image/jpeg') {
+        const image = await assistantImageForInference(file);
+        Object.assign(payload, { attachment: await fileAsBase64(image), fileType: 'image/jpeg' });
+      } else {
+        Object.assign(payload, { attachment: await fileAsBase64(file), fileType: file.type });
+      }
     } catch {
       showFormError('This attachment could not be read.');
       return;

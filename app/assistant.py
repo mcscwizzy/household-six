@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import struct
 import time
 import tempfile
 from threading import Event, Thread
@@ -157,12 +158,49 @@ def decode_attachment(data):
     png = file_type == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")
     jpeg = file_type == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")
     if png or jpeg:
+        dimensions = image_dimensions(raw, jpeg=jpeg)
+        if not dimensions or not all(dimensions) or max(dimensions) > 768:
+            raise DomainError(422, "Prepare images at 768 pixels or smaller before sending them to Six.")
         if shutil.which("tesseract"):
             text = extract_file(raw, "png" if png else "jpg")
             if text:
                 return text, encoded
         return "", encoded
     raise DomainError(422, "Choose a supported text, PDF, JPEG or PNG file.")
+
+
+def image_dimensions(raw, *, jpeg=False):
+    if not jpeg:
+        if len(raw) < 24 or raw[12:16] != b"IHDR":
+            return None
+        return struct.unpack(">II", raw[16:24])
+
+    start_of_frame = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+    offset = 2
+    while offset < len(raw):
+        if raw[offset] != 0xFF:
+            return None
+        while offset < len(raw) and raw[offset] == 0xFF:
+            offset += 1
+        if offset >= len(raw):
+            return None
+        marker = raw[offset]
+        offset += 1
+        if marker == 0xDA or marker == 0xD9:
+            return None
+        if marker == 0xD8 or marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            continue
+        if offset + 2 > len(raw):
+            return None
+        segment_length = int.from_bytes(raw[offset:offset + 2], "big")
+        if segment_length < 2 or offset + segment_length > len(raw):
+            return None
+        if marker in start_of_frame and segment_length >= 7:
+            height = int.from_bytes(raw[offset + 3:offset + 5], "big")
+            width = int.from_bytes(raw[offset + 5:offset + 7], "big")
+            return width, height
+        offset += segment_length
+    return None
 
 
 def extract_file(raw, suffix):
@@ -173,7 +211,8 @@ def extract_file(raw, suffix):
             "tesseract", str(path), "stdout", "--psm", "6",
         ]
         try:
-            subprocess.run(command, check=True, timeout=12, stdout=output, stderr=subprocess.DEVNULL)
+            subprocess.run(command, check=True, timeout=30 if suffix in {"png", "jpg"} else 12,
+                           stdout=output, stderr=subprocess.DEVNULL)
         except (TypeError, OSError, subprocess.SubprocessError):
             raise DomainError(422, "The local text extractor could not read that file.") from None
         output.seek(0)
@@ -408,10 +447,26 @@ def deterministic_maintenance(text, user):
 
 
 def deterministic_calendar(text, user, source_text=None):
+    month_name = (r"(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+                  r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)")
+    source_date_pattern = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|{month_name}\s+\d{{1,2}}(?:,\s*|\s+)\d{{4}})"
+
     def event(title, day, start="", end=""):
         title = re.sub(r"^and\s+", "", title.strip(), flags=re.IGNORECASE)
         title = clean(title.rstrip("."), 120, required=True)
         return EventOutput(title=title, date=day, start_time=start, end_time=end)
+
+    def source_day(value):
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return calendar_service.parse_date(value).isoformat()
+        normalized = re.sub(r",\s*", ", ", value)
+        normalized = re.sub(r"\bSept\b", "Sep", normalized, flags=re.IGNORECASE)
+        for date_format in ("%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y"):
+            try:
+                return datetime.strptime(normalized, date_format).date().isoformat()
+            except ValueError:
+                continue
+        raise DomainError(422, "This schedule date is not valid.")
 
     def batch(events):
         if not 2 <= len(events) <= 10:
@@ -453,18 +508,28 @@ def deterministic_calendar(text, user, source_text=None):
         return clarification("Please provide between two and ten events with an exact date for each.")
     if source_text:
         source_lines = source_text.splitlines()
-        date_lines = [line for line in source_lines if re.search(r"\b\d{4}-\d{2}-\d{2}\b", line)]
+        date_lines = [line for line in source_lines if re.search(rf"\b{source_date_pattern}\b", line, re.IGNORECASE)]
         candidate_lines = [line for line in source_lines if re.fullmatch(r"\s*[^:\n]+\s*:\s*.+\s*", line)
                            and not re.fullmatch(r"\s*(?:calendar|events?|school schedule|weekly schedule)\s*:\s*.+\s*", line, re.IGNORECASE)]
         source_events = []
         for line in source_lines:
             match = re.fullmatch(r"\s*(?P<title>[^:\n]+?)\s*:\s*(?P<date>\d{4}-\d{2}-\d{2})\s*", line)
+            if not match:
+                match = re.fullmatch(
+                    rf"\s*(?P<date>{source_date_pattern})\s*(?:[|:•–—-]\s*|\s+)(?P<title>.+?)\s*", line,
+                    re.IGNORECASE)
+            if not match:
+                match = re.fullmatch(
+                    rf"\s*(?P<title>[^:\n|–—-]+?)\s*(?:[|:•–—-]|\s+on\s+)\s*"
+                    rf"(?P<date>{source_date_pattern})\s*", line, re.IGNORECASE)
             if match:
                 try:
-                    calendar_service.parse_date(match.group("date"))
+                    day = source_day(match.group("date"))
                 except DomainError:
                     return clarification("I found a schedule entry with an invalid date. Please check its exact date.")
-                source_events.append(event(match.group("title"), match.group("date")))
+                except ValueError:
+                    return clarification("I found a schedule entry with an invalid date. Please check its exact date.")
+                source_events.append(event(match.group("title"), day))
         if len(date_lines) > 1 and len(source_events) != len(date_lines):
             return clarification("I found date entries that don't follow the same clear event format. Please review the schedule lines.")
         if len(candidate_lines) > 1 and len(source_events) != len(candidate_lines):

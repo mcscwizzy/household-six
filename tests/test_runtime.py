@@ -2,6 +2,7 @@
 import http.cookiejar
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 import subprocess
@@ -1136,26 +1137,53 @@ class RuntimeTest(unittest.TestCase):
         owner = self.client()
         auth = self.setup_owner(owner)
         directory = Path(__file__).parent / "fixtures" / "six"
-        for file, mime, expected in [
-            ("note.png", "image/png", "library"),
-            ("note.pdf", "application/pdf", "library"),
-        ]:
-            with self.subTest(file=file):
+        cases = [
+            ("note.png", "image/png", "document", "Extract the printed text in this note.", "result"),
+            ("printed-school-schedule-small.png", "image/png", "calendar",
+             "Create one all-day event for each dated activity in this school schedule. Do not omit any row.", "proposal"),
+            ("recipe-card-photo-small.png", "image/png", "recipe",
+             "Extract the printed recipe title, servings, ingredients, amounts, and instructions.", "proposal"),
+            ("note.pdf", "application/pdf", "document", "Extract the printed text in this note.", "result"),
+        ]
+        for file, mime, kind, prompt, expected_state in cases:
+            with self.subTest(file=file, kind=kind):
                 status, created = self.request(owner, "/api/six", {
-                    "kind": "document", "text": "Extract the printed text in this note.", "fileType": mime,
+                    "kind": kind, "text": prompt, "fileType": mime,
                     "attachment": base64.b64encode((directory / file).read_bytes()).decode(),
                     "csrf": auth["csrf"], "mutationId": str(uuid.uuid4()),
                 })
                 self.assertEqual(status, 202)
-                for _ in range(150):
+                for _ in range(240):
                     _, result = self.request(owner, "/api/six")
                     job = next(item for item in result["jobs"] if item["id"] == created["id"])
                     if job["state"] not in {"queued", "running"}:
                         break
                     time.sleep(.5)
-                self.assertEqual(job["state"], "result", job["result"])
-                self.assertIn(expected, job["result"]["extracted_text"].lower())
-                self.assertEqual(job["result"]["processingMode"], "local_model" if mime == "image/png" else "deterministic")
+                self.assertEqual(job["state"], expected_state, job["result"])
+                if kind == "document":
+                    self.assertIn("library", job["result"]["extracted_text"].lower())
+                    expected_mode = "local_model" if mime == "image/png" and not shutil.which("tesseract") else "deterministic"
+                    self.assertEqual(job["result"]["processingMode"], expected_mode)
+                elif kind == "calendar":
+                    events = job["result"]["data"]["events"]
+                    self.assertEqual(len(events), 3, events)
+                    extracted = {(event["title"].casefold(), event["start"][:10]) for event in events}
+                    self.assertEqual(extracted, {
+                        ("science fair open house", "2027-03-09"),
+                        ("grade 5 field trip", "2027-03-11"),
+                        ("spring music night", "2027-03-15"),
+                    })
+                    self.assertEqual(job["result"]["processingMode"],
+                                     "deterministic" if shutil.which("tesseract") else "local_model")
+                elif kind == "recipe":
+                    data = job["result"]["data"]
+                    self.assertEqual(data["title"].casefold(), "skillet chickpeas")
+                    self.assertEqual(data["servings"], 3)
+                    ingredient_names = {item["name"].casefold() for item in data["ingredients"]}
+                    self.assertTrue({"chickpeas", "olive oil", "garlic", "spinach", "salt"} <= ingredient_names,
+                                    ingredient_names)
+                    self.assertIn("skillet", data["instructions"].casefold())
+                    self.assertEqual(job["result"]["processingMode"], "local_model")
 
     def test_habit_streaks_and_immutable_allowance(self):
         owner, child = self.client(), self.client()

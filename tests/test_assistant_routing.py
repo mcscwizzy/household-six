@@ -1,6 +1,8 @@
 """Deterministic Six routes keep explicit, low-risk requests out of free-form extraction."""
 from pathlib import Path
+import base64
 import json
+import shutil
 import tempfile
 import unittest
 
@@ -156,6 +158,84 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
 
         self.assertEqual(routed["state"], "proposal")
         self.assertEqual(len(routed["result"]["data"]["events"]), 2)
+
+    def test_school_schedule_ocr_month_name_rows_preserve_printed_dates(self):
+        source = """North Valley Elementary
+Spring Family Dates
+March 2027 School Calendar
+March 9, 2027 | Science Fair Open House
+March 11, 2027 | Grade 5 Field Trip
+March 15, 2027 | Spring Music Night"""
+
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create calendar events from this school schedule.", USER, source_text=source)
+
+        self.assertEqual(routed["state"], "proposal")
+        self.assertEqual(routed["processingMode"], "deterministic")
+        events = routed["result"]["data"]["events"]
+        self.assertEqual([(event["title"], event["start"]) for event in events], [
+            ("Science Fair Open House", "2027-03-09"),
+            ("Grade 5 Field Trip", "2027-03-11"),
+            ("Spring Music Night", "2027-03-15"),
+        ])
+
+    def test_school_schedule_ocr_tolerates_comma_spacing_and_keeps_every_row(self):
+        source = "March 9, 2027 Science Fair Open House\nMarch 11, 2027 Grade 5 Field Trip\nMarch 15,2027 Spring Music Night"
+
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create calendar events from this school schedule.", USER, source_text=source)
+
+        self.assertEqual(routed["state"], "proposal")
+        events = routed["result"]["data"]["events"]
+        self.assertEqual([(event["title"], event["start"]) for event in events], [
+            ("Science Fair Open House", "2027-03-09"),
+            ("Grade 5 Field Trip", "2027-03-11"),
+            ("Spring Music Night", "2027-03-15"),
+        ])
+
+    def test_school_schedule_ocr_accepts_uppercase_sept_abbreviation(self):
+        source = "SEPT 1, 2027 | Back to School\nSEPT 2, 2027 | Family Open House"
+
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create events from this school schedule.", USER, source_text=source)
+
+        self.assertEqual(routed["state"], "proposal")
+        self.assertEqual([(event["title"], event["start"]) for event in routed["result"]["data"]["events"]], [
+            ("Back to School", "2027-09-01"),
+            ("Family Open House", "2027-09-02"),
+        ])
+
+    def test_school_schedule_ocr_incomplete_month_name_rows_require_clarification(self):
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create calendar events from this school schedule.", USER,
+            source_text="March 9, 2027 | Science Fair Open House\nMarch 11, 2027")
+
+        self.assertEqual(routed["state"], "clarification")
+        self.assertIn("date entries", routed["result"]["message"])
+
+    def test_six_rejects_oversized_inference_images_at_the_api_boundary(self):
+        fixture = Path(__file__).parent / "fixtures" / "six" / "printed-school-schedule.png"
+        with self.assertRaises(assistant.DomainError):
+            assistant.decode_attachment({
+                "attachment": base64.b64encode(fixture.read_bytes()).decode("ascii"),
+                "fileType": "image/png",
+            })
+
+    @unittest.skipUnless(shutil.which("tesseract"), "requires optional local OCR tools")
+    def test_local_ocr_of_browser_sized_schedule_proposes_all_dates_deterministically(self):
+        fixture = Path(__file__).parent / "fixtures" / "six" / "printed-school-schedule-640.jpg"
+        encoded = base64.b64encode(fixture.read_bytes()).decode("ascii")
+        source_text, image = assistant.decode_attachment({"attachment": encoded, "fileType": "image/jpeg"})
+
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create events from this school schedule.", USER, image=image, source_text=source_text)
+
+        self.assertEqual(routed["processingMode"], "deterministic")
+        self.assertEqual([(event["title"], event["start"]) for event in routed["result"]["data"]["events"]], [
+            ("Science Fair Open House", "2027-03-09"),
+            ("Grade 5 Field Trip", "2027-03-11"),
+            ("Spring Music Night", "2027-03-15"),
+        ])
 
     def test_confirmed_event_batch_is_saved_together(self):
         routed = assistant.deterministic_interpret(
