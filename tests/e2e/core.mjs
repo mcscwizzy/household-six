@@ -1839,6 +1839,13 @@ for (const engine of engines) {
   await queueContext.setOffline(true);
   await queuePage.getByRole('button', { name: `Complete ${retryTitle}` }).click();
   await queuePage.getByText(/Completion is queued/).waitFor();
+  const retryOperation = await queuePage.evaluate(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, memberId)).find(operation => operation.itemId === itemId);
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id, itemId: retryItemId });
+  assert.ok(retryOperation, `${engine.name()} transient retry fixture should be queued`);
+  assert.ok(retryOperation.attempt < 3, `${engine.name()} retry fixture should have remaining attempts`);
+  const remainingRetryAttempts = 3 - retryOperation.attempt;
   let retryCount = 0;
   const retryUrl = `**/api/items/${retryItemId}/complete`;
   await queuePage.route(retryUrl, async route => {
@@ -1854,9 +1861,15 @@ for (const engine of engines) {
   }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id, itemId: retryItemId },
   { timeout: 40000 });
   await failedRetryRow.waitFor();
-  assert.equal(retryCount, 3, `${engine.name()} transient failures stop after three attempts`);
+  const exhaustedRetry = await queuePage.evaluate(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, memberId)).find(operation => operation.itemId === itemId);
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id, itemId: retryItemId });
+  assert.equal(exhaustedRetry?.attempt, 3, `${engine.name()} transient failures exhaust the three-attempt budget`);
+  assert.equal(retryCount, remainingRetryAttempts,
+    `${engine.name()} transient failures use only the attempts remaining after the initial offline request`);
   await queuePage.waitForTimeout(500);
-  assert.equal(retryCount, 3, `${engine.name()} exhausted retries do not continue in the background`);
+  assert.equal(retryCount, remainingRetryAttempts, `${engine.name()} exhausted retries do not continue in the background`);
   await failedRetryRow.getByRole('button', { name: 'Cancel queued completion' }).click();
   await queuePage.getByText('Queued completion cancelled.').waitFor();
   await queuePage.unroute(retryUrl);
