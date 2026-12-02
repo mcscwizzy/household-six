@@ -342,7 +342,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='maintenance-complete-form'?maintenanceCompleteForm(domainDraft,householdDate(me.timezone))
   :screen==='vehicles'?vehiclesView(propertyCareData,['owner','admin','adult'].includes(me.role))
   :screen==='vehicle-form'?vehicleForm(domainDraft)
-  :screen==='vehicle-service-form'?vehicleServiceForm(domainDraft?.vehicle,domainDraft?.service)
+  :screen==='vehicle-service-form'?vehicleServiceForm(domainDraft?.vehicle,domainDraft?.service,domainDraft?.serviceKind)
   :screen.startsWith('new:')?formView(screen.slice(4)):'';
 const next = shell(content);
 if (next === renderedMarkup) return;
@@ -2154,7 +2154,7 @@ app.addEventListener('click', event => {
     }
     if (action.serviceNew) {
       const vehicle = propertyCareData?.vehicles.find(row => row.id === action.serviceNew);
-      if (vehicle) openDomainForm('vehicle-service', { vehicle });
+      if (vehicle) openDomainForm('vehicle-service', { vehicle, serviceKind: action.serviceKind || '' });
     }
   }
 });

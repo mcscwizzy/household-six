@@ -922,6 +922,47 @@ for (const engine of engines) {
   await page.getByRole('button', { name: 'Save service' }).click();
   await vehicleCard.getByText('Service history (1)', { exact: true }).click();
   await vehicleCard.getByText('Tire rotation', { exact: true }).waitFor();
+  const vehicleId = await vehicleCard.locator('button[data-service-new]').first().getAttribute('data-service-new');
+  const serviceCountBeforeTireForm = (await page.request.get(`${baseURL}/api/vehicles`).then(response => response.json())).services.length;
+  await vehicleCard.getByRole('button', { name: 'Tire maintenance' }).click();
+  await page.getByRole('heading', { name: 'Record tire maintenance' }).waitFor();
+  const tireServiceType = page.getByLabel('Service type');
+  assert.equal(await tireServiceType.inputValue(), 'Tire rotation', `${engine.name()} tire form should start with an editable rotation label`);
+  const tireRecordsBeforeSave = await page.request.get(`${baseURL}/api/vehicles`).then(response => response.json());
+  assert.equal(tireRecordsBeforeSave.services.length, serviceCountBeforeTireForm,
+    `${engine.name()} opening a tire action should not create a service record`);
+  await page.getByLabel('Date performed').fill(localToday);
+  await page.getByLabel('Odometer (miles)').fill('28000');
+  await page.getByLabel('Next due odometer').fill('33000');
+  await page.getByLabel('Repeat every (miles)').fill('5000');
+  await page.getByRole('button', { name: 'Save service' }).click();
+  await page.getByText('Vehicle service saved.').waitFor();
+  await vehicleCard.getByText('Service history (2)', { exact: true }).click();
+  assert.equal(await vehicleCard.getByText('Tire rotation', { exact: true }).count(), 2,
+    `${engine.name()} dedicated tire service should be recorded in vehicle history`);
+
+  await vehicleCard.getByRole('button', { name: 'Battery maintenance' }).click();
+  await page.getByRole('heading', { name: 'Record battery maintenance' }).waitFor();
+  const batteryServiceType = page.getByLabel('Service type');
+  assert.equal(await batteryServiceType.inputValue(), 'Battery inspection', `${engine.name()} battery form should start with an editable inspection label`);
+  assert.equal(await page.getByLabel('Repeat every (months)').inputValue(), '',
+    `${engine.name()} battery action should leave the interval to the user`);
+  await page.getByLabel('Date performed').fill(localToday);
+  await page.getByLabel('Odometer (miles)').fill('28000');
+  await page.getByLabel('Repeat every (months)').fill('12');
+  await page.getByLabel('Cost ($)').fill('24.95');
+  await page.getByLabel('Notes').fill('Battery inspection at the local shop.');
+  await page.getByRole('button', { name: 'Save service' }).click();
+  await page.getByText('Vehicle service saved.').waitFor();
+  const savedVehicleData = await page.request.get(`${baseURL}/api/vehicles`).then(response => response.json());
+  const savedBattery = savedVehicleData.services.find(service => service.vehicleId === vehicleId
+    && service.serviceType === 'Battery inspection');
+  assert.ok(savedBattery, `${engine.name()} battery inspection should persist in service history`);
+  assert.equal(savedBattery.costCents, 2495, `${engine.name()} battery cost should remain exact to the cent`);
+  assert.equal(savedBattery.dueOn, `${Number(localToday.slice(0, 4)) + 1}${localToday.slice(4)}`,
+    `${engine.name()} battery reminder date should use the adult-entered 12-month interval`);
+  await vehicleCard.getByText('Service history (3)', { exact: true }).click();
+  await vehicleCard.getByText('Battery inspection', { exact: true }).waitFor();
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

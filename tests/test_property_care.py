@@ -115,6 +115,38 @@ class PropertyCareTest(unittest.TestCase):
             self.care.write(self.engine, self.actor(), "vehicle.service.create", None,
                 self.mutation(7, vehicleId=vehicle["id"], serviceType="Battery", performedOn="2026-11-26",
                               odometer=27000, costCents=0))
+        current = self.care.load(self.engine, self.actor())["vehicles"][0]
+        self.care.write(self.engine, self.actor(), "vehicle.update", vehicle["id"],
+            self.mutation(20, expectedVersion=current["version"], make="Toyota", model="Prius", year=2022,
+                          fuel="hybrid", odometer=33000, nickname="Blue car"))
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT title,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""",
+                (f"vehicle.service.mileage:{service['id']}",)).mappings().one()
+        self.assertEqual(reminder["title"], "Mileage service due: Blue car: Tire rotation")
+        self.assertEqual(reminder["state"], "active")
+
+    def test_battery_inspection_uses_user_selected_date_interval_and_adult_reminder(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
+        vehicle = self.care.write(self.engine, self.actor(), "vehicle.create", None,
+            self.mutation(18, make="Toyota", model="Corolla", year=2016, fuel="gasoline",
+                          odometer=70000, nickname="Family sedan"))[1]
+        service = self.care.write(self.engine, self.actor(), "vehicle.service.create", None,
+            self.mutation(19, vehicleId=vehicle["id"], serviceType="Battery inspection",
+                          performedOn="2026-12-02", odometer=70000, intervalMonths=12,
+                          costCents=2495, notes="Tested by local shop"))[1]
+
+        self.assertEqual(service["dueOn"], "2027-12-02")
+        self.assertEqual((service["intervalMonths"], service["costCents"]), (12, 2495))
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT title,due_at,member_ids,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""",
+                (f"vehicle.service.date:{service['id']}",)).mappings().one()
+        self.assertEqual(reminder["title"], "Service due: Family sedan: Battery inspection")
+        self.assertEqual(reminder["due_at"], "2027-12-02T15:00:00+00:00")
+        self.assertEqual(reminder["member_ids"], '["owner"]')
+        self.assertEqual(reminder["state"], "active")
 
     def test_one_time_completion_is_durable_and_idempotent_after_schedule_closes(self):
         schedule = self.care.write(self.engine, self.actor(), "maintenance.create", None,
