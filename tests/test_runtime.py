@@ -2,6 +2,7 @@
 import http.cookiejar
 import json
 import os
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -74,6 +75,35 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("no-store", response.headers["Cache-Control"])
             raw = response.read()
             return response.status, json.loads(raw) if raw else None
+
+    def test_unauthenticated_requests_to_every_non_public_api_route_are_denied(self):
+        from app import server
+
+        public_routes = {
+            ("GET", "/api/health"),
+            ("GET", "/api/setup-state"),
+            ("GET", "/api/me"),
+            ("POST", "/api/setup"),
+            ("POST", "/api/login"),
+            ("POST", "/api/invitations/redeem"),
+        }
+        client = self.client()
+        protected = 0
+        for route in server.app.routes:
+            path_template = getattr(route, "path", "")
+            if not path_template.startswith("/api/"):
+                continue
+            methods = set(getattr(route, "methods", ()) or ()) & {"GET", "POST", "PUT", "PATCH", "DELETE"}
+            for method in methods:
+                if (method, path_template) in public_routes:
+                    continue
+                path = re.sub(r"\{[^{}]+\}", "route-audit-id", path_template)
+                data = None if method == "GET" else {}
+                status, _ = self.request(client, path, data, method=method)
+                self.assertEqual(status, 401, f"unauthenticated {method} {path_template} should be denied")
+                protected += 1
+
+        self.assertGreater(protected, 50)
 
     def test_authenticated_workflow(self):
         owner, child = self.client(), self.client()
