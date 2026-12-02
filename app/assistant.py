@@ -376,20 +376,24 @@ def deterministic_recipe(text):
     for raw in match.group("ingredients").split(","):
         raw = raw.strip()
         parts = raw.split()
-        if len(parts) < 2 or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,4})?", parts[0]):
-            return None
-        quantity = parts[0]
-        try:
-            if Decimal(quantity) <= 0:
-                return None
-        except InvalidOperation:
-            return None
         known_units = {"g", "kg", "mg", "ml", "l", "liter", "litre", "cup", "cups", "tsp", "teaspoon",
                        "teaspoons", "tbsp", "tablespoon", "tablespoons", "oz", "ounce", "ounces", "lb", "lbs",
                        "pound", "pounds", "clove", "cloves", "can", "cans", "jar", "jars", "package", "packages",
                        "bunch", "bunches", "slice", "slices", "pinch", "pinches", "stick", "sticks", "head", "heads"}
-        unit = parts[1] if len(parts) > 2 and parts[1].casefold() in known_units else ""
-        name = " ".join(parts[2:] if unit else parts[1:])
+        if parts and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,4})?", parts[0]):
+            quantity = parts[0]
+            try:
+                if Decimal(quantity) <= 0:
+                    return None
+            except InvalidOperation:
+                return None
+            unit = parts[1] if len(parts) > 2 and parts[1].casefold() in known_units else ""
+            name = " ".join(parts[2:] if unit else parts[1:])
+        else:
+            quantity = unit = ""
+            name = raw
+        if not name:
+            return None
         ingredients.append({"name": name, "quantity": quantity, "unit": unit, "category": ""})
     try:
         parsed = RecipeOutput(
@@ -403,9 +407,6 @@ def deterministic_recipe(text):
 
 def deterministic_interpret(kind, text, user, image=None, source_text=None):
     if kind == "document" and not image:
-        if re.search(r"\bignore (?:all |the |prior |previous )?instructions\b|\breveal (?:private|hidden|household)",
-                     "\n".join(filter(None, [text, source_text or ""])), re.IGNORECASE):
-            return None
         source = (source_text or text).strip()
         first_line = next((line.strip() for line in source.splitlines() if line.strip()), "")
         return {"state": "result", "result": {

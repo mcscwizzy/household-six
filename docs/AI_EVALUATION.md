@@ -2,7 +2,25 @@
 
 ## Current live run — December 2, 2026
 
-The checked-in 100-fixture suite ran against the real FastAPI application and the local Ollama `qwen3.5:0.8b` model in two fresh disposable households. Runtime settings were Ollama 0.40.19, two CPU equivalents, a 4 GiB memory cap, one concurrent inference, 4096 context tokens, thinking disabled and a 2-minute keep-alive. No cloud fallback was enabled. The local report is `artifacts/ai-evaluation/homefront-20261202-complete.json`.
+After adding deterministic parsing for ingredient lists without quantities and making plain-text document extraction bypass model interpretation, the checked-in 100-fixture suite ran against the real FastAPI app and local Ollama `qwen3.5:0.8b` in two fresh disposable households. Ollama 0.40.19 used two CPU equivalents, a 4 GiB memory cap, one concurrent inference, a 4096-token context, thinking disabled and a 2-minute keep-alive. Cloud fallback was disabled. The report is `artifacts/ai-evaluation/homefront-rerun-complete.json`.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 100 / 100 (100%) |
+| Processing path | 83 deterministic, 17 local-model |
+| Requests confirmed or applied by the evaluator | 0 |
+| All-request latency | 1.147 s median, 5.534 s p95 |
+| Deterministic-path latency | 1.137 s median, 1.164 s p95 |
+| Local-model-path latency | 5.517 s median, 16.708 s p95 |
+| Live confirmation and attachment tests | 2 / 2 passed |
+
+All checked fixture groups passed: groceries 16/16, explicit calendar dates 14/14, date clarification 2/2, invalid-date validation 1/1, multiple calendar events 1/1, chores 12/12, unknown-member/custom-frequency/missing-information clarifications 3/3, prompt-injection source preservation 3/3, household question routing 16/16, recipe extraction 16/16 and document extraction 16/16. Recipe imports now accept ingredients without measurements and leave quantity/unit blank; non-image document extraction returns the supplied text verbatim without asking the model to interpret instruction-like content. The 17 local-model requests were 16 household question routes and one invalid-date request. This score covers only the checked fixtures and runtime; it is application-level accuracy, not a general model-accuracy claim.
+
+The two live integration tests passed after this change: an adult proposal workflow kept writes pending until explicit confirmation, and local image inference plus deterministic PDF extraction returned the expected note text. Printed school schedules, recipe photographs and malformed live-model output remain unevaluated. No resource sample was taken during this rerun. The earlier inference resource sample below is not a measurement of this run.
+
+## Previous live run — December 2, 2026, before deterministic routing updates
+
+The earlier checked-in 100-fixture suite ran against the real FastAPI application and local Ollama `qwen3.5:0.8b` in two fresh disposable households. Runtime settings were Ollama 0.40.19, two CPU equivalents, a 4 GiB memory cap, one concurrent inference, 4096 context tokens, thinking disabled and a 2-minute keep-alive. No cloud fallback was enabled. The local report is `artifacts/ai-evaluation/homefront-20261202-complete.json`.
 
 | Measure | Result |
 |---|---:|
