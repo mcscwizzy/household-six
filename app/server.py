@@ -1086,6 +1086,15 @@ def chores_read(request: Request, date: str | None = None):
     return chores.load(database.engine(DB_PATH), user, date)
 
 
+@app.get("/api/chores/history")
+def chore_history_read(request: Request, date_from: str | None = None, date_to: str | None = None,
+                       status: str = "all", member: str = "", limit: int = 50, cursor: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "chores.read")
+    return chores.load_history(database.engine(DB_PATH), user, date_from=date_from, date_to=date_to,
+                               status=status, member=member, limit=limit, cursor=cursor)
+
+
 @app.get("/api/rewards")
 def rewards_read(request: Request):
     user = authorized(RequestContext(request))

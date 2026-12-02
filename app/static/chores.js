@@ -24,7 +24,33 @@ export function choreCard(item, canComplete, stepSaving = false) {
   </article>`;
 }
 
-export function choresView(data, day, today, role, legacy, renderTask, stepSaving = false, routineOrderEditing = false, domainSaving = false) {
+function choreHistorySearchView(state, members, role, today) {
+  if (role === 'display') return '';
+  const adult = ['owner', 'admin', 'adult'].includes(role);
+  const filters = state?.filters || { dateFrom: '', dateTo: '', status: 'all', member: '' };
+  const entries = state?.entries || [];
+  return `<section class="card chore-history-search" aria-labelledby="chore-history-heading">
+    <h2 id="chore-history-heading">Search completion history</h2>
+    <p class="item-detail">Filter past chore completions. Older results load in small pages.</p>
+    <form id="chore-history-search-form" class="form chore-history-filters">
+      <label class="field">From<input type="date" name="dateFrom" max="${h(today)}" value="${h(filters.dateFrom)}"></label>
+      <label class="field">Through<input type="date" name="dateTo" max="${h(today)}" value="${h(filters.dateTo)}"></label>
+      <label class="field">Status<select name="status">${[['all','All statuses'],['pending','Waiting for approval'],['approved','Completed'],['declined','Try again']].map(([value,label]) =>
+        `<option value="${value}" ${filters.status === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      ${adult ? `<label class="field">Household member<select name="member"><option value="">Everyone</option>${members.filter(member => member.role !== 'display').map(member =>
+        `<option value="${h(member.id)}" ${filters.member === member.id ? 'selected' : ''}>${h(member.display_name)}</option>`).join('')}</select></label>` : ''}
+      <button class="secondary" type="submit" ${state?.loading ? 'disabled' : ''}>${state?.loading ? 'Searching…' : 'Search history'}</button>
+    </form>
+    ${state ? entries.length ? `<div class="list" aria-live="polite">${entries.map(entry => `<div class="domain-row">
+      <strong>${h(entry.title)}</strong><p class="item-detail">${h(entry.member_name)} · ${h(entry.due_date)} · ${STATUS[entry.status] || h(entry.status)}</p>
+      ${adult && entry.status === 'pending' ? `<div class="actions"><button class="primary" data-chore-review="${h(entry.id)}" data-approve="true" aria-label="Approve chore ${h(entry.title)}">Approve</button>
+      <button class="secondary" data-chore-review="${h(entry.id)}" data-approve="false">Decline</button></div>` : ''}
+    </div>`).join('')}</div>` : '<p class="empty" aria-live="polite">No completions match these filters.</p>' : '<p class="empty">Choose filters and search to browse older completions.</p>'}
+    ${state?.nextCursor ? `<button class="secondary" data-chore-history-more="${h(state.nextCursor)}" ${state.loading ? 'disabled' : ''}>Load older records</button>` : ''}
+  </section>`;
+}
+
+export function choresView(data, day, today, role, legacy, renderTask, stepSaving = false, routineOrderEditing = false, domainSaving = false, options = {}) {
   const adult = ['owner', 'admin', 'adult'].includes(role);
   const order = data?.routineOrder?.length === Object.keys(ROUTINES).length ? data.routineOrder : Object.keys(ROUTINES);
   const times = data?.routineTimes || { morning: '08:00', anytime: '09:00', bedtime: '19:00' };
@@ -35,6 +61,7 @@ export function choresView(data, day, today, role, legacy, renderTask, stepSavin
       <div class="list">${entries.map(item => choreCard(item, role !== 'display' && day <= today, stepSaving)).join('')}</div></section>`] : [];
   });
   const history = data?.history || [];
+  const historySearch = choreHistorySearchView(options.historySearch, options.members || [], role, today);
   const calendarLabel = formatDay(day, { weekday: 'long', month: 'long', day: 'numeric' });
   return `<header class="greeting"><div><h1>Chore board</h1><p class="subtle">${h(calendarLabel)}</p></div>
       ${adult ? `<div class="actions"><button class="secondary" data-chore-order-mode>${routineOrderEditing ? 'Done ordering' : 'Reorder routines'}</button><button class="primary" data-domain-open="chore">New chore</button></div>` : ''}</header>
@@ -52,6 +79,7 @@ export function choresView(data, day, today, role, legacy, renderTask, stepSavin
         <div><strong>${h(template.title)}</strong><div class="item-detail">${h(template.repeat)} · ${h(template.start_date)}</div></div>
         <button class="text-button" data-chore-edit="${h(template.id)}" aria-label="Edit chore ${h(template.title)}">Edit</button>
       </div>`).join('')}</div></details>` : ''}
+    ${historySearch}
     ${history.length ? `<details class="card domain-details" ${adult && history.some(entry => entry.status === 'pending') ? 'open' : ''}>
       <summary>Completion history</summary>
       <div class="list">${history.map(entry => `<div class="domain-row">

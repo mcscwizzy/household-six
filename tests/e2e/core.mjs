@@ -609,6 +609,30 @@ for (const engine of engines) {
   await childPage.getByText('Sent for approval.').waitFor();
   await page.getByRole('button', { name: `Approve chore ${choreName}` }).click();
   await page.getByText('Chore reviewed.').waitFor();
+  const choreToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+  const choreMemberId = (await page.request.get(`${baseURL}/api/members`).then(response => response.json()))
+    .members.find(member => member.display_name === `Child ${engine.name()}`).id;
+  const choreHistoryResponse = await page.request.get(`${baseURL}/api/chores/history?date_from=${choreToday}&date_to=${choreToday}&status=approved&member=${encodeURIComponent(choreMemberId)}&limit=5`);
+  assert.equal(choreHistoryResponse.status(), 200, `${engine.name()} owner should query filtered completion history`);
+  const choreHistoryData = await choreHistoryResponse.json();
+  assert.ok(choreHistoryData.entries.some(entry => entry.title === choreName && entry.status === 'approved'),
+    `${engine.name()} history endpoint should return the matching household completion`);
+  await page.getByLabel('From').fill(choreToday);
+  await page.getByLabel('Through').fill(choreToday);
+  await page.getByLabel('Status').selectOption('approved');
+  await page.getByLabel('Household member').selectOption({ label: `Child ${engine.name()}` });
+  await page.getByRole('button', { name: 'Search history' }).click();
+  await page.locator('.chore-history-search').getByText(choreName, { exact: true }).waitFor();
+  assert.equal(await page.locator('.chore-history-search .domain-row').count(), 1,
+    `${engine.name()} filtered history should show only the matching completion`);
+  assert.equal(await childPage.locator('select[name="member"]').count(), 0,
+    `${engine.name()} child view should not offer a cross-member history selector`);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} populated chore history should fit at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-chores.png`, fullPage: true });
   screenshots.push(`${engine.name()}-chores.png`);
 
@@ -893,8 +917,15 @@ for (const engine of engines) {
   await page.getByText('Maintenance completion saved.').waitFor();
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-      `${engine.name()} maintenance overflow at ${width}px`);
+    const layout = await page.evaluate(() => {
+      const outside = Array.from(document.querySelectorAll('body *')).map(element => {
+        const rect = element.getBoundingClientRect();
+        return { tag: element.tagName, className: String(element.className || '').slice(0, 80), right: Math.round(rect.right) };
+      }).filter(item => item.right > innerWidth + 1).sort((a, b) => b.right - a.right).slice(0, 5);
+      return { viewport: innerWidth, document: document.documentElement.scrollWidth, outside };
+    });
+    assert.ok(layout.document <= layout.viewport,
+      `${engine.name()} maintenance overflow at ${width}px: ${JSON.stringify(layout)}`);
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-maintenance.png`, fullPage: true });

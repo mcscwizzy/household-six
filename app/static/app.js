@@ -42,6 +42,7 @@ let calendarOccurrence = null;
 let calendarAllDay = false;
 let choreData = null;
 let choreDay = null;
+let choreHistorySearch = null;
 let rewardData = null;
 let domainDraft = null;
 let domainSaving = false;
@@ -162,6 +163,7 @@ function resetPrivateViews() {
   groceryList = 'default';
   choreData = null;
   choreDay = null;
+  choreHistorySearch = null;
   rewardData = null;
   domainDraft = null;
   calendarData = null;
@@ -319,7 +321,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   renderedScreen = screen;
   let content=screen==='today'?dashboardView(dashboardData, me.household, canCreateKind('task'),
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
-  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving)
+  :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving, {historySearch:choreHistorySearch,members})
   :screen==='chore-form'?choreForm(domainDraft, members, householdDate(me.timezone))
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData,members,domainSaving):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
@@ -504,6 +506,52 @@ async function invitationClaimSubmit(event){
     await recoverInterruptedQueue(me.householdId,me.id).catch(()=>{});await loadData();startLive();
   }catch(err){error=err.message||'Invitation could not be accepted.';renderAuth(false)}
 }
+
+async function searchChoreHistory(filters, cursor = null, append = false) {
+  if (!me || screen !== 'tasks' || choreHistorySearch?.loading) return;
+  const memberId = me.id;
+  const query = new URLSearchParams({
+    status: filters.status || 'all',
+    member: filters.member || '',
+    limit: '50',
+  });
+  if (filters.dateFrom) query.set('date_from', filters.dateFrom);
+  if (filters.dateTo) query.set('date_to', filters.dateTo);
+  if (cursor) query.set('cursor', cursor);
+  const previous = choreHistorySearch;
+  choreHistorySearch = { filters, entries: append ? previous?.entries || [] : [], nextCursor: append ? previous?.nextCursor || null : null, loading: true };
+  error = '';
+  render();
+  try {
+    const response = await api(`/api/chores/history?${query}`);
+    if (response.status === 401) return expireLocalSession();
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'Chore history could not be loaded.');
+    if (!me || me.id !== memberId || screen !== 'tasks') return;
+    const entries = append && previous ? [...previous.entries, ...data.entries] : data.entries;
+    choreHistorySearch = { filters, entries, nextCursor: data.nextCursor, loading: false };
+    render();
+  } catch (err) {
+    if (!me || me.id !== memberId || screen !== 'tasks') return;
+    choreHistorySearch = { filters, entries: append ? previous?.entries || [] : [], nextCursor: append ? previous?.nextCursor || null : null, loading: false };
+    error = err.message || 'Chore history could not be loaded.';
+    render();
+  }
+}
+
+app.addEventListener('submit', event => {
+  const form = event.target;
+  if (form.id !== 'chore-history-search-form') return;
+  event.preventDefault();
+  const fields = new FormData(form);
+  void searchChoreHistory({
+    dateFrom: String(fields.get('dateFrom') || ''),
+    dateTo: String(fields.get('dateTo') || ''),
+    status: String(fields.get('status') || 'all'),
+    member: ['owner', 'admin', 'adult'].includes(me?.role) ? String(fields.get('member') || '') : '',
+  });
+});
+
 async function loadData({ background = false } = {}) {
   if (!me) return;
   const memberId = me.id;
@@ -933,6 +981,10 @@ app.addEventListener('click', event => {
     }
     return;
   }
+  if (controls.choreHistoryMore) {
+    void searchChoreHistory(choreHistorySearch?.filters || {}, controls.choreHistoryMore, true);
+    return;
+  }
   if (controls.choreStep) {
     choreDay = controls.choreStep === '0' ? householdDate(me.timezone) : shiftDay(choreDay, Number(controls.choreStep));
     void loadData();
@@ -971,7 +1023,8 @@ app.addEventListener('click', event => {
       selected.approvalRequired ? 'Sent for approval.' : 'Chore completed.');
   }
   if (controls.choreReview) {
-    const selected = choreData.history.find(entry => entry.id === controls.choreReview);
+    const selected = choreData?.history.find(entry => entry.id === controls.choreReview)
+      || choreHistorySearch?.entries.find(entry => entry.id === controls.choreReview);
     if (selected) void saveDomain(`/api/chores/occurrences/${enc(selected.id)}/review`, 'POST',
       { expectedVersion: selected.version, approved: controls.approve === 'true' }, 'Chore reviewed.');
   }

@@ -143,6 +143,78 @@ def load(database, user, day_value=None):
     return load_dates(database, user, [day], include_history=True)
 
 
+def load_history(database, user, *, date_from=None, date_to=None, status="all", member="", limit=50, cursor=None):
+    """Return household-scoped completion history with stable, bounded keyset paging."""
+    household, actor = user["household_id"], user["id"]
+    lower = parse_date(date_from).isoformat() if date_from else None
+    upper = parse_date(date_to).isoformat() if date_to else None
+    if lower and upper and lower > upper:
+        raise DomainError(422, "Choose a valid completion date range.")
+    if status not in {"all", "pending", "approved", "declined"}:
+        raise DomainError(422, "Choose a valid completion status.")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise DomainError(422, "Choose a history page size from 1 to 100.")
+
+    before_date = before_id = None
+    if cursor is not None:
+        if not isinstance(cursor, str) or ":" not in cursor:
+            raise DomainError(422, "Choose a valid history page cursor.")
+        before_date, before_id = cursor.split(":", 1)
+        before_date = parse_date(before_date).isoformat()
+        try:
+            parsed_id = uuid.UUID(before_id)
+        except (ValueError, AttributeError, TypeError):
+            raise DomainError(422, "Choose a valid history page cursor.") from None
+        if str(parsed_id) != before_id.lower():
+            raise DomainError(422, "Choose a valid history page cursor.")
+        before_id = str(parsed_id)
+
+    child = user["role"] == "child"
+    display = user["role"] == "display"
+    if child:
+        if member not in ("", actor):
+            raise DomainError(403, "Chore history is limited to your own completions.")
+        selected_member = actor
+    elif member:
+        selected_member = member
+    else:
+        selected_member = None
+
+    if display:
+        return {"entries": [], "nextCursor": None}
+
+    clauses = ["c.household_id=:h"]
+    parameters = {"h": household, "limit": limit + 1}
+    if lower:
+        clauses.append("c.due_date>=:date_from")
+        parameters["date_from"] = lower
+    if upper:
+        clauses.append("c.due_date<=:date_to")
+        parameters["date_to"] = upper
+    if status != "all":
+        clauses.append("c.status=:status")
+        parameters["status"] = status
+    if selected_member:
+        clauses.append("c.beneficiary=:member")
+        parameters["member"] = selected_member
+    if before_date:
+        clauses.append("(c.due_date<:before_date OR (c.due_date=:before_date AND c.id<:before_id))")
+        parameters.update(before_date=before_date, before_id=before_id)
+    where = " AND ".join(clauses)
+    with database.connect() as connection:
+        if member and not child:
+            exists = row(connection, "SELECT id FROM users WHERE id=:member AND household_id=:h",
+                         member=member, h=household)
+            if not exists:
+                raise DomainError(422, "Choose a household member.")
+        records = statement(connection, HISTORY + f" AND {where} ORDER BY c.due_date DESC,c.id DESC LIMIT :limit",
+                            **parameters).mappings().all()
+    has_more = len(records) > limit
+    entries = [dict(record) for record in records[:limit]]
+    next_cursor = f"{entries[-1]['due_date']}:{entries[-1]['id']}" if has_more and entries else None
+    return {"entries": entries, "nextCursor": next_cursor}
+
+
 def load_dates(database, user, days, *, include_history=False):
     household, actor = user["household_id"], user["id"]
     child = user["role"] == "child"

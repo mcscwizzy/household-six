@@ -696,6 +696,16 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(write(child, child_auth, approval, {"approved": True, "expectedVersion": done["version"]})[0], 403)
         self.assertEqual(write(owner, owner_auth, approval, {"approved": True, "expectedVersion": done["version"]})[1]["status"], "approved")
         self.assertEqual(write(owner, owner_auth, approval, {"approved": True, "expectedVersion": done["version"]})[0], 409)
+        from urllib.parse import urlencode
+        history_query = urlencode({"date_from": date, "date_to": date, "status": "approved",
+                                   "member": member["id"], "limit": 1})
+        history_status, history = self.request(owner, f"/api/chores/history?{history_query}")
+        self.assertEqual(history_status, 200)
+        self.assertEqual([(entry["id"], entry["beneficiary"], entry["status"])
+                          for entry in history["entries"]], [(done["id"], member["id"], "approved")])
+        own_history = self.request(child, "/api/chores/history?status=approved")[1]
+        self.assertEqual({entry["beneficiary"] for entry in own_history["entries"]}, {member["id"]})
+        self.assertEqual(self.request(child, f"/api/chores/history?member=owner")[0], 403)
         status, reward = write(owner, owner_auth, "/api/rewards", {"title": "Choose a movie", "points": 5})
         self.assertEqual(status, 201)
         status, request = write(child, child_auth, f"/api/rewards/{reward['id']}/request", {"expectedVersion": 1})

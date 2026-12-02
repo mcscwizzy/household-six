@@ -47,6 +47,64 @@ class ChoreChecklistTest(unittest.TestCase):
             suffix, title="Tidy room", start="2026-12-01", repeat="once", routine="anytime",
             assignees=[member], points=2, checklist=checklist or []))[1]
 
+    def test_history_search_filters_and_uses_stable_keyset_pages(self):
+        chore = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
+            80, title="Daily reading", start="2026-12-01", repeat="daily", routine="anytime",
+            assignees=["child"], points=1, approvalRequired=True, checklist=[]))[1]
+        first = self.chores.write(self.engine, self.actor("child"), "chore.complete", chore["id"], self.mutation(
+            81, expectedVersion=1, date="2026-12-01", assignedTo="child", expectedScheduleVersion=1))[1]
+        self.chores.write(self.engine, self.actor(), "chore.review", first["id"], self.mutation(
+            82, expectedVersion=first["version"], approved=True))
+        self.chores.write(self.engine, self.actor("child"), "chore.complete", chore["id"], self.mutation(
+            83, expectedVersion=1, date="2026-12-02", assignedTo="child", expectedScheduleVersion=1))
+
+        page = self.chores.load_history(self.engine, self.actor(), date_from="2026-12-01", date_to="2026-12-02",
+                                        status="all", member="child", limit=1)
+        older = self.chores.load_history(self.engine, self.actor(), date_from="2026-12-01", date_to="2026-12-02",
+                                         status="all", member="child", limit=1, cursor=page["nextCursor"])
+        approved = self.chores.load_history(self.engine, self.actor(), status="approved", limit=10)
+
+        self.assertEqual([(row["due_date"], row["status"]) for row in page["entries"]],
+                         [("2026-12-02", "pending")])
+        self.assertIsNotNone(page["nextCursor"])
+        self.assertEqual([(row["due_date"], row["status"]) for row in older["entries"]],
+                         [("2026-12-01", "approved")])
+        self.assertIsNone(older["nextCursor"])
+        self.assertEqual([row["status"] for row in approved["entries"]], ["approved"])
+
+    def test_history_search_is_scoped_for_children_display_and_other_households(self):
+        chore = self.chores.write(self.engine, self.actor(), "chore.create", None, self.mutation(
+            84, title="Read together", start="2026-12-01", repeat="once", routine="anytime",
+            assignees=["child"], points=1, approvalRequired=False, checklist=[]))[1]
+        self.chores.write(self.engine, self.actor("child"), "chore.complete", chore["id"], self.mutation(
+            85, expectedVersion=1, date="2026-12-01", assignedTo="child", expectedScheduleVersion=1))
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('display','home','display','unused','Display','display')""")
+
+        child = self.chores.load_history(self.engine, self.actor("child"))
+        foreign = self.chores.load_history(self.engine, self.actor("foreign"))
+        display = self.chores.load_history(self.engine, self.actor("display"))
+
+        self.assertEqual([row["beneficiary"] for row in child["entries"]], ["child"])
+        self.assertEqual(foreign["entries"], [])
+        self.assertEqual(display["entries"], [])
+        with self.assertRaises(self.chores.DomainError) as other_member:
+            self.chores.load_history(self.engine, self.actor("child"), member="owner")
+        self.assertEqual(other_member.exception.status, 403)
+
+    def test_history_search_rejects_invalid_filter_values_and_cursor_pairs(self):
+        invalid_filters = (
+            {"date_from": "2026-02-30"}, {"date_to": "not-a-date"},
+            {"date_from": "2026-12-03", "date_to": "2026-12-01"},
+            {"status": "open"}, {"limit": 0}, {"limit": 101},
+            {"cursor": "2026-12-01"}, {"cursor": "2026-12-01:not-a-uuid"},
+        )
+        for values in invalid_filters:
+            with self.subTest(values=values), self.assertRaises(self.chores.DomainError) as invalid:
+                self.chores.load_history(self.engine, self.actor(), **values)
+            self.assertEqual(invalid.exception.status, 422)
+
     def test_routine_order_defaults_and_saves_per_household(self):
         default = self.chores.load(self.engine, self.actor())
         other = self.chores.load(self.engine, self.actor("foreign"))
