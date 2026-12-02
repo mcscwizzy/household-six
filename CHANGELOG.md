@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added versioned per-member Today dashboard section ordering. Accessible up/down controls reorder the full allowlisted set, preferences persist across devices, and the responsive dashboard follows the saved order. Migration 044 preserves existing visibility and version data; HTTP and Chromium/WebKit tests cover validation, migration, save/reload, defaults and role scope.
+
 - Corrected the desktop navigation grid so the main screen begins below the top bar instead of after the full-height side rail. Added browser assertions at 768, 1024 and 1440 px.
 
 - Tightened public ICS fetches to a five-second wall-clock deadline including DNS, rejected reserved IPv4 translation prefixes, and serialized manual and scheduled reconciliation. Added a profile-scoped offline replay follow-up when an account switch occurs during a pending request, and disabled all subscription controls while one request is active.
