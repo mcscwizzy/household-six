@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Stabilized the offline lost-response browser regression by waiting for the replay response and checking the captured server receipt. The complete Chromium/WebKit suite passed with 62 screenshots; CI run #30 passed all five jobs.
+- Stabilized the offline lost-response browser regression by waiting for the replay response and checking the captured server receipt. The complete Chromium/WebKit suite passed with 62 screenshots; CI run #34 passed all five jobs.
 
 - Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed. Chromium and WebKit cover the populated search at all seven required viewport widths.
 
@@ -25,7 +25,7 @@
 
 - Added live HTTP coverage for foreign-household collection reads and identified writes across calendar, inventory, maintenance, vehicles, budget and emergency records, and direct document/photo file denial. This narrows the remaining authorization gap; it does not replace a full endpoint-by-endpoint audit.
 
-- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. GitHub Actions run #30 on `87fe9e7` passed all five jobs: unit/static checks and dependency audit, Compose integration, Chromium/WebKit browser tests, and CodeQL for Python and JavaScript.
+- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. GitHub Actions run #34 on `9f25a25` passed all five jobs: unit/static checks and dependency audit, Compose integration, Chromium/WebKit browser tests, and CodeQL for Python and JavaScript.
 
 - Hardened offline chore and shopping completion synchronization. IndexedDB rows are household/member scoped and keep a stable operation UUID, expected version and minimal retry state. Authenticated startup/login recovers interrupted attempts; replay checks both `/api/me` identity fields, 401 waits for the same profile, transient failures stop after three tries, and conflicts remain reviewable until cancelled. The queue UI now refreshes on status changes. Chromium and WebKit cover scope isolation, cancellation, ambiguous committed-response replay, reload recovery, 401 reauthentication, stale conflicts and bounded retries.
 
