@@ -826,7 +826,10 @@ def deterministic_interpret(kind, text, user, image=None, source_text=None):
     if kind == "maintenance":
         return deterministic_maintenance(text, user)
     if kind == "calendar":
-        return deterministic_calendar(text, user, source_text)
+        routed = deterministic_calendar(text, user, source_text)
+        if routed or image is None:
+            return routed
+        return clarification("I couldn't read the schedule dates reliably. Please upload a clearer image or enter the exact event dates.")
     if kind == "chore":
         return deterministic_chore(text, user)
     if kind == "recipe":

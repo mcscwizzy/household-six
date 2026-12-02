@@ -401,6 +401,35 @@ March 15, 2027 | Spring Music Night"""
             with engine.connect() as connection:
                 self.assertEqual(connection.exec_driver_sql("SELECT COUNT(*) FROM items").scalar_one(), 0)
 
+    def test_calendar_image_with_unreadable_dates_never_uses_vision_inference(self):
+        class VisionModelThatInventsDates:
+            def generate(self, *_args, **_kwargs):
+                return json.dumps({"events": [
+                    {"title": "Science Fair Open House", "date": "2027-03-08", "start_time": "", "end_time": ""},
+                    {"title": "Grade 5 Field Trip", "date": "2027-03-10", "start_time": "", "end_time": ""},
+                    {"title": "Spring Music Night", "date": "2027-03-14", "start_time": "", "end_time": ""},
+                ]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "household.sqlite3")
+            database.migrate(path)
+            engine = database.engine(path)
+            with engine.begin() as connection:
+                statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
+                    VALUES('schedule-image','home','owner','calendar','queued',:payload,datetime('now','+1 day'))""",
+                          payload=json.dumps({"text": "Create events from this school schedule.",
+                                              "source_text": "", "image": "dGVzdA=="}))
+
+            self.assertTrue(assistant.run_once(engine, VisionModelThatInventsDates()))
+            job = assistant.list_jobs(engine, {**USER, "id": "owner", "household_id": "home"})["jobs"][0]
+            self.assertEqual(job["state"], "clarification")
+            self.assertEqual(job["result"]["processingMode"], "deterministic")
+            with engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("SELECT COUNT(*) FROM calendar_events").scalar_one(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
