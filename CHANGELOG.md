@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed.
+- Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed. Chromium and WebKit cover the populated search at all seven required viewport widths.
 
 - Added bounded, household-scoped adult history searches for home-maintenance completions and vehicle services, with date, category/asset or vehicle/service-name filters and older-page loading.
 - Rehearsed the current schema-42 backup with the local Compose image. A separately named empty volume restored successfully, passed SQLite integrity and Alembic revision checks, verified the document and photo-original/thumbnail hashes and allowlisted configuration, and passed the existing authenticated persistence smoke through the restored app. The disposable project and volumes were removed; this does not establish physical NAS recovery.
