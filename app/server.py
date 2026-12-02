@@ -324,7 +324,7 @@ class RequestContext:
 
     def user_json(self, user):
         parent_user_id = user["parent_user_id"] if "parent_user_id" in user.keys() else None
-        return {"id": user["id"], "username": user["username"], "displayName": user["display_name"],
+        return {"id": user["id"], "householdId": user["household_id"], "username": user["username"], "displayName": user["display_name"],
                 "role": user["role"], "color": user["color"], "avatar": user["avatar_key"],
                 "household": user["household_name"], "timezone": user["timezone"],
                 "managedProfile": bool(user["managed_profile"]),
@@ -1615,7 +1615,7 @@ app.add_api_route("/api/dashboard/display-preferences", write_api, methods=["PUT
 
 
 STATIC_TYPES = {
-    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript", "photos.js": "text/javascript", "notifications.js": "text/javascript",
+    "index.html": "text/html", "app.js": "text/javascript", "offline.js": "text/javascript", "trusted-offline.js": "text/javascript", "budget.js": "text/javascript", "devotional.js": "text/javascript", "emergency.js": "text/javascript", "documents.js": "text/javascript", "photos.js": "text/javascript", "notifications.js": "text/javascript",
     "shopping.js": "text/javascript", "html.js": "text/javascript",
     "chores.js": "text/javascript", "rewards.js": "text/javascript", "meals.js": "text/javascript", "six.js": "text/javascript", "members-life.js": "text/javascript", "announcements.js": "text/javascript", "inventory.js": "text/javascript", "barcode.js": "text/javascript", "property-care.js": "text/javascript", "calendar.js": "text/javascript", "dashboard.js": "text/javascript", "dates.js": "text/javascript", "style.css": "text/css",
     "manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript",

@@ -19,6 +19,8 @@ import { emergencyView } from './emergency.js';
 import { documentsView } from './documents.js';
 import { notificationsView } from './notifications.js';
 import { createThumbnail, photosView, startPhotoSlideshow } from './photos.js';
+import { clearSnapshotForDifferentIdentity, clearTrustedSnapshot, saveTrustedSnapshot,
+  trustedSnapshotInfo, unlockTrustedSnapshot } from './trusted-offline.js';
 const $=s=>document.querySelector(s);const app=$('#app');
 const SIGNED_OUT = 'hs-explicit-signout';
 const documentUploadRequests = new WeakMap();
@@ -89,6 +91,11 @@ let choreStepSaving = false;
 let routineOrderEditing = false;
 let settingsLoading = false;
 let settingsLoadFailed = false;
+let trustedOfflineInfo = null;
+let offlineSnapshot = null;
+let offlineVaultMode = false;
+let offlineUnlockError = '';
+let offlineLockTimer = null;
 let queuedOperations = [];
 let queuePanelOpen = false;
 const queueOperationsInFlight = new Set();
@@ -162,7 +169,7 @@ function resetPrivateViews() {
   loadSequence++;
 }
 
-async function expireLocalSession(){const expiredId=me?.id;if(expiredId)try{await clearQueued(expiredId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';if(live){live.close();live=null}renderAuth(false)}
+async function expireLocalSession(){const expiredId=me?.id;if(expiredId)try{await clearQueued(expiredId)}catch{}try{await clearTrustedSnapshot()}catch{}clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';if(live){live.close();live=null}renderAuth(false)}
 clearLegacyCaches();
 function changedFromDefault(form) {
   return Array.from(form.elements).some(element => {
@@ -255,6 +262,11 @@ function memberView() {
   const addMember = admin ? `<section class="card form"><h2>Add a member with sign-in</h2><form id="member-form" class="form"><label class="field">Name<input name="displayName" required></label><label class="field">Username<input name="username" minlength="3" required></label><label class="field">Role<select name="role">${(me.role === 'owner' ? ['admin', 'adult', 'child', 'display'] : ['adult', 'child', 'display']).map(role => `<option value="${role}">${role === 'admin' ? 'Administrator' : role === 'child' ? 'Child with sign-in' : role === 'display' ? 'Read-only display' : 'Adult'}</option>`).join('')}</select></label><label class="field">Member color<select name="color"><option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option><option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option></select></label><label class="field">Password (12+ characters)<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><button class="primary">Add household member</button></form></section>` : '';
   return `<div class="greeting"><div><div class="eyebrow">Household profiles</div><h1>Members</h1><div class="subtle">Profiles stay inside this household.</div></div></div>${parentSwitch}<div class="list">${cards || '<p class="empty">No household members found.</p>'}</div>${parentPin}${managedChild}${invites}${addMember}`;
 }
+function offlineAccessSettings(){
+  if(me.role==='display')return `<section class="card form"><h2>Trusted-device offline access</h2><p class="item-detail">Read-only display profiles cannot enroll for offline household access.</p></section>`;
+  const status=trustedOfflineInfo?`<p class="item-detail">This personal device can unlock an encrypted household snapshot.</p><p class="item-detail">Expires ${esc(new Date(trustedOfflineInfo.expiresAt).toLocaleString())}.</p><button class="secondary" type="button" data-action="forget-offline">Forget encrypted offline data</button>`:`<p class="item-detail">Offline household records are off in this browser.</p>`;
+  return `<section class="card form"><h2>Trusted-device offline access</h2>${status}<p class="item-detail">Opt in only on a personal device. The encrypted snapshot includes shopping lists, calendar events, chores, and planned meals for offline viewing. Financial records, emergency information, medical notes, private documents, photos, and recipes are never included. Your offline passphrase is kept only in memory while you enroll or unlock.</p><form id="offline-vault-form" class="form"><label class="checkbox-field"><input type="checkbox" name="personalDevice" required> This is my personal device, and I understand its browser storage can be read by someone with full access to an unlocked device.</label><label class="field">Offline passphrase<input type="password" name="passphrase" minlength="12" maxlength="200" autocomplete="new-password" required><span class="item-detail">Use at least 12 characters. You will need it each time you unlock.</span></label><label class="field">Confirm offline passphrase<input type="password" name="passphraseConfirm" minlength="12" maxlength="200" autocomplete="new-password" required></label><label class="field">Keep the snapshot for<select name="expiryDays"><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></label><button class="primary">Save offline access</button></form><p class="item-detail">Offline snapshots do not sign you into the server and cannot make changes. Server-side session revocation or account disabling takes effect in this browser when it reconnects.</p></section>`;
+}
 function settingsView(){
   if(settingsLoading)return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1></div></div><section class="card" role="status">Loading current household settings…</section>`;
   if(settingsLoadFailed)return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1></div></div><section class="card"><p>Current settings could not be loaded, so edits are paused.</p><button class="secondary" type="button" data-settings-retry>Retry</button></section>`;
@@ -271,9 +283,9 @@ function settingsView(){
     <fieldset class="form"><legend>Display hours</legend><div class="form-grid"><label class="field">Start<input type="time" name="displayStart" value="${esc(display.displayStart||'')}"></label><label class="field">End<input type="time" name="displayEnd" value="${esc(display.displayEnd||'')}"></label></div><p class="item-detail">Leave both blank to show the dashboard all day. Overnight ranges are supported.</p></fieldset>
     <fieldset class="form"><legend>Quiet hours</legend><div class="form-grid"><label class="field">Start<input type="time" name="quietStart" value="${esc(display.quietStart||'')}"></label><label class="field">End<input type="time" name="quietEnd" value="${esc(display.quietEnd||'')}"></label></div><p class="item-detail">Leave both blank for no quiet hours. Quiet hours show only the screensaver.</p></fieldset>
     <div class="actions"><button class="primary">Save display settings</button></div></form>`:'';
-  return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div><form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today. This preference is saved to your profile and follows you across devices.</p><fieldset class="form">${TODAY_SECTION_OPTIONS.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore all sections</button></div></form>${wallSettings}<div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`
+  return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details><form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form><button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div>${offlineAccessSettings()}<form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today. This preference is saved to your profile and follows you across devices.</p><fieldset class="form">${TODAY_SECTION_OPTIONS.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore all sections</button></div></form>${wallSettings}<div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`
 }
-function render(){if(!me){renderAuth();return}
+function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){renderAuth();return}
   if (screen === 'wall') {
     renderedScreen = 'wall';
     const next = wallView(dashboardData, announcementData, me.household, me.timezone, new Date(), wallPhotoData);
@@ -333,14 +345,149 @@ function renderAuth(setup=false){
   $('#auth-form').addEventListener('submit',authSubmit);
   $('#invite-claim-form')?.addEventListener('submit',invitationClaimSubmit);
 }
-async function authSubmit(event){event.preventDefault();const f=new FormData(event.currentTarget),setup=!!f.get('household');try{const res=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(f))});const data=await res.json();if(!res.ok)throw Error(data.error);localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive();}catch(e){error=e.message||'Could not reach your household server.';renderAuth(setup)}}
+function offlineRows(records, field='title'){
+  return records.length?`<div class="list">${records.map(record=>`<article class="card domain-row"><strong>${esc(record[field]||'')}</strong>${record.date||record.start||record.day?`<div class="item-detail">${esc(record.date||record.start||record.day)}${record.slot?' · '+esc(record.slot):''}</div>`:''}${record.quantity?`<div class="item-detail">${esc(record.quantity)}${record.category?' · '+esc(record.category):''}</div>`:''}${record.memberName?`<div class="item-detail">${esc(record.memberName)}</div>`:''}</article>`).join('')}</div>`:'<p class="empty">Nothing in this offline snapshot.</p>';
+}
+function renderOfflineUnlock(){
+  renderedMarkup=null;
+  app.innerHTML=`<main class="auth"><section class="card auth-card"><div class="auth-brand"><img src="/logo.svg" alt=""><div><h1>Unlock offline household</h1><p>Your household. Your hardware. Your data.</p></div></div>${offlineUnlockError?`<div class="notice error" role="alert">${esc(offlineUnlockError)}</div>`:''}<p class="item-detail">This personal device has one encrypted snapshot. Enter its offline passphrase to view shopping, calendar, chores, and planned meals. This does not sign you into the household server.</p><form id="offline-unlock-form" class="form"><label class="field">Offline passphrase<input type="password" name="passphrase" autocomplete="current-password" required autofocus></label><button class="primary">Unlock offline household</button></form><p class="item-detail">The snapshot expires automatically. Server-side account or session changes can be checked when this device reconnects.</p></section></main>`;
+}
+function offlineRowsFor(screenName){
+  const records=offlineSnapshot.records;
+  if(screenName==='offline-calendar')return `<div class="greeting"><div><div class="eyebrow">Offline snapshot</div><h1>Calendar</h1><div class="subtle">Read-only events for the saved 61-day window.</div></div></div>${offlineRows(records.calendar,'title')}`;
+  if(screenName==='offline-chores')return `<div class="greeting"><div><div class="eyebrow">Offline snapshot</div><h1>Chores</h1><div class="subtle">Read-only household chores and tasks.</div></div></div>${offlineRows(records.chores,'title')}`;
+  if(screenName==='offline-meals')return `<div class="greeting"><div><div class="eyebrow">Offline snapshot</div><h1>Planned meals</h1><div class="subtle">Recipes and grocery suggestions are not stored.</div></div></div>${offlineRows(records.meals,'title')}`;
+  if(screenName==='offline-shopping'){
+    const grouped=records.shoppingLists.map(list=>`<section class="card"><h2>${esc(list.name)}</h2>${offlineRows(records.shoppingItems.filter(item=>item.listId===list.id),'title')}</section>`).join('');
+    return `<div class="greeting"><div><div class="eyebrow">Offline snapshot</div><h1>Shopping lists</h1><div class="subtle">Read-only. Changes require signing in online.</div></div></div>${grouped||'<p class="empty">No shopping lists in this snapshot.</p>'}`;
+  }
+  return `<div class="greeting"><div><div class="eyebrow">Offline snapshot</div><h1>Offline household</h1><div class="subtle">${esc(offlineSnapshot.identity.household)} · ${esc(offlineSnapshot.identity.displayName)}</div></div></div><section class="card"><p>Read-only access is unlocked until ${esc(new Date(offlineSnapshot.expiresAt).toLocaleString())}.</p><p class="item-detail">Browser storage is not strong protection from someone with full access to an unlocked device. This snapshot contains only the four approved household views.</p></section><div class="more-grid">${[['offline-calendar','Calendar',records.calendar.length],['offline-chores','Chores',records.chores.length],['offline-meals','Meals',records.meals.length],['offline-shopping','Shopping',records.shoppingItems.length]].map(([id,label,count])=>`<button class="card more-tile" data-offline-screen="${id}"><span class="tile-icon">▦</span><strong>${label}</strong><span class="item-detail">${count} saved records</span></button>`).join('')}</div>`;
+}
+function renderTrustedOffline(){
+  if(!offlineSnapshot){renderOfflineUnlock();return}
+  const nav=[['offline-home','Home'],['offline-calendar','Calendar'],['offline-chores','Chores'],['offline-meals','Meals'],['offline-shopping','Shopping']];
+  const current=nav.some(([id])=>id===screen)?screen:'offline-home';
+  const buttons=nav.map(([id,label])=>`<button class="nav-item ${current===id?'active':''}" data-offline-screen="${id}">${label}</button>`).join('');
+  const side=nav.map(([id,label])=>`<button class="side-button ${current===id?'active':''}" data-offline-screen="${id}"><span>▦</span><span>${label}</span></button>`).join('');
+  const content=offlineRowsFor(current);
+  const next=`<div class="shell offline-vault-shell"><aside class="side"><div class="side-brand"><img src="/logo.svg" alt=""><span>Household Six</span></div>${side}</aside><header class="topbar"><div class="brand"><img src="/logo.svg" alt=""><span>Household Six</span></div><div class="top-actions"><span class="connection offline" aria-label="Offline snapshot, read only">Offline</span><button class="secondary" data-action="lock-offline" aria-label="Lock offline access">Lock</button></div></header><main class="main">${content}<p class="footer-note">Your household. Your hardware. Your data.</p></main><nav class="bottom-nav" aria-label="Offline household navigation">${buttons}<button class="nav-item" data-action="lock-offline">Lock</button></nav></div>`;
+  if(next!==renderedMarkup){renderedMarkup=next;app.innerHTML=next}
+}
+function clearOfflineSnapshotMemory(){if(offlineLockTimer)clearTimeout(offlineLockTimer);offlineLockTimer=null;offlineSnapshot=null;offlineVaultMode=false;offlineUnlockError='';trustedOfflineInfo=null}
+async function discardTrustedOffline(identity){
+  try{await clearTrustedSnapshot()}catch{}
+  if(identity?.id)try{await clearQueued(identity.id)}catch{}
+  clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];
+}
+function lockOfflineSnapshot(){if(offlineLockTimer)clearTimeout(offlineLockTimer);offlineLockTimer=null;offlineSnapshot=null;me=null;csrf='';screen='offline-home';offlineUnlockError='';renderTrustedOffline()}
+function extendOfflineLock(){if(!offlineVaultMode||!offlineSnapshot)return;if(offlineLockTimer)clearTimeout(offlineLockTimer);offlineLockTimer=setTimeout(lockOfflineSnapshot,15*60*1000)}
+async function trustedSessionMatches(identity){
+  try{
+    const response=await api('/api/me');
+    if(!response.ok)return response.status===401?false:null;
+    const active=await response.json().catch(()=>null);
+    return active?.user?.id===identity.id&&active.user.householdId===identity.householdId
+      &&active.user.role===identity.role;
+  }catch{return null}
+}
+async function revalidateTrustedOfflineSession(){
+  if(!offlineVaultMode||!offlineSnapshot)return;
+  if(await trustedSessionMatches(offlineSnapshot.identity)!==false)return;
+  await discardTrustedOffline(offlineSnapshot.identity);
+  error='The household session could not be verified. Sign in online to enroll offline access again.';
+  renderAuth(false);
+}
+function setOfflineSnapshot(payload,expiresAt){
+  offlineSnapshot={identity:payload.identity,records:payload.records,expiresAt};
+  me={...payload.identity};
+  offlineVaultMode=true;offlineUnlockError='';screen='offline-home';extendOfflineLock();renderTrustedOffline();
+}
+async function trustedOfflineRecords(){
+  const householdDateToday=householdDate(me.timezone);
+  const get=async path=>{const response=await api(path);if(!response.ok)throw Error('Could not prepare offline records.');return response.json()};
+  const calendarStart=shiftDay(householdDateToday,-30),calendarEnd=shiftDay(householdDateToday,31);
+  const [calendar,taskData,shoppingDefault,...choreAndMealData]=await Promise.all([
+    get(`/api/calendar?from=${encodeURIComponent(calendarStart)}&to=${encodeURIComponent(calendarEnd)}`),
+    get('/api/items?kind=task'),get('/api/shopping?list=default'),
+    ...Array.from({length:8},(_,offset)=>get(`/api/chores?date=${encodeURIComponent(shiftDay(householdDateToday,offset))}`)),
+    get(`/api/meals?date=${encodeURIComponent(householdDateToday)}`),
+    get(`/api/meals?date=${encodeURIComponent(shiftDay(householdDateToday,7))}`),
+  ]);
+  const chores=choreAndMealData.slice(0,8).flatMap(data=>data.scheduled||[]).map(item=>({
+    id:item.id,title:item.title,date:item.date,routine:item.routine,status:item.status,memberName:item.memberName||'',
+  }));
+  const mealsByDay=choreAndMealData.slice(8,10).flatMap(data=>data.meals||[]);
+  const mealMap=new Map();
+  for(const meal of mealsByDay)mealMap.set(`${meal.id}:${meal.day}`,{id:meal.id,title:meal.recipe_title||meal.title,
+    day:meal.day,slot:meal.slot});
+  const lists=shoppingDefault.lists||[{id:'default',name:'Groceries'}];
+  const shoppingResults=await Promise.all(lists.filter(list=>list.id!=='default')
+    .map(list=>get(`/api/shopping?list=${encodeURIComponent(list.id)}`)));
+  const shoppingResponses=[shoppingDefault,...shoppingResults];
+  const shoppingItems=shoppingResponses.flatMap(data=>data.items||[]).map(item=>({id:item.id,title:item.title,
+    quantity:item.quantity||'',category:item.category||'',completed:!!item.completed,
+    listId:item.shopping_list_id||'default'}));
+  const records={
+    calendar:(calendar.events||[]).filter(event=>event.title).map(event=>({id:event.id,title:event.title,
+      start:event.occurrenceStart||event.start||'',end:event.occurrenceEnd||event.end||'',
+      category:event.category||'general',calendarName:event.calendarName||event.calendar_name||''})),
+    chores:[...chores,...(taskData.items||[]).map(item=>({id:item.id,title:item.title,date:item.due_at||'',
+      status:item.completed?'done':'open'}))],
+    meals:[...mealMap.values()],
+    shoppingLists:lists.map(list=>({id:list.id,name:list.name})),
+    shoppingItems,
+  };
+  return records;
+}
+app.addEventListener('submit',async event=>{
+  const form=event.target;
+  if(form.id==='offline-unlock-form'){
+    event.preventDefault();
+    try{const unlocked=await unlockTrustedSnapshot(new FormData(form).get('passphrase'));
+      if(navigator.onLine&&await trustedSessionMatches(unlocked.payload.identity)===false){
+        await discardTrustedOffline(unlocked.payload.identity);
+        error='The household session could not be verified. Sign in online to enroll offline access again.';
+        renderAuth(false);return;
+      }
+      setOfflineSnapshot(unlocked.payload,unlocked.expiresAt);
+    }catch{offlineUnlockError='Could not unlock this offline snapshot.';renderOfflineUnlock()}
+    return;
+  }
+  if(form.id!=='offline-vault-form')return;
+  event.preventDefault();document.activeElement?.blur();
+  const fields=new FormData(form),passphrase=String(fields.get('passphrase')||'');
+  if(!fields.has('personalDevice')){error='Confirm that this is your personal device before enabling offline access.';render();return}
+  if(passphrase!==String(fields.get('passphraseConfirm')||'')){error='The offline passphrases do not match.';render();return}
+  if(!me?.householdId||me.role==='display'){error='This profile cannot enable offline access.';render();return}
+  try{
+    error='';message='Preparing the approved offline household views…';render();
+    const records=await trustedOfflineRecords();
+    const identity={id:me.id,householdId:me.householdId,role:me.role,displayName:me.displayName,
+      household:me.household,timezone:me.timezone,color:me.color,avatar:me.avatar};
+    const saved=await saveTrustedSnapshot(passphrase,identity,records,Number(fields.get('expiryDays')));
+    trustedOfflineInfo={expiresAt:saved.expiresAt};
+    message='This personal device can unlock an encrypted household snapshot.';error='';form.reset();render();
+  }catch(err){error=err.message||'Offline access could not be saved.';message='';render()}
+});
+app.addEventListener('click',async event=>{
+  const control=event.target.closest('[data-offline-screen]');
+  if(control&&offlineVaultMode&&offlineSnapshot){screen=control.dataset.offlineScreen;extendOfflineLock();renderTrustedOffline();return}
+  const action=event.target.closest('[data-action]')?.dataset.action;
+  if(action==='lock-offline'&&offlineVaultMode){lockOfflineSnapshot();return}
+  if(action==='forget-offline'&&!offlineVaultMode){
+    if(!window.confirm('Forget the encrypted offline household snapshot from this browser?'))return;
+    try{await clearTrustedSnapshot();trustedOfflineInfo=null;message='Encrypted offline data was forgotten from this browser.';error='';render()}
+    catch{error='Offline data could not be removed from this browser.';render()}
+  }
+});
+async function authSubmit(event){event.preventDefault();const f=new FormData(event.currentTarget),setup=!!f.get('household');try{const res=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(f))});const data=await res.json();if(!res.ok)throw Error(data.error);await clearSnapshotForDifferentIdentity(data.user).catch(()=>{});localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive();}catch(e){error=e.message||'Could not reach your household server.';renderAuth(setup)}}
 async function invitationClaimSubmit(event){
   event.preventDefault();
   try {
     const response=await fetch('/api/invitations/redeem',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});
     const data=await response.json();
     if(!response.ok)throw Error(data.error||'Invitation could not be accepted.');
-    localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';screen=me.role==='display'?'wall':'today';error='';
+    await clearSnapshotForDifferentIdentity(data.user).catch(()=>{});localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';screen=me.role==='display'?'wall':'today';error='';
     await loadData();startLive();
   }catch(err){error=err.message||'Invitation could not be accepted.';renderAuth(false)}
 }
@@ -441,6 +588,7 @@ async function loadData({ background = false } = {}) {
       dashboardPreferences = records.find(record => Array.isArray(record.visibleSections))
         || { visibleSections: [...TODAY_SECTIONS], version: 0 };
       wallDisplayPreferences = records.find(record => Array.isArray(record.enabledWidgets)) || null;
+      trustedOfflineInfo = await trustedSnapshotInfo().catch(() => null);
       items = [];
       settingsLoading = false;
       settingsLoadFailed = false;
@@ -1747,7 +1895,7 @@ async function submitItem(form) {
     if (previous === screen && actor === me?.id) showFormError(err instanceof TypeError ? 'Reconnect to save this record.' : err.message);
   }
 }
-app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'){clearInterval(wallSlideshowTimer);wallSlideshowTimer=null;if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})}quickOpen=false;screen=nav.dataset.nav;settingsLoading=screen==='settings';settingsLoadFailed=false;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}clearLegacyCaches();resetPrivateViews();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
+app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'){clearInterval(wallSlideshowTimer);wallSlideshowTimer=null;if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})}quickOpen=false;screen=nav.dataset.nav;settingsLoading=screen==='settings';settingsLoadFailed=false;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}try{await clearTrustedSnapshot()}catch{}clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
 
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;
@@ -1901,6 +2049,8 @@ app.addEventListener('submit', async event => {
     if (!response.ok) throw Error(data?.error || 'The account change could not be saved.');
     if (path === '/api/profiles/switch') {
       const previousName = me.displayName;
+      try { await clearTrustedSnapshot(); } catch {}
+      trustedOfflineInfo = null;
       if (live) { live.close(); live = null; }
       resetPrivateViews();
       members = [];
@@ -2189,5 +2339,7 @@ function startLive() {
 window.addEventListener('storage', event => {
   if (event.key === SIGNED_OUT && event.newValue === '1' && me) void expireLocalSession();
 });
-window.addEventListener('online',()=>{startLive();flushQueue()});window.addEventListener('offline',()=>{offline=!!me;if(me)authState='offline-authorized';if(!formHasDraft())render()});if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-(async()=>{try{const state=await fetch('/api/setup-state').then(r=>r.json());if(!state.initialized){renderAuth(true);return}if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}const r=await api('/api/me');if(!r.ok)throw Error();const d=await r.json();if(d.user){me=d.user;csrf=d.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive()}else{authState='signed-out';renderAuth(false)}}catch{me=null;members=[];items=[];offline=false;authState='signed-out';error='Household server is unavailable. Connect to your local network and sign in to continue.';renderAuth(false)}})();
+window.addEventListener('online',()=>{if(offlineVaultMode){void revalidateTrustedOfflineSession();return}startLive();flushQueue()});window.addEventListener('offline',()=>{if(offlineVaultMode)return;offline=!!me;if(me)authState='offline-authorized';if(!formHasDraft())render()});
+for(const eventName of ['pointerdown','keydown','touchstart'])window.addEventListener(eventName,extendOfflineLock,{passive:true});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+(async()=>{try{const stateResponse=await fetch('/api/setup-state');if(!stateResponse.ok)throw Error('Household server is unavailable.');const state=await stateResponse.json();if(!state.initialized){renderAuth(true);return}if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}const r=await api('/api/me');if(r.status===401){try{await clearTrustedSnapshot()}catch{}renderAuth(false);return}if(!r.ok)throw Error('Household server is unavailable.');const d=await r.json();if(d.user){await clearSnapshotForDifferentIdentity(d.user).catch(()=>{});me=d.user;csrf=d.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive()}else{authState='signed-out';renderAuth(false)}}catch(err){me=null;members=[];items=[];offline=false;authState='signed-out';if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}if(err instanceof TypeError||!navigator.onLine){trustedOfflineInfo=await trustedSnapshotInfo().catch(()=>null);if(trustedOfflineInfo){offlineVaultMode=true;offlineUnlockError='';renderTrustedOffline();return}}error='Household server is unavailable. Connect to your local network and sign in to continue.';renderAuth(false)}})();

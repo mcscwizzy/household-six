@@ -50,6 +50,18 @@ function householdPreviewPng() {
   ]);
 }
 
+async function captureOfflineScreen(page, engine, name) {
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} offline ${name} view overflows at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const filename = `${engine.name()}-offline-${name}.png`;
+  await page.screenshot({ path: `${artifactDir}/${filename}`, fullPage: true });
+  screenshots.push(filename);
+}
+
 async function initializeHousehold() {
   const response = await fetch(`${baseURL}/api/setup`, {
     method: 'POST',
@@ -658,7 +670,7 @@ for (const engine of [chromium, webkit]) {
   await scheduleForm.locator('[name=note]').fill(scheduleNote);
   await scheduleForm.locator('[name=recurrence]').selectOption('monthly');
   await scheduleForm.getByRole('button', { name: 'Save schedule' }).click();
-  const savedSchedule = page.locator('article').filter({ hasText: scheduleNote });
+  const savedSchedule = page.locator('article.domain-row').filter({ hasText: scheduleNote });
   await savedSchedule.getByText('monthly', { exact: false }).waitFor();
   page.once('dialog', dialog => dialog.accept());
   await savedSchedule.getByRole('button', { name: 'Cancel scheduled allowance for ' + scheduleChildName }).click();
@@ -1193,6 +1205,100 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Sign in' }).waitFor();
   assert.equal(await page.getByText(taskTitle).count(), 0, 'offline reload must not reveal prior member data');
   assert.equal(await page.getByText('Rolled oats').count(), 0, 'offline reload must not reveal shopping data');
+
+  await context.setOffline(false);
+  await page.reload();
+  await page.waitForFunction(() => !!document.querySelector('#auth-form, .shell'));
+  if (await page.locator('#auth-form').count()) {
+    await page.locator('#auth-form').getByLabel('Username').fill(username);
+    await page.locator('#auth-form').getByLabel('Password').fill(password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+  }
+  await page.locator('.shell').waitFor();
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=settings]:visible').click();
+  await page.getByRole('heading', { name: 'Settings' }).waitFor();
+  await page.getByText('Trusted-device offline access', { exact: true }).waitFor();
+  assert.equal(await page.locator('#offline-vault-form input[name=personalDevice]').isChecked(), false,
+    'offline records stay disabled until a personal device is explicitly enrolled');
+  const vaultPassphrase = `Local-Only-${crypto.randomUUID()}-Passphrase`;
+  await page.locator('#offline-vault-form input[name=personalDevice]').check();
+  await page.locator('#offline-vault-form input[name=passphrase]').fill(vaultPassphrase);
+  await page.locator('#offline-vault-form input[name=passphraseConfirm]').fill(vaultPassphrase);
+  const vaultSaved = page.waitForResponse(response => response.url().includes('/api/calendar?')
+    && response.url().includes('from=') && response.status() === 200);
+  await page.getByRole('button', { name: 'Save offline access' }).click();
+  await vaultSaved;
+  await page.locator('p.item-detail').filter({ hasText: 'This personal device can unlock an encrypted household snapshot.' }).waitFor();
+  const encryptedVault = await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('household-six-trusted-offline-v1', 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const read = db.transaction('vault', 'readonly').objectStore('vault').get('trusted-device');
+      read.onsuccess = () => { resolve(read.result); db.close(); };
+      read.onerror = () => reject(read.error);
+    };
+  }));
+  const encryptedVaultText = JSON.stringify(encryptedVault);
+  for (const privateValue of [taskTitle, recipeName, eventTitle, 'Rolled oats', vaultPassphrase]) {
+    assert.equal(encryptedVaultText.includes(privateValue), false,
+      'the IndexedDB vault stores ciphertext and metadata, not household records or the passphrase');
+  }
+  assert.ok(encryptedVault.expiresAt > Date.now() && encryptedVault.expiresAt <= Date.now() + 30 * 24 * 60 * 60 * 1000,
+    'the saved snapshot has a bounded expiration');
+  const activeSession = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
+  const sessions = await page.request.get(`${baseURL}/api/sessions`).then(response => response.json());
+  const currentDevice = sessions.sessions.find(session => session.current)?.id;
+  assert.ok(currentDevice, 'the enrolled online session can be identified for revocation');
+  const revoked = await page.evaluate(async ({ deviceId, csrfToken }) => {
+    const response = await fetch('/api/sessions/revoke', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ deviceId, csrf: csrfToken }) });
+    return { status: response.status, body: await response.json() };
+  }, { deviceId: currentDevice, csrfToken: activeSession.csrf });
+  assert.equal(revoked.status, 200, 'the server can revoke the enrolled session');
+  assert.equal(revoked.body.current, true, 'the test revokes the exact enrolled browser session');
+  await context.setOffline(true);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Unlock offline household' }).waitFor();
+  assert.equal(await page.getByText(taskTitle).count(), 0, 'enrolled records remain hidden before local unlock');
+  await page.getByLabel('Offline passphrase').fill('incorrect-passphrase');
+  await page.getByRole('button', { name: 'Unlock offline household' }).click();
+  await page.getByText('Could not unlock this offline snapshot.').waitFor();
+  assert.equal(await page.getByText(taskTitle).count(), 0, 'wrong passphrases reveal no cached records');
+  await page.getByLabel('Offline passphrase').fill(vaultPassphrase);
+  await page.getByRole('button', { name: 'Unlock offline household' }).click();
+  await page.getByRole('heading', { name: 'Offline household', exact: true }).waitFor();
+  await page.locator('.offline-vault-shell').waitFor();
+  await captureOfflineScreen(page, engine, 'home');
+  await page.getByRole('button', { name: 'Calendar', exact: true }).click();
+  await page.getByText(eventTitle, { exact: true }).first().waitFor();
+  await captureOfflineScreen(page, engine, 'calendar');
+  await page.getByRole('button', { name: 'Chores', exact: true }).click();
+  await page.getByText(taskTitle, { exact: true }).waitFor();
+  await captureOfflineScreen(page, engine, 'chores');
+  await page.getByRole('button', { name: 'Meals', exact: true }).click();
+  await page.getByText(recipeName, { exact: true }).waitFor();
+  await captureOfflineScreen(page, engine, 'meals');
+  await page.getByRole('button', { name: 'Shopping', exact: true }).click();
+  await page.getByText('Rolled oats', { exact: true }).first().waitFor();
+  await captureOfflineScreen(page, engine, 'shopping');
+  assert.equal(await page.locator('[data-nav=budget], [data-nav=documents], [data-nav=emergency]').count(), 0,
+    'offline navigation never exposes restricted modules');
+  await page.getByRole('button', { name: 'Lock offline access' }).click();
+  await page.getByRole('heading', { name: 'Unlock offline household' }).waitFor();
+  await captureOfflineScreen(page, engine, 'locked');
+  assert.equal(await page.getByText('Rolled oats', { exact: true }).count(), 0,
+    'locking clears the decrypted household snapshot from the screen');
+  await page.getByLabel('Offline passphrase').fill(vaultPassphrase);
+  await page.getByRole('button', { name: 'Unlock offline household' }).click();
+  await page.getByRole('heading', { name: 'Offline household', exact: true }).waitFor();
+  await context.setOffline(false);
+  await page.locator('#auth-form').waitFor();
+  await page.getByText(/household session could not be verified/i).waitFor();
+  assert.equal(await page.getByText('Rolled oats', { exact: true }).count(), 0,
+    'a revoked server session deletes the offline vault when connectivity returns');
   await browser.close();
 }
 

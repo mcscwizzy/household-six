@@ -19,6 +19,10 @@ APP_URL=http://localhost:3000 python -m app.server
 
 Visit <http://localhost:3000>. First-run setup creates the local owner. Use a unique password of at least 12 characters. For LAN use, put the app behind trusted HTTPS; do not expose the plain HTTP service to an untrusted network.
 
+## Optional offline viewing
+
+Offline household records are off by default. A signed-in member can opt in from **Settings → Trusted-device offline access** on a personal browser. Enrollment requires an explicit personal-device confirmation and a separate 12-character offline passphrase. The encrypted, read-only snapshot covers shopping, calendar, chores/tasks and planned meals, expires in 7, 14 or 30 days, and locks after 15 minutes idle. Sign-out and profile switching remove it. Reconnection checks the server session and deletes the snapshot if that session was revoked. Browser storage is not strong protection from someone with full access to an unlocked device, and server-side revocation cannot reach a device while it remains disconnected.
+
 ## Docker Compose
 
 ```sh
