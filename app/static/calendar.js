@@ -79,7 +79,7 @@ function subscriptionPanel(state, canManage) {
     const status = feed.status === 'synced' ? 'Up to date' : feed.status === 'pending'
       ? 'Waiting for first sync' : 'Needs attention';
     const safeError = SUBSCRIPTION_ERRORS[feed.safeErrorCode] || '';
-    const busy = state.busyId === feed.id;
+    const busy = !!state.busyId;
     return `<article class="calendar-subscription-item">
       <div><strong>${h(feed.name)}</strong><span class="calendar-event-calendar" style="--calendar-color:#78937D">${h(feed.calendarName)}</span></div>
       <p class="calendar-subscription-status" role="status">${h(status)}${safeError ? ` · ${h(safeError)}` : ''}</p>
@@ -98,7 +98,7 @@ function subscriptionPanel(state, canManage) {
       <label class="field">Add events to<select name="calendarId" required>
         ${(state.calendars || []).map(calendar => `<option value="${h(calendar.id)}">${h(calendar.name)}</option>`).join('')}
       </select></label>
-      <button class="secondary" ${state.saving ? 'disabled' : ''}>Add read-only feed</button>
+      <button class="secondary" ${state.saving || state.busyId ? 'disabled' : ''}>Add read-only feed</button>
     </form>
     ${cards ? `<div class="calendar-subscription-list">${cards}</div>` : '<p class="empty">No subscribed feeds yet.</p>'}
   </section>`;

@@ -1,12 +1,15 @@
 """Security boundary and additive schema for read-only calendar feeds."""
 import tempfile
+import threading
 import unittest
+import time
+from unittest.mock import patch
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import uuid
 
 from app import database
-from app.calendar_subscriptions import (MAX_FEED_BYTES, FeedFetchError, FeedResponse, create_subscription,
+from app.calendar_subscriptions import (MAX_FEED_BYTES, _ACTIVE_FETCH, FeedFetchError, FeedResponse, create_subscription,
                                         delete_subscription, fetch_feed, get_subscription_for_household,
                                         load_subscriptions, start_worker, sync_due, sync_subscription,
                                         validate_feed_url)
@@ -45,6 +48,10 @@ class FakeConnection:
 
 
 class CalendarSubscriptionTransportTest(unittest.TestCase):
+    def wait_for_fetch_slot(self):
+        self.assertTrue(_ACTIVE_FETCH.acquire(timeout=0.2), "abandoned fetch should release its bounded slot")
+        _ACTIVE_FETCH.release()
+
     def resolve(self, *addresses):
         return lambda _host: addresses
 
@@ -72,6 +79,15 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
             with self.subTest(url=url, answers=resolver("calendar.example")), self.assertRaises(FeedFetchError):
                 validate_feed_url(url, resolver=resolver)
 
+    def test_ipv4_translation_prefixes_are_rejected_for_literals_and_dns_answers(self):
+        for url, resolver in (
+            ("https://[64:ff9b::7f00:1]/feed.ics", self.resolve("8.8.8.8")),
+            ("https://calendar.example/feed.ics", self.resolve("64:ff9b::7f00:1")),
+            ("https://calendar.example/feed.ics", self.resolve("64:ff9b:1::7f00:1")),
+        ):
+            with self.subTest(url=url, addresses=resolver("calendar.example")), self.assertRaises(FeedFetchError):
+                validate_feed_url(url, resolver=resolver)
+
     def test_fetch_pins_address_and_sends_conditional_headers(self):
         response = FakeResponse(headers={"etag": '"rev-4"', "last-modified": "Tue, 01 Dec 2026 12:00:00 GMT"})
         connection = FakeConnection(response)
@@ -92,6 +108,67 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(connection.request_args[2]["If-None-Match"], '"rev-3"')
         self.assertEqual(connection.request_args[2]["If-Modified-Since"], "Mon, 30 Nov 2026 12:00:00 GMT")
         self.assertTrue(connection.closed)
+
+    def test_slow_dns_resolution_expires_at_the_fetch_deadline_before_connecting(self):
+        finished = threading.Event()
+
+        def slow_resolver(_host):
+            try:
+                time.sleep(0.15)
+                return ["8.8.8.8"]
+            finally:
+                finished.set()
+
+        created = []
+        started = time.monotonic()
+        with patch("app.calendar_subscriptions.FETCH_TIMEOUT_SECONDS", 0.02):
+            with self.assertRaises(FeedFetchError) as caught:
+                fetch_feed("https://calendar.example/feed.ics", resolver=slow_resolver,
+                           connection_factory=lambda *_args: created.append(True))
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(caught.exception.code, "network_error")
+        self.assertLess(elapsed, 0.10)
+        self.assertEqual(created, [])
+        other_connections = []
+        with self.assertRaises(FeedFetchError) as busy:
+            fetch_feed("https://calendar.example/other.ics", resolver=self.resolve("8.8.8.8"),
+                       connection_factory=lambda *_args: other_connections.append(True))
+        self.assertEqual(busy.exception.code, "network_error")
+        self.assertEqual(other_connections, [], "the timed-out resolver retains the single bounded fetch slot")
+        self.assertTrue(finished.wait(0.2))
+        self.wait_for_fetch_slot()
+
+    def test_slow_response_expires_at_the_fetch_deadline_and_closes_connection(self):
+        finished = threading.Event()
+        connection_started = threading.Event()
+
+        class SlowResponse(FakeResponse):
+            def read(self, limit=-1):
+                try:
+                    time.sleep(0.25)
+                    return super().read(limit)
+                finally:
+                    finished.set()
+
+        connection = FakeConnection(SlowResponse())
+
+        def factory(*_args):
+            connection_started.set()
+            return connection
+
+        started = time.monotonic()
+        with patch("app.calendar_subscriptions.FETCH_TIMEOUT_SECONDS", 0.10):
+            with self.assertRaises(FeedFetchError) as caught:
+                fetch_feed("https://calendar.example/feed.ics", resolver=self.resolve("8.8.8.8"),
+                           connection_factory=factory)
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(caught.exception.code, "network_error")
+        self.assertLess(elapsed, 0.20)
+        self.assertTrue(connection_started.is_set())
+        self.assertTrue(connection.closed)
+        self.assertTrue(finished.wait(0.4))
 
     def test_not_modified_is_returned_without_a_body(self):
         connection = FakeConnection(FakeResponse(status=304, body=b"must not be read"))
@@ -343,6 +420,42 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
             recovered = connection.exec_driver_sql("SELECT status,safe_error_code,failure_count FROM calendar_subscriptions WHERE id=?",
                                                    (feed["id"],)).mappings().one()
         self.assertEqual(tuple(recovered.values()), ("synced", None, 0))
+
+    def test_concurrent_manual_or_scheduled_sync_is_rejected_without_fetching_twice(self):
+        _, feed, _ = self.create_feed()
+        started = threading.Event()
+        release = threading.Event()
+        first_errors = []
+        second_calls = []
+
+        def blocked_fetcher(*_args):
+            started.set()
+            if not release.wait(1):
+                raise AssertionError("the first sync test should be released")
+            return FeedResponse(304, b"", None, None)
+
+        def first_sync():
+            try:
+                sync_subscription(self.engine, feed["id"], fetcher=blocked_fetcher)
+            except Exception as error:
+                first_errors.append(error)
+
+        worker = threading.Thread(target=first_sync)
+        worker.start()
+        self.assertTrue(started.wait(1), "the first sync should enter its feed fetch")
+        try:
+            scheduled = sync_due(self.engine, now=datetime.now(timezone.utc),
+                                 fetcher=lambda *_args: second_calls.append(True))
+            self.assertEqual(scheduled, [], "scheduled sync skips while a manual feed reconciliation is active")
+            with self.assertRaises(DomainError) as caught:
+                sync_subscription(self.engine, feed["id"], fetcher=lambda *_args: second_calls.append(True))
+            self.assertEqual(caught.exception.status, 409)
+            self.assertEqual(second_calls, [])
+        finally:
+            release.set()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(first_errors, [])
 
     def test_source_events_cannot_be_manually_edited_or_deleted(self):
         _, feed, _ = self.create_feed()

@@ -36,6 +36,10 @@ const subscriptionState = { enabled: true, subscriptions: [{
   id: 'feed-1', name: 'School calendar', calendarId: 'school-calendar', calendarName: 'School',
   status: 'error', safeErrorCode: 'unsafe_destination', lastSyncAt: '2026-12-02T15:00:00+00:00',
   nextSyncAt: '2026-12-02T15:05:00+00:00',
+}, {
+  id: 'feed-2', name: 'Sports calendar', calendarId: 'school-calendar', calendarName: 'School',
+  status: 'synced', safeErrorCode: '', lastSyncAt: '2026-12-02T15:00:00+00:00',
+  nextSyncAt: '2026-12-02T15:05:00+00:00',
 }] };
 const subscribedEvent = { id: 'source-event', title: 'School pickup', readOnly: true, allDay: true,
   occurrenceStart: '2027-01-02', occurrenceEnd: '2027-01-03', occurrenceDate: '2027-01-02' };
@@ -64,5 +68,12 @@ const displayCalendar = calendarView({ today: '2027-01-02', unscheduled: [], cal
   { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], false, subscriptionState);
 assert.doesNotMatch(displayCalendar, /Read-only calendar subscriptions|data-calendar-subscription-sync/,
   'read-only display accounts do not see subscription management controls');
+const busyCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true,
+  { ...subscriptionState, saving: true, busyId: 'feed-1' });
+assert.match(busyCalendar, /data-calendar-subscription-sync="feed-2"[^>]*disabled/,
+  'all feed actions are disabled while a different feed operation is in progress');
+assert.match(busyCalendar, /<button class="secondary" disabled>Add read-only feed<\/button>/,
+  'adding a feed is disabled while another subscription request is in progress');
 
 console.log('Calendar category UI checks passed.');

@@ -68,7 +68,9 @@ let renderedMarkup = null;
 let refreshTimer = null;
 let latestInteraction = 0;
 let queueReplay = null;
+let queueReplayScope = null;
 let queueReplayRequested = false;
+let queueReplayNextScope = null;
 let queueRetryTimer = null;
 let queueRetryAt = 0;
 let announcementData = null;
@@ -152,6 +154,8 @@ function resetPrivateViews() {
   settingsLoadFailed = false;
   queuedOperations = [];
   queuePanelOpen = false;
+  queueReplayRequested = false;
+  queueReplayNextScope = null;
   queueOperationsInFlight.clear();
   if (queueRetryTimer) clearTimeout(queueRetryTimer);
   queueRetryTimer = null;
@@ -2126,12 +2130,15 @@ app.addEventListener('click', event => {
 
 function flushQueue() {
   if (!me || !navigator.onLine) return queueReplay;
+  const scope = JSON.stringify([me.householdId, me.id]);
   if (queueReplay) {
-    queueReplayRequested = true;
+    if (queueReplayScope === scope) queueReplayRequested = true;
+    else queueReplayNextScope = scope;
     return queueReplay;
   }
   const householdId = me.householdId;
   const memberId = me.id;
+  queueReplayScope = scope;
   queueReplayRequested = false;
   queueReplay = (async () => {
     do {
@@ -2141,9 +2148,15 @@ function flushQueue() {
       && me?.id === memberId && me?.householdId === householdId);
   })().catch(() => {}).finally(() => {
     const replayAgain = queueReplayRequested;
+    const replayNextScope = queueReplayNextScope;
     queueReplayRequested = false;
+    queueReplayNextScope = null;
     queueReplay = null;
-    if (replayAgain && navigator.onLine && me?.id === memberId && me?.householdId === householdId) {
+    queueReplayScope = null;
+    const currentScope = me ? JSON.stringify([me.householdId, me.id]) : null;
+    if (navigator.onLine && currentScope
+        && (replayNextScope === currentScope || scope !== currentScope
+          || (replayAgain && scope === currentScope))) {
       void flushQueue();
     }
   });
@@ -2237,7 +2250,10 @@ async function replayCompletions(householdId, memberId) {
         body: JSON.stringify({ csrf: session.csrf, memberId, expectedVersion: operation.expectedVersion,
           mutationId: operation.operationId }),
       });
-      if (me?.id !== memberId || me?.householdId !== householdId) return;
+      if (me?.id !== memberId || me?.householdId !== householdId) {
+        await setQueuedState(operation, 'pending').catch(() => {});
+        return;
+      }
       if (response.status === 401) {
         await setQueuedState(operation, 'reauth');
         await expireLocalSession();

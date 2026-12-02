@@ -5,6 +5,7 @@ import http.client
 import ipaddress
 import json
 import os
+import queue
 import socket
 import ssl
 import threading
@@ -22,6 +23,12 @@ MAX_VALIDATOR_LENGTH = 512
 SYNC_INTERVAL = timedelta(hours=6)
 MAX_FAILURE_COUNT = 12
 RETRY_DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
+_ACTIVE_FETCH = threading.BoundedSemaphore(1)
+_SYNC_LOCK = threading.Lock()
+IPV4_TRANSLATION_PREFIXES = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
 
 
 class FeedFetchError(Exception):
@@ -55,7 +62,7 @@ def _resolved_addresses(host, resolver):
         for entry in answer:
             value = entry[4][0] if isinstance(entry, tuple) and len(entry) >= 5 else entry
             parsed = ipaddress.ip_address(str(value).split("%", 1)[0])
-            if not parsed.is_global:
+            if not _is_public_address(parsed):
                 raise FeedFetchError("unsafe_destination")
             addresses.append(parsed.compressed)
     except FeedFetchError:
@@ -67,6 +74,11 @@ def _resolved_addresses(host, resolver):
     # Choose a stable first address only after vetting every answer. Rejecting
     # mixed answers prevents a resolver from steering some connections inward.
     return addresses[0]
+
+
+def _is_public_address(address):
+    return (address.is_global and not (isinstance(address, ipaddress.IPv6Address)
+            and any(address in prefix for prefix in IPV4_TRANSLATION_PREFIXES)))
 
 
 def _system_resolver(host):
@@ -100,7 +112,7 @@ def validate_feed_url(url, resolver=_system_resolver):
                 raise FeedFetchError("invalid_url")
         else:
             host = literal.compressed
-            if not literal.is_global:
+            if not _is_public_address(literal):
                 raise FeedFetchError("unsafe_destination")
         target = parsed.path or "/"
         if parsed.query:
@@ -141,9 +153,24 @@ def _safe_validator(value):
     return value
 
 
-def fetch_feed(url, etag=None, last_modified=None, *, resolver=_system_resolver, connection_factory=None):
-    """Fetch one public HTTPS iCalendar response without redirects or unbounded reads."""
+def _abort_connection(connection):
+    sock = getattr(connection, "sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError):
+            pass
+    try:
+        connection.close()
+    except Exception:
+        pass
+
+
+def _fetch_feed(url, etag, last_modified, *, resolver, connection_factory, timeout,
+                cancelled, connection_state, connection_lock):
     host, address, target = validate_feed_url(url, resolver=resolver)
+    if cancelled.is_set():
+        raise FeedFetchError("network_error")
     headers = {"Accept": "text/calendar, application/ics, application/octet-stream;q=0.8",
                "Accept-Encoding": "identity", "User-Agent": "HouseholdSix-Calendar/1.0"}
     etag = _safe_validator(etag)
@@ -155,7 +182,11 @@ def fetch_feed(url, etag=None, last_modified=None, *, resolver=_system_resolver,
     factory = connection_factory or _PinnedHTTPSConnection
     connection = None
     try:
-        connection = factory(host, address, FETCH_TIMEOUT_SECONDS, ssl.create_default_context())
+        connection = factory(host, address, timeout, ssl.create_default_context())
+        with connection_lock:
+            connection_state["connection"] = connection
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
         connection.request("GET", target, headers=headers)
         response = connection.getresponse()
         status = int(response.status)
@@ -192,10 +223,53 @@ def fetch_feed(url, etag=None, last_modified=None, *, resolver=_system_resolver,
         raise FeedFetchError("network_error") from None
     finally:
         if connection is not None:
-            try:
-                connection.close()
-            except Exception:
-                pass
+            _abort_connection(connection)
+
+
+def fetch_feed(url, etag=None, last_modified=None, *, resolver=_system_resolver, connection_factory=None):
+    """Fetch with a hard caller deadline and at most one active transport operation.
+
+    A platform resolver or socket implementation may not honor interruption. The
+    abandoned operation is isolated in one daemon thread and retains the shared
+    slot until it exits; additional fetches fail closed while it is still active.
+    """
+    timeout = FETCH_TIMEOUT_SECONDS
+    if not _ACTIVE_FETCH.acquire(blocking=False):
+        raise FeedFetchError("network_error")
+    completion = queue.Queue(maxsize=1)
+    cancelled = threading.Event()
+    connection_state = {"connection": None}
+    connection_lock = threading.Lock()
+
+    def run_fetch():
+        outcome = None
+        try:
+            outcome = (True, _fetch_feed(
+                url, etag, last_modified, resolver=resolver,
+                connection_factory=connection_factory, timeout=timeout,
+                cancelled=cancelled, connection_state=connection_state,
+                connection_lock=connection_lock))
+        except FeedFetchError as error:
+            outcome = (False, error)
+        except Exception:
+            outcome = (False, FeedFetchError("network_error"))
+        finally:
+            completion.put_nowait(outcome or (False, FeedFetchError("network_error")))
+            _ACTIVE_FETCH.release()
+
+    threading.Thread(target=run_fetch, name="calendar-feed-fetch", daemon=True).start()
+    try:
+        succeeded, result = completion.get(timeout=timeout)
+    except queue.Empty:
+        cancelled.set()
+        with connection_lock:
+            connection = connection_state["connection"]
+        if connection is not None:
+            _abort_connection(connection)
+        raise FeedFetchError("network_error") from None
+    if not succeeded:
+        raise result
+    return result
 
 
 def _utc_now(now=None):
@@ -488,6 +562,15 @@ def _reconcile(database, subscription_id, records, response, now):
 
 def sync_subscription(database, subscription_id, *, fetcher=fetch_feed, now=None):
     """Fetch and atomically reconcile one feed, preserving old events on failure."""
+    if not _SYNC_LOCK.acquire(blocking=False):
+        raise DomainError(409, "A calendar feed sync is already running.")
+    try:
+        return _sync_subscription(database, subscription_id, fetcher=fetcher, now=now)
+    finally:
+        _SYNC_LOCK.release()
+
+
+def _sync_subscription(database, subscription_id, *, fetcher, now):
     moment = _utc_now(now)
     with database.connect() as connection:
         subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
@@ -563,7 +646,14 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed):
                 updated_at=CURRENT_TIMESTAMP WHERE id=:id AND archived_at IS NULL""",
                 lease=lease_expiry, id=subscription_id)
         connection.commit()
-    return [sync_subscription(database, subscription_id, fetcher=fetcher, now=moment) for subscription_id in due]
+    results = []
+    for subscription_id in due:
+        try:
+            results.append(sync_subscription(database, subscription_id, fetcher=fetcher, now=moment))
+        except DomainError as error:
+            if error.status != 409:
+                raise
+    return results
 
 
 def start_worker(database, *, enabled, poll_seconds=None):

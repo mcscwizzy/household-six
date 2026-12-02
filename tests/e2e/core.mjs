@@ -1726,6 +1726,87 @@ for (const engine of engines) {
     return response.ok && (await response.json()).items.some(item => item.title === 'Rolled oats' && item.completed);
   });
 
+  const raceIdentity = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
+  const raceMembers = await page.request.get(`${baseURL}/api/members`).then(response => response.json());
+  const raceChild = raceMembers.members.find(member => member.display_name === managedName);
+  assert.ok(raceChild, `${engine.name()} profile replay test should find the managed child`);
+  const childRaceTitle = `Profile replay child ${engine.name()}`;
+  const childRaceTaskResponse = await page.request.post(`${baseURL}/api/items`, { data: {
+    csrf: raceIdentity.csrf, mutationId: crypto.randomUUID(), kind: 'task', title: childRaceTitle,
+    assignedTo: raceChild.id,
+  } });
+  assert.equal(childRaceTaskResponse.status(), 201,
+    `${engine.name()} profile replay test should create a child-assigned task`);
+  const childRaceTask = await childRaceTaskResponse.json();
+  const childRaceOperation = crypto.randomUUID();
+  await page.evaluate(async operation => (await import('/offline.js')).storeQueued(operation), {
+    key: `${raceIdentity.user.householdId}:${raceChild.id}:${childRaceOperation}`,
+    householdId: raceIdentity.user.householdId, userId: raceChild.id, itemId: childRaceTask.id,
+    expectedVersion: childRaceTask.version, operationId: childRaceOperation,
+    attempt: 0, nextAt: 0, status: 'pending', outcome: '',
+  });
+
+  const adultRaceTitle = `Profile replay adult ${engine.name()}`;
+  const adultRaceItemId = await addShoppingItem(page, adultRaceTitle, engine);
+  const adultRaceListId = await page.locator('#shopping-list').inputValue();
+  await context.setOffline(true);
+  await page.getByRole('button', { name: `Complete ${adultRaceTitle}` }).click();
+  await page.getByText(/Completion is queued/).waitFor();
+  const adultRaceUrl = `**/api/items/${adultRaceItemId}/complete`;
+  let releaseAdultReplay;
+  const holdAdultReplay = new Promise(resolve => { releaseAdultReplay = resolve; });
+  const adultReplayRequest = page.waitForRequest(request =>
+    request.url().endsWith(`/api/items/${adultRaceItemId}/complete`), { timeout: 10000 });
+  await page.route(adultRaceUrl, async route => {
+    await holdAdultReplay;
+    await route.continue();
+  });
+  await context.setOffline(false);
+  await adultReplayRequest;
+
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=members]:visible').click();
+  const raceManagedCard = page.locator('article.card.domain-row').filter({ hasText: managedName });
+  await raceManagedCard.locator('input[name=pin]').fill('539182');
+  const raceChildSwitch = page.waitForResponse(response => response.url().endsWith('/api/profiles/switch'));
+  await raceManagedCard.getByRole('button', { name: `Switch to ${managedName}` }).click();
+  assert.equal((await raceChildSwitch).status(), 200, `${engine.name()} should switch during the adult replay`);
+  await page.getByText(`Switched to ${managedName}.`, { exact: true }).waitFor();
+  const childReplayResponse = page.waitForResponse(response =>
+    response.url().endsWith(`/api/items/${childRaceTask.id}/complete`)
+      && response.request().method() === 'POST', { timeout: 10000 });
+  releaseAdultReplay();
+  const childReplay = await childReplayResponse;
+  assert.equal(childReplay.status(), 200, `${engine.name()} follow-up replay should complete the child task`);
+  assert.equal(childReplay.request().postDataJSON().memberId, raceChild.id,
+    `${engine.name()} follow-up replay must use the active child identity`);
+  const retainedAdultOperation = await page.evaluate(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, memberId)).find(operation => operation.itemId === itemId);
+  }, { householdId: raceIdentity.user.householdId, memberId: raceIdentity.user.id, itemId: adultRaceItemId });
+  if (retainedAdultOperation) {
+    assert.equal(retainedAdultOperation.status, 'pending',
+      `${engine.name()} an interrupted adult operation must be recoverable after the profile switch`);
+  } else {
+    const adultList = await page.request.get(
+      `${baseURL}/api/shopping?list=${encodeURIComponent(adultRaceListId)}`).then(response => response.json());
+    assert.ok(adultList.items.some(item => item.id === adultRaceItemId && item.completed),
+      `${engine.name()} an absent adult queue operation must have completed on the server`);
+  }
+  await page.unroute(adultRaceUrl);
+  await page.waitForFunction(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return !(await offline.queuedFor(householdId, memberId)).some(operation => operation.itemId === itemId);
+  }, { householdId: raceIdentity.user.householdId, memberId: raceChild.id, itemId: childRaceTask.id });
+  await page.locator('button[data-nav=more]:visible').click();
+  await page.locator('button[data-nav=members]:visible').click();
+  const raceReturnForm = page.locator('form[data-switch-profile="return"]');
+  await raceReturnForm.locator('input[name=pin]').fill('539182');
+  const raceParentSwitch = page.waitForResponse(response => response.url().endsWith('/api/profiles/switch'));
+  await raceReturnForm.getByRole('button', { name: 'Switch back to adult' }).click();
+  assert.equal((await raceParentSwitch).status(), 200,
+    `${engine.name()} should return to the adult after profile replay`);
+
   // Keep network fault injection outside the service-worker-controlled PWA context.
   const queueContext = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   const queuePage = await queueContext.newPage();
