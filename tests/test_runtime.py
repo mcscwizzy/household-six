@@ -282,6 +282,11 @@ class RuntimeTest(unittest.TestCase):
             **changes, "mutationId": str(uuid.uuid4()), "expectedVersion": reminder["version"],
         }, method="PUT")[0], 409)
         self.assertEqual(self.request(adult, path, {
+            "csrf": adult_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": updated["version"], "title": "Audience must be explicit",
+            "category": "calendar", "dueAt": due, "recurrence": "once", "interval": 1,
+        }, method="PUT")[0], 422)
+        self.assertEqual(self.request(adult, path, {
             **changes, "csrf": "invalid-csrf", "mutationId": str(uuid.uuid4()),
         }, method="PUT")[0], 403)
 
@@ -302,6 +307,19 @@ class RuntimeTest(unittest.TestCase):
             "expectedVersion": own_update[1]["version"], "title": "Retargeted", "category": "habit",
             "dueAt": due, "memberIds": [adult_member["id"]],
         }, method="PUT")[0], 403)
+        self.assertEqual(self.request(owner, f"/api/reminders/{personal['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": own_update[1]["version"], "title": "Parent cannot widen audience",
+            "category": "calendar", "dueAt": due, "memberIds": [owner_auth["user"]["id"]],
+        }, method="PUT")[0], 403)
+        parent_safe_edit = self.request(owner, f"/api/reminders/{personal['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": own_update[1]["version"], "title": "Parent edited the child's reminder",
+            "category": "routine", "dueAt": due, "memberIds": [child_member["id"]],
+        }, method="PUT")
+        self.assertEqual((parent_safe_edit[0], parent_safe_edit[1]["memberIds"]), (200, [child_member["id"]]))
+        child_notifications = self.request(child, "/api/notifications")[1]
+        self.assertEqual([item["id"] for item in child_notifications["reminders"]], [personal["id"]])
 
         with database.engine(self.database_path).begin() as connection:
             notifications.sync_source_reminder(connection,

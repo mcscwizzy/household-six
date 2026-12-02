@@ -29,12 +29,20 @@ function localDateTime(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+export function reminderDueAt(value, initialValue, originalValue) {
+  if (value === initialValue) return originalValue;
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) throw new Error('Choose a valid reminder date and time.');
+  return date.toISOString();
+}
+
 function editReminderForm(reminder, members, personal) {
   const selected = new Set(reminder.memberIds);
   const available = members.filter(member => !member.disabled_at && member.role !== 'display'
     && (!personal || member.id === reminder.createdBy));
   const options = categories.filter(([id]) => !personal || ['chore', 'routine', 'habit', 'meal'].includes(id));
-  return `<form id="reminder-edit-form" class="form" data-reminder-id="${h(reminder.id)}" data-version="${reminder.version}">
+  return `<form id="reminder-edit-form" class="form" data-reminder-id="${h(reminder.id)}" data-version="${reminder.version}"
+    data-original-due-at="${h(reminder.dueAt)}" data-initial-due-local="${h(localDateTime(reminder.dueAt))}">
     <label class="field">Title<input name="title" maxlength="120" value="${h(reminder.title)}" required></label>
     <label class="field">Details<textarea name="body" maxlength="700">${h(reminder.body || '')}</textarea></label>
     <label class="field">Reminder type<select name="category">${options.map(([id, label]) => `<option value="${h(id)}" ${reminder.category === id ? 'selected' : ''}>${h(label)}</option>`).join('')}</select></label>

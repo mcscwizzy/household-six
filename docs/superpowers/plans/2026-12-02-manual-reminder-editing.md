@@ -80,3 +80,16 @@
 - [x] Update reminder-editing status and report only executed checks.
 - [x] Run `python3 -m unittest discover -s tests -v`, `python3 -m compileall -q app tests scripts`, `npm run test:e2e`, JavaScript syntax checks, and `git diff --check`.
 - [x] Commit the tested reminder-editing work locally; do not push, merge, or deploy.
+
+### Task 5: Formal-review remediation
+
+**Files:**
+- Modify: `app/notifications.py`, `app/static/app.js`, `app/static/notifications.js`
+- Test: `tests/test_notifications.py`, `tests/test_notifications_view.mjs`, `tests/e2e/core.mjs`
+- Update: release status and reminder documentation
+
+- [x] Require explicit recipients on edits, reject audience widening for child-created reminders, and hide child-owned reminder rows if stored recipients violate self-only scope.
+- [x] Check mutation receipt replay before active-state rejection so a delivered or cancelled successful update can safely retry.
+- [x] Preserve dirty edit forms during SSE refreshes, clear draft state after successful saves, and preserve the exact original instant when a local date-time input is unchanged.
+- [x] Add tests for omitted/null recipients, child visibility, delivered/cancelled replay, display/disabled recipients, timestamp precision and SSE draft retention.
+- [x] Run the complete Python and Chromium/WebKit suites, compileall, JavaScript checks and diff validation; commit locally without push, merge or deploy.

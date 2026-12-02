@@ -299,6 +299,82 @@ class NotificationSchedulerTest(unittest.TestCase):
                 "SELECT title,version FROM scheduled_reminders WHERE id=?", (created["id"],)).one()
         self.assertEqual((title, version), ("Put bins out", created["version"]))
 
+    def test_manual_reminder_update_requires_an_explicit_recipient_list(self):
+        created = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            43, title="Adult pickup", body="", category="calendar",
+            dueAt="2027-03-05T10:00:00+00:00", memberIds=["owner"]))[1]
+        for suffix, fields in ((44, {}), (45, {"memberIds": None})):
+            with self.subTest(fields=fields):
+                with self.assertRaises(self.notifications.DomainError) as invalid:
+                    self.notifications.update_reminder(self.engine, self.actor(), created["id"], self.reminder(
+                        suffix, expectedVersion=created["version"], title="Edited pickup", body="",
+                        category="calendar", dueAt="2027-03-06T10:00:00+00:00", **fields))
+                self.assertEqual(invalid.exception.status, 422)
+        with self.engine.connect() as con:
+            title, members, version = con.exec_driver_sql(
+                "SELECT title,member_ids,version FROM scheduled_reminders WHERE id=?", (created["id"],)).one()
+        self.assertEqual((title, members, version), ("Adult pickup", '["owner"]', created["version"]))
+
+    def test_child_created_reminders_remain_personal_after_adult_edits(self):
+        reminder = self.notifications.create_reminder(self.engine, self.actor("child"), self.reminder(
+            46, title="Pack my bag", body="", category="routine",
+            dueAt="2027-03-05T10:00:00+00:00"))[1]
+        with self.assertRaises(self.notifications.DomainError) as retarget:
+            self.notifications.update_reminder(self.engine, self.actor(), reminder["id"], self.reminder(
+                47, expectedVersion=reminder["version"], title="Adult-only note", body="Private detail",
+                category="calendar", dueAt="2027-03-06T10:00:00+00:00", memberIds=["owner"]))
+        self.assertEqual(retarget.exception.status, 403)
+        parent_edit = self.notifications.update_reminder(self.engine, self.actor(), reminder["id"], self.reminder(
+            56, expectedVersion=reminder["version"], title="Pack my bag before bed", body="",
+            category="routine", dueAt="2027-03-07T10:00:00+00:00", memberIds=["child"]))
+        self.assertEqual(parent_edit["memberIds"], ["child"])
+        self.assertEqual(parent_edit["title"], "Pack my bag before bed")
+
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE scheduled_reminders SET member_ids='[\"owner\"]' WHERE id=?",
+                                (reminder["id"],))
+        self.assertNotIn(reminder["id"], {item["id"] for item in
+            self.notifications.load(self.engine, self.actor("child"))["reminders"]})
+        with self.assertRaises(self.notifications.DomainError) as reclaim:
+            self.notifications.update_reminder(self.engine, self.actor("child"), reminder["id"], self.reminder(
+                57, expectedVersion=parent_edit["version"], title="Make it personal again", body="",
+                category="routine", dueAt="2027-03-08T10:00:00+00:00", memberIds=["child"]))
+        self.assertEqual(reclaim.exception.status, 404)
+
+    def test_manual_reminder_update_replay_survives_delivery_or_cancellation(self):
+        for suffix, state in ((48, "complete"), (51, "cancelled")):
+            with self.subTest(state=state):
+                reminder = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+                    suffix, title="Call the school", body="", category="routine",
+                    dueAt="2027-03-05T10:00:00+00:00", memberIds=["owner"]))[1]
+                request = self.reminder(suffix + 1, expectedVersion=reminder["version"],
+                    title="Call the office", body="", category="routine",
+                    dueAt="2027-03-06T10:00:00+00:00", memberIds=["owner"])
+                saved = self.notifications.update_reminder(self.engine, self.actor(), reminder["id"], request)
+                with self.engine.begin() as con:
+                    con.exec_driver_sql("UPDATE scheduled_reminders SET state=? WHERE id=?", (state, reminder["id"]))
+                replay = self.notifications.update_reminder(self.engine, self.actor(), reminder["id"], request)
+                self.assertEqual(replay["title"], saved["title"])
+                self.assertEqual(replay["state"], state)
+
+    def test_manual_reminder_update_rejects_disabled_and_display_recipients(self):
+        created = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            53, title="Private pickup", body="", category="calendar",
+            dueAt="2027-03-05T10:00:00+00:00", memberIds=["owner"]))[1]
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE users SET disabled_at='2026-01-01T00:00:00+00:00' WHERE id='sibling'")
+        for suffix, member in ((54, "display"), (55, "sibling")):
+            with self.subTest(member=member):
+                with self.assertRaises(self.notifications.DomainError) as denied:
+                    self.notifications.update_reminder(self.engine, self.actor(), created["id"], self.reminder(
+                        suffix, expectedVersion=created["version"], title="Not shared", body="",
+                        category="calendar", dueAt="2027-03-06T10:00:00+00:00", memberIds=[member]))
+                self.assertEqual(denied.exception.status, 404)
+        with self.engine.connect() as con:
+            title, members, version = con.exec_driver_sql(
+                "SELECT title,member_ids,version FROM scheduled_reminders WHERE id=?", (created["id"],)).one()
+        self.assertEqual((title, members, version), ("Private pickup", '["owner"]', created["version"]))
+
     def test_manual_reminder_update_enforces_personal_adult_and_source_scope(self):
         child_reminder = self.notifications.create_reminder(self.engine, self.actor("child"), self.reminder(
             34, title="Pack my bag", body="", category="routine",

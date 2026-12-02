@@ -17,7 +17,7 @@ import { budgetView } from './budget.js';
 import { devotionalView, planDayField } from './devotional.js';
 import { emergencyView } from './emergency.js';
 import { documentsView } from './documents.js';
-import { notificationsView } from './notifications.js';
+import { notificationsView, reminderDueAt } from './notifications.js';
 import { createThumbnail, photosView, startPhotoSlideshow } from './photos.js';
 import { clearSnapshotForDifferentIdentity, clearTrustedSnapshot, saveTrustedSnapshot,
   trustedSnapshotInfo, unlockTrustedSnapshot } from './trusted-offline.js';
@@ -215,6 +215,11 @@ function formHasDraft(){
     const accountForms = 'form[data-profile-id],form[data-member-reset],form[data-switch-profile],#profile-form,#password-form,#member-form,#invitation-form,#managed-child-form,#parent-pin-form,#wall-display-preferences-form';
     if (document.activeElement?.closest(accountForms)) return true;
     if (Array.from(document.querySelectorAll(accountForms)).some(changedFromDefault)) return true;
+  }
+  if (screen === 'notifications') {
+    const reminderForm = document.querySelector('#reminder-edit-form');
+    if (reminderForm && (document.activeElement?.closest('#reminder-edit-form')
+        || changedFromDefault(reminderForm))) return true;
   }
   if (screen === 'allowance' && document.activeElement?.closest('#allowance-form')) return true;
   if (screen === 'budget' && document.activeElement?.closest('.budget-form')) return true;
@@ -1949,7 +1954,7 @@ app.addEventListener('submit', async event => {
     const source = new FormData(form);
     const payload = Object.fromEntries(source);
     payload.expectedVersion = Number(form.dataset.version);
-    payload.dueAt = new Date(payload.dueAt).toISOString();
+    payload.dueAt = reminderDueAt(payload.dueAt, form.dataset.initialDueLocal, form.dataset.originalDueAt);
     payload.interval = Number(payload.interval);
     payload.memberIds = ['owner', 'admin', 'adult'].includes(me.role) ? source.getAll('memberIds') : [me.id];
     payload.csrf = csrf;
@@ -1960,6 +1965,7 @@ app.addEventListener('submit', async event => {
       const data = await response.json();
       if (!response.ok) throw Error(data.error || 'The reminder could not be updated.');
       reminderEditingId = null;
+      markFormClean(form);
       message = 'Reminder updated.';
       error = '';
       await loadData();

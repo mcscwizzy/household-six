@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added versioned editing for active manual reminders through the existing authenticated API and notifications screen. Children can edit only personal reminders they created and cannot retarget recipients; source-linked reminders remain controlled by the owning module. Replay, stale-version, generated-reminder, CSRF, role-scope and Chromium/WebKit UI cases are covered.
+- Added versioned editing for active manual reminders through the existing authenticated API and notifications screen. Edits require an explicit audience; child-created reminders remain in the child's low-risk personal scope, and children cannot retarget recipients. Source-linked reminders remain controlled by the owning module. Successful retries remain idempotent after delivery or cancellation, unchanged date-times preserve their exact instant, and unsaved forms survive unrelated SSE updates. Replay, stale-version, disabled/display-recipient, generated-reminder, CSRF, role-scope and Chromium/WebKit UI cases are covered.
 
 - Added optional trusted-device offline viewing. Members must explicitly confirm a personal device and set a separate passphrase; an account/household-bound PBKDF2/AES-GCM IndexedDB vault stores only shopping, calendar, chores/tasks and planned meals. Offline views are read-only, expire within 7–30 days, idle-lock after 15 minutes, and clear on sign-out/profile switch or a server-session failure detected when reconnecting/unlocking. Chromium and WebKit cover wrong-passphrase rejection, ciphertext-at-rest, approved-view scope, manual lock, revocation cleanup and 320–1440 px layouts. This does not make browser storage strong protection on an unlocked device or provide revocation while disconnected.
 

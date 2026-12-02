@@ -1164,7 +1164,6 @@ for (const engine of [chromium, webkit]) {
   await childReminderEdit.getByRole('button', { name: 'Save reminder changes' }).click();
   assert.equal((await childReminderUpdated).status(), 200, `${engine.name()} child can edit their own reminder`);
   await documentChildPage.getByText(`${childReminderTitle} revised`, { exact: true }).waitFor();
-  await documentChildContext.close();
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=notifications]:visible').click();
   await page.getByRole('heading', { name: 'Reminders & notifications' }).waitFor();
@@ -1209,11 +1208,32 @@ for (const engine of [chromium, webkit]) {
     .filter({ hasText: `Bill due: Water ${engine.name()}` });
   assert.equal(await billReminderRow.locator('[data-reminder-edit]').count(), 0,
     `${engine.name()} source-linked bill reminders are edited from their bill record`);
+  const reminderEditDraft = `${editableTitle} draft in progress`;
+  await reminderEditForm.locator('[name=title]').fill(reminderEditDraft);
+  await page.waitForTimeout(600);
+  const parentRefreshAfterChildWrite = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/notifications' && response.request().method() === 'GET');
+  const childBackgroundTitle = `Background child reminder ${engine.name()}`;
+  const childBackgroundForm = documentChildPage.locator('#reminder-form');
+  await childBackgroundForm.locator('[name=title]').fill(childBackgroundTitle);
+  const childBackgroundDue = new Date(Date.now() + 3 * 24 * 60 * 60_000
+    - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await childBackgroundForm.locator('[name=dueAt]').fill(childBackgroundDue);
+  const childBackgroundCreated = documentChildPage.waitForResponse(response => response.url().endsWith('/api/reminders')
+    && response.request().method() === 'POST');
+  await childBackgroundForm.getByRole('button', { name: 'Save reminder' }).click();
+  assert.equal((await childBackgroundCreated).status(), 201,
+    `${engine.name()} background child change should be accepted`);
+  await parentRefreshAfterChildWrite;
+  assert.equal(await reminderEditForm.locator('[name=title]').inputValue(), reminderEditDraft,
+    `${engine.name()} unrelated household refresh should preserve an unsaved reminder edit`);
+  await reminderEditForm.locator('[name=title]').fill(`${editableTitle} updated`);
   const editableReminderUpdated = page.waitForResponse(response => response.url().includes('/api/reminders/')
     && response.request().method() === 'PUT');
   await reminderEditForm.getByRole('button', { name: 'Save reminder changes' }).click();
   assert.equal((await editableReminderUpdated).status(), 200, `${engine.name()} manual reminder edit should persist`);
   await page.getByText(`${editableTitle} updated`, { exact: true }).waitFor();
+  await documentChildContext.close();
   await page.getByText('Notification preferences', { exact: true }).waitFor();
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });

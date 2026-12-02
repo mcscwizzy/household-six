@@ -505,14 +505,6 @@ def update_reminder(database, actor, reminder_id, data):
     if recurrence == "once" and interval != 1:
         raise DomainError(422, "One-time reminders use an interval of one.")
     requested_members = data.get("memberIds")
-    if requested_members is None:
-        if adult:
-            with database.connect() as connection:
-                requested_members = [record[0] for record in statement(connection, """SELECT id FROM users
-                    WHERE household_id=:household AND disabled_at IS NULL AND role!='display' ORDER BY id""",
-                    household=actor["household_id"]).all()]
-        else:
-            requested_members = [actor["id"]]
     if not isinstance(requested_members, list) or len(requested_members) > MAX_RECIPIENTS or any(
         not isinstance(member, str) or not member for member in requested_members
     ):
@@ -532,10 +524,6 @@ def update_reminder(database, actor, reminder_id, data):
             raise DomainError(404, "This reminder was not found.")
         if not adult and record["created_by"] != actor["id"]:
             raise DomainError(404, "This reminder was not found.")
-        if record["source_key"] is not None:
-            raise DomainError(409, "Edit this reminder from its household record.")
-        if record["state"] != "active":
-            raise DomainError(409, "This reminder is no longer active.")
         mutation = Mutation(connection, actor, "reminder.update", data, reminder_id)
         if mutation.replay_id:
             replay = row(connection, """SELECT * FROM scheduled_reminders
@@ -545,6 +533,22 @@ def update_reminder(database, actor, reminder_id, data):
                 raise DomainError(409, "This reminder request could not be replayed.")
             connection.commit()
             return _serialize_reminder(replay)
+        if record["source_key"] is not None:
+            raise DomainError(409, "Edit this reminder from its household record.")
+        if record["state"] != "active":
+            raise DomainError(409, "This reminder is no longer active.")
+        try:
+            existing_members = json.loads(record["member_ids"])
+        except (TypeError, ValueError):
+            raise DomainError(409, "This reminder needs to be refreshed before editing.") from None
+        if not adult and (existing_members != [actor["id"]] or record["category"] not in CHILD_CATEGORIES):
+            raise DomainError(404, "This reminder was not found.")
+        creator = row(connection, "SELECT role FROM users WHERE id=:id AND household_id=:household",
+                      id=record["created_by"], household=actor["household_id"])
+        if creator and creator["role"] == "child" and (
+            recipient_ids != [record["created_by"]] or category not in CHILD_CATEGORIES
+        ):
+            raise DomainError(403, "Child-created reminders must remain personal low-risk reminders.")
         if record["version"] != expected:
             raise DomainError(409, "This reminder changed. Refresh and try again.")
         eligible = {member[0] for member in statement(connection, """SELECT id FROM users
@@ -591,8 +595,9 @@ def load(database, actor, *, now=None):
                 household=actor["household_id"], user=actor["id"]).mappings().all()
         else:
             reminder_records = statement(connection, """SELECT * FROM scheduled_reminders
-                WHERE household_id=:household AND created_by=:user AND state='active'
-                ORDER BY due_at,id LIMIT 100""", household=actor["household_id"], user=actor["id"]).mappings().all()
+                WHERE household_id=:household AND created_by=:user AND state='active' AND member_ids=:members
+                ORDER BY due_at,id LIMIT 100""", household=actor["household_id"], user=actor["id"],
+                members=json.dumps([actor["id"]], separators=(",", ":"))).mappings().all()
     return {"notifications": [_serialize_notification(record) for record in inbox],
             "unreadCount": unread, "reminders": [_serialize_reminder(record) for record in reminder_records],
             "preferences": preferences(database, actor)}
