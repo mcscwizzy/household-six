@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added bounded, household-scoped adult history searches for home-maintenance completions and vehicle services, with date, category/asset or vehicle/service-name filters and older-page loading.
 - Rehearsed the current schema-42 backup with the local Compose image. A separately named empty volume restored successfully, passed SQLite integrity and Alembic revision checks, verified the document and photo-original/thumbnail hashes and allowlisted configuration, and passed the existing authenticated persistence smoke through the restored app. The disposable project and volumes were removed; this does not establish physical NAS recovery.
 
 - Added searchable chore completion history with date-range and status filters, adult household-member filtering, and bounded keyset pagination. Children are restricted server-side to their own records, and display sessions receive no completion history.
@@ -14,7 +15,7 @@
 
 - Added live HTTP coverage for foreign-household collection reads and identified writes across calendar, inventory, maintenance, vehicles, budget and emergency records, and direct document/photo file denial. This narrows the remaining authorization gap; it does not replace a full endpoint-by-endpoint audit.
 
-- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. These scans are configured but have not run against this continuation commit yet.
+- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. GitHub Actions run #22 on `a58fa87` passed all workflow jobs.
 
 - Hardened offline chore and shopping completion synchronization. IndexedDB rows are household/member scoped and keep a stable operation UUID, expected version and minimal retry state. Authenticated startup/login recovers interrupted attempts; replay checks both `/api/me` identity fields, 401 waits for the same profile, transient failures stop after three tries, and conflicts remain reviewable until cancelled. The queue UI now refreshes on status changes. Chromium and WebKit cover scope isolation, cancellation, ambiguous committed-response replay, reload recovery, 401 reauthentication, stale conflicts and bounded retries.
 
