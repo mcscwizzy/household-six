@@ -6,6 +6,33 @@ from app.mutations import DomainError
 
 
 class DomainWriteAuthorizationTest(unittest.TestCase):
+    def test_every_non_public_api_route_uses_a_server_authentication_guard(self):
+        public_routes = {
+            ("GET", "/api/health"),
+            ("GET", "/api/setup-state"),
+            ("GET", "/api/me"),
+            ("POST", "/api/setup"),
+            ("POST", "/api/login"),
+            ("POST", "/api/invitations/redeem"),
+        }
+        protected_routes = []
+        for route in server.app.routes:
+            path = getattr(route, "path", "")
+            if not path.startswith("/api/"):
+                continue
+            for method in set(getattr(route, "methods", ()) or ()) & {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                if (method, path) in public_routes:
+                    continue
+                endpoint = route.endpoint
+                names = set(getattr(getattr(endpoint, "__code__", None), "co_names", ()))
+                guarded = endpoint in {server.read_api, server.write_api} or bool(
+                    names & {"authorized", "require_permission", "domain_write"}
+                )
+                self.assertTrue(guarded, f"{method} {path} ({route.name}) has no visible auth guard")
+                protected_routes.append((method, path))
+
+        self.assertGreater(len(protected_routes), 50)
+
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):
         shared_writers = {
             server.shopping_write,
