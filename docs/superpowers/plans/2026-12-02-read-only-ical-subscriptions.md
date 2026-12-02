@@ -103,4 +103,4 @@
 - [x] **Step 2: Run view/browser tests** and confirm the UI elements are missing.
 - [x] **Step 3: Implement** the calendar subscription panel and read-only event controls.
 - [x] **Step 4: Run** focused view tests, full Chromium/WebKit E2E, `python3 -m unittest discover -s tests -v`, compileall and `git diff --check`.
-- [ ] **Step 5: Update docs with measured results, commit, push and verify the PR workflow.** Keep PR #1 unmerged, PR #2 draft, and do not deploy.
+- [x] **Step 5: Update docs with measured results, commit, push and verify the PR workflow.** Keep PR #1 unmerged, PR #2 draft, and do not deploy.
