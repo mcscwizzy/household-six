@@ -7,8 +7,74 @@ import tempfile
 import unittest
 import uuid
 
-from app import assistant, database, inventory, meals, private_mcp, property_care, shopping
+from app import assistant, calendar_service, chores, database, inventory, meals, private_mcp, property_care, shopping
 from app.mutations import statement
+
+
+class McpProposalServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.path = Path(self.directory.name) / "household.sqlite3"
+        database.migrate(self.path)
+        self.engine = database.engine(self.path)
+        self.owner = {"id": "owner", "household_id": "home", "role": "owner", "timezone": "America/Chicago"}
+        with self.engine.begin() as connection:
+            for household in ("home", "foreign"):
+                statement(connection, "INSERT INTO households(id,name) VALUES(:id,:id)", id=household)
+            for household, name, role in (("home", "owner", "owner"), ("home", "kid", "child"),
+                                          ("foreign", "outsider", "adult")):
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES(:id,:h,:id,'unused',:display,:role)""", id=name, h=household, display=name.title(), role=role)
+
+    def tearDown(self):
+        self.engine.dispose()
+        self.directory.cleanup()
+
+    def confirm(self, proposal):
+        return assistant.write(self.engine, self.owner, "six.decision", proposal, {
+            "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "confirm": True,
+        })
+
+    def test_calendar_proposal_is_pending_and_requires_explicit_confirmation(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"calendar"}, {"calendar"})
+
+        result = private_mcp.proposed_event(
+            self.engine, token, "Family night", "2035-04-05T18:00", "2035-04-05T19:00",
+        )
+
+        self.assertEqual(result["status"], "awaiting_confirmation")
+        self.assertEqual(len(assistant.list_jobs(self.engine, self.owner)["jobs"]), 1)
+        self.assertEqual(calendar_service.load(self.engine, self.owner, "2035-04-05", "2035-04-06")["events"], [])
+        self.confirm(result["proposal"])
+        events = calendar_service.load(self.engine, self.owner, "2035-04-05", "2035-04-06")["events"]
+        self.assertEqual([event["title"] for event in events], ["Family night"])
+
+    def test_chore_proposal_resolves_only_active_members_in_granted_household(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"chores"}, {"chore"})
+
+        with self.assertRaises(private_mcp.DomainError):
+            private_mcp.proposed_chore(self.engine, token, "Set the table", "2035-04-05", assignee="Outsider")
+        self.assertEqual(chores.load(self.engine, self.owner, "2035-04-05")["templates"], [])
+
+        result = private_mcp.proposed_chore(self.engine, token, "Set the table", "2035-04-05", assignee="Kid")
+        self.assertEqual(result["status"], "awaiting_confirmation")
+        self.assertEqual(chores.load(self.engine, self.owner, "2035-04-05")["templates"], [])
+        self.confirm(result["proposal"])
+        templates = chores.load(self.engine, self.owner, "2035-04-05")["templates"]
+        self.assertEqual(templates[0]["title"], "Set the table")
+        self.assertEqual([member["member_id"] for member in templates[0]["assignees"]], ["kid"])
+
+    def test_proposal_capability_must_match_the_requested_action(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"calendar"})
+        with self.assertRaises(private_mcp.DomainError):
+            private_mcp.proposed_event(self.engine, token, "Family night", "2035-04-05", "2035-04-06", all_day=True)
+
+    def test_meal_read_scope_does_not_include_recipe_library_or_shopping_lists(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"meals"})
+
+        data = private_mcp.read_section(self.engine, token, "meals")
+
+        self.assertEqual(set(data), {"weekStart", "weekEnd", "date", "meals"})
 
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_MCP_LIVE") == "1", "requires the optional MCP SDK")
@@ -70,7 +136,7 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
                 response = await client.call_tool("household_shopping")
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
-                self.assertEqual(data["lines"], [])
+                self.assertEqual(data["items"], [])
                 response = await client.call_tool("household_summary")
                 self.assertFalse(response.is_error, response.content)
                 summary = response.structured_content or json.loads(response.content[0].text)
@@ -86,6 +152,27 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
                 self.assertEqual(data["status"], "awaiting_confirmation")
+
+            _, action_proposals = private_mcp.issue(
+                engine, "owner", {"calendar", "chores"}, {"calendar", "chore"},
+            )
+            async with Client(settings(action_proposals)) as client:
+                actual = {tool.name for tool in (await client.list_tools()).tools}
+                self.assertEqual(actual, {
+                    "household_calendar", "household_chores", "household_summary", "propose_event", "propose_chore",
+                })
+                response = await client.call_tool("propose_event", {
+                    "title": "Family night", "start": "2035-04-05T18:00", "end": "2035-04-05T19:00",
+                })
+                self.assertFalse(response.is_error, response.content)
+                event_proposal = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual(event_proposal["status"], "awaiting_confirmation")
+                response = await client.call_tool("propose_chore", {
+                    "title": "Set the table", "start": "2035-04-05", "assignee": "Owner",
+                })
+                self.assertFalse(response.is_error, response.content)
+                chore_proposal = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual(chore_proposal["status"], "awaiting_confirmation")
 
             async with Client(settings(expanded)) as client:
                 actual = {tool.name for tool in (await client.list_tools()).tools}

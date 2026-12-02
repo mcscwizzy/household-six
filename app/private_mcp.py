@@ -9,12 +9,13 @@ import secrets
 import uuid
 from zoneinfo import ZoneInfo
 
-from app import assistant, database, inventory, meals, property_care
+from app import assistant, calendar_service, chores, database, inventory, meals, property_care, rewards, shopping
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, clean, row, statement
 
 READ_SCOPES = {"calendar", "chores", "shopping", "meals", "rewards", "recipes", "inventory",
                "maintenance", "vehicles"}
+PROPOSAL_SCOPES = {"grocery": "shopping", "calendar": "calendar", "chore": "chores"}
 
 
 def enabled():
@@ -32,7 +33,17 @@ def audit(connection, actor, action, object_id=None):
 
 
 def issue(engine, username, scopes, proposals=False, days=30):
-    if not scopes or not scopes <= READ_SCOPES or not 1 <= days <= 90 or proposals and "shopping" not in scopes:
+    if proposals is True:
+        requested_proposals = {"grocery"}
+    elif proposals is False or proposals is None:
+        requested_proposals = set()
+    elif isinstance(proposals, (set, frozenset)):
+        requested_proposals = set(proposals)
+    else:
+        requested_proposals = {"invalid"}
+    if (not scopes or not scopes <= READ_SCOPES or not 1 <= days <= 90
+            or not requested_proposals <= set(PROPOSAL_SCOPES)
+            or any(PROPOSAL_SCOPES[action] not in scopes for action in requested_proposals)):
         raise DomainError(422, "Choose valid scopes and a credential lifetime of 1 to 90 days.")
     raw = secrets.token_urlsafe(40)
     grant_id = str(uuid.uuid4())
@@ -42,7 +53,7 @@ def issue(engine, username, scopes, proposals=False, days=30):
                 AND disabled_at IS NULL""", name=username)
         if not actor or actor["role"] not in ADULT_ROLES:
             raise DomainError(403, "Choose an enabled adult account.")
-        result = scopes | ({"propose_grocery"} if proposals else set())
+        result = scopes | {f"propose_{action}" for action in requested_proposals}
         statement(connection, """INSERT INTO mcp_grants(token_hash,id,household_id,actor_id,scopes,expires_at)
             VALUES(:hash,:id,:household,:actor,:scopes,:expiry)""", hash=token_hash(raw), id=grant_id,
                   household=actor["household_id"], actor=actor["id"], scopes=",".join(sorted(result)), expiry=expiry)
@@ -84,15 +95,73 @@ def proposed_grocery(engine, raw, title, quantity, category):
         "quantity": clean(quantity, 40),
         "category": clean(category, 60),
     }
+    return _submit_proposal(engine, raw, "grocery", "propose_grocery", {"items": [fields]})
+
+
+def _submit_proposal(engine, raw, kind, scope, data):
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        actor = grant(connection, raw, "propose_grocery")
-        household = actor["household_id"]
-        assistant.admit(connection, household, False)
+        actor = grant(connection, raw, scope)
+        assistant.admit(connection, actor["household_id"], False)
         proposal_id = str(uuid.uuid4())
+        result = {"kind": kind, "data": data}
         statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,result,expires_at)
-            VALUES(:id,:h,:actor,'grocery','proposal',:result,datetime('now','+1 day'))""", id=proposal_id, h=household,
-                  actor=actor["id"], result=json.dumps({"kind": "grocery", "data": {"items": [fields]}}))
+            VALUES(:id,:h,:actor,:kind,'proposal',:result,datetime('now','+1 day'))""", id=proposal_id,
+                  h=actor["household_id"], actor=actor["id"], kind=kind, result=json.dumps(result))
+        audit(connection, actor, "mcp.proposal.create", proposal_id)
+        connection.commit()
+    return {"status": "awaiting_confirmation", "proposal": proposal_id}
+
+
+def proposed_event(engine, raw, title, start, end, *, all_day=False, details="", category="general", calendar_id=""):
+    title = clean(title, 120, required=True)
+    details = clean(details, 1000)
+    start = clean(start, 32, required=True)
+    end = clean(end, 32, required=True)
+    calendar_id = clean(calendar_id, 64) or None
+    event = {"title": title, "details": details, "start": start, "end": end, "allDay": all_day,
+             "category": category, "calendarId": calendar_id}
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        actor = grant(connection, raw, "propose_calendar")
+        calendar_service.validate(connection, actor["household_id"], event, ZoneInfo(actor["timezone"]))
+        assistant.admit(connection, actor["household_id"], False)
+        proposal_id = str(uuid.uuid4())
+        result = {"kind": "calendar", "data": {"events": [event]}}
+        statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,result,expires_at)
+            VALUES(:id,:h,:actor,'calendar','proposal',:result,datetime('now','+1 day'))""", id=proposal_id,
+                  h=actor["household_id"], actor=actor["id"], result=json.dumps(result))
+        audit(connection, actor, "mcp.proposal.create", proposal_id)
+        connection.commit()
+    return {"status": "awaiting_confirmation", "proposal": proposal_id}
+
+
+def proposed_chore(engine, raw, title, start, *, assignee="", repeat="once", routine="anytime", details=""):
+    title = clean(title, 120, required=True)
+    start = calendar_service.parse_date(start).isoformat()
+    details = clean(details, 1000)
+    if repeat not in ("once", "daily", "weekly") or routine not in ("anytime", "morning", "bedtime"):
+        raise DomainError(422, "Choose an available routine and repeat schedule.")
+    assignee = clean(assignee, 120)
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        actor = grant(connection, raw, "propose_chore")
+        assignees = []
+        if assignee:
+            matches = list(statement(connection, """SELECT id FROM users WHERE household_id=:h
+                AND disabled_at IS NULL AND role<>'display' AND display_name=:name COLLATE NOCASE
+                ORDER BY id LIMIT 2""", h=actor["household_id"], name=assignee).mappings())
+            if len(matches) != 1:
+                raise DomainError(422, "Choose one active member of this household by display name.")
+            assignees = [matches[0]["id"]]
+        assistant.admit(connection, actor["household_id"], False)
+        proposal_id = str(uuid.uuid4())
+        data = {"title": title, "details": details, "start": start, "repeat": repeat, "routine": routine,
+                "points": 0, "approvalRequired": True, "assignees": assignees}
+        result = {"kind": "chore", "data": data}
+        statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,result,expires_at)
+            VALUES(:id,:h,:actor,'chore','proposal',:result,datetime('now','+1 day'))""", id=proposal_id,
+                  h=actor["household_id"], actor=actor["id"], result=json.dumps(result))
         audit(connection, actor, "mcp.proposal.create", proposal_id)
         connection.commit()
     return {"status": "awaiting_confirmation", "proposal": proposal_id}
@@ -102,8 +171,17 @@ def read_section(engine, raw, section):
     with engine.begin() as connection:
         actor = grant(connection, raw, section)
         audit(connection, actor, f"mcp.read.{section}", actor["grant_id"])
-    if section in {"calendar", "chores", "shopping", "meals", "rewards"}:
-        return assistant.question_answer(engine, actor, section)
+    if section == "calendar":
+        return calendar_service.load(engine, actor, None, None)
+    if section == "chores":
+        return chores.load(engine, actor)
+    if section == "shopping":
+        return shopping.load(engine, actor, "default")
+    if section == "meals":
+        plan = meals.plan(engine, actor)
+        return {key: plan[key] for key in ("weekStart", "weekEnd", "date", "meals")}
+    if section == "rewards":
+        return rewards.load(engine, actor)
     if section == "inventory":
         return inventory.load(engine, actor, "")
     if section == "recipes":
@@ -189,6 +267,32 @@ def create_server(engine, raw):
             except Exception:
                 raise ToolError("The household proposal could not be submitted.") from None
 
+    if "propose_calendar" in actor["authorized"]:
+        @server.tool()
+        def propose_event(title: str, start: str, end: str, all_day: bool = False, details: str = "",
+                          category: str = "general", calendar_id: str = "") -> dict:
+            """Submit one calendar event for this household to review in Six."""
+            try:
+                return proposed_event(engine, raw, title, start, end, all_day=all_day, details=details,
+                                      category=category, calendar_id=calendar_id)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_chore" in actor["authorized"]:
+        @server.tool(name="propose_chore")
+        def propose_chore_tool(title: str, start: str, assignee: str = "", repeat: str = "once",
+                               routine: str = "anytime", details: str = "") -> dict:
+            """Submit one household chore assignment for an adult to review in Six."""
+            try:
+                return proposed_chore(engine, raw, title, start, assignee=assignee, repeat=repeat,
+                                      routine=routine, details=details)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
     return server
 
 
@@ -200,6 +304,8 @@ def main():
     add.add_argument("username")
     add.add_argument("--scopes", default="calendar,chores,shopping,meals,rewards")
     add.add_argument("--allow-grocery-proposals", action="store_true")
+    add.add_argument("--allow-calendar-proposals", action="store_true")
+    add.add_argument("--allow-chore-proposals", action="store_true")
     add.add_argument("--days", type=int, default=30)
     remove = sub.add_parser("revoke")
     remove.add_argument("username")
@@ -213,7 +319,11 @@ def main():
     engine = database.engine(path)
     try:
         if args.command == "issue":
-            grant_id, raw = issue(engine, args.username, set(args.scopes.split(",")), args.allow_grocery_proposals, args.days)
+            proposals = {name for name, enabled in (
+                ("grocery", args.allow_grocery_proposals), ("calendar", args.allow_calendar_proposals),
+                ("chore", args.allow_chore_proposals),
+            ) if enabled}
+            grant_id, raw = issue(engine, args.username, set(args.scopes.split(",")), proposals, args.days)
             print(f"Credential ID {grant_id}")
             print(f"MCP_TOKEN={raw}")
         elif args.command == "revoke":
