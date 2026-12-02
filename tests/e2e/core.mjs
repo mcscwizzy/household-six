@@ -478,6 +478,7 @@ for (const engine of engines) {
   await childSettingsPage.goto(baseURL);
   await childSettingsPage.locator('.shell').waitFor();
   await childSettingsPage.locator('button[data-nav=more]:visible').click();
+  await childSettingsPage.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await childSettingsPage.locator('button[data-nav=settings]:visible').click();
   await childSettingsPage.locator('#password-form').waitFor();
   await childSettingsPage.getByText('This device', { exact: false }).waitFor();
@@ -500,6 +501,7 @@ for (const engine of engines) {
   await secondOwnerPage.getByRole('button', { name: 'Sign in' }).click();
   await secondOwnerPage.locator('.shell').waitFor();
   await secondOwnerPage.locator('button[data-nav=more]:visible').click();
+  await secondOwnerPage.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
   await secondOwnerPage.getByText('This device', { exact: false }).waitFor();
   const todayPrefs = secondOwnerPage.locator('#today-preferences-form');
@@ -509,6 +511,7 @@ for (const engine of engines) {
   await secondOwnerPage.locator('.nav-item[data-nav=today]:visible').click();
   await secondOwnerPage.getByRole('heading', { name: 'Upcoming events', exact: true }).waitFor({ state: 'detached' });
   await secondOwnerPage.locator('button[data-nav=more]:visible').click();
+  await secondOwnerPage.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
   await secondOwnerPage.locator('#today-preferences-form [data-restore-today]').click();
   await secondOwnerPage.getByText('Today dashboard sections saved.').waitFor();
