@@ -4,6 +4,8 @@
 
 - Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed. Chromium and WebKit cover the populated search at all seven required viewport widths.
 
+- Changed the shared API mutation dispatcher to deny unmapped operation names. Regression tests verify every dispatcher-backed route has a role-permission mapping and unknown operations are denied for all five roles.
+
 - Refreshed the Synology and local HTTPS instructions around the actual Compose loopback port mapping, secure `APP_URL`, current schema-42 local restart/restore evidence, and a physical NAS/iPhone/iPad acceptance checklist. The guide keeps LAN reverse-proxy access loopback-first and documents firewall restrictions if a non-loopback bind is required.
 
 - Added bounded, household-scoped adult history searches for home-maintenance completions and vehicle services, with date, category/asset or vehicle/service-name filters and older-page loading.

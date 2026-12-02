@@ -972,6 +972,15 @@ def write_permission(operation, role):
     return None
 
 
+def enforce_domain_write_permission(operation, role):
+    """Reject both forbidden and unmapped writes before dispatching a mutation."""
+    permission = write_permission(operation, role)
+    if permission is None:
+        raise DomainError(403, "This account cannot access that household information.")
+    if not permissions.allowed(role, permission):
+        raise DomainError(403, "This account cannot access that household information.")
+
+
 @app.exception_handler(DomainError)
 async def domain_error(_, error):
     return JSONResponse({"error": error.public_message}, status_code=error.status)
@@ -994,9 +1003,7 @@ async def domain_write(request, service, kind, *, limit=32768):
 
     def save():
         user = authorized(context, mutation=data)
-        permission = write_permission(operation, user["role"])
-        if permission:
-            require_permission(user, permission)
+        enforce_domain_write_permission(operation, user["role"])
         status, result, entity = service.write(database.engine(DB_PATH), user, operation, target, data)
         if entity:
             EVENTS.publish(user["household_id"], {"kind": kind, "id": entity, "action": operation})
