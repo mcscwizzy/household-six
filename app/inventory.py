@@ -57,6 +57,71 @@ def load(database, user, location):
         return {"items": [exposed(item, user) for item in items], "history": [dict(item) for item in movements]}
 
 
+def search_history(database, user, *, date_from="", date_to="", item="", location="", direction="all",
+                   limit=50, cursor=None):
+    """Search adult-visible stock movements with stable, bounded date pages."""
+    if user["role"] not in ADULT_ROLES:
+        raise DomainError(403, "Only a household adult can search stock history.")
+    start = parse_date(date_from).isoformat() if date_from else ""
+    end = parse_date(date_to).isoformat() if date_to else ""
+    if start and end and start > end:
+        raise DomainError(422, "Choose a valid stock history date range.")
+    if not isinstance(item, str) or len(item) > 120:
+        raise DomainError(422, "Choose a valid inventory item search.")
+    item = item.strip()
+    if location not in ("", *LOCATIONS):
+        raise DomainError(422, "Choose a valid inventory location.")
+    if direction not in ("", "all", "use", "restock"):
+        raise DomainError(422, "Choose a valid stock action.")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise DomainError(422, "Choose a stock history page size from 1 to 100.")
+    cursor_date = cursor_id = ""
+    if cursor is not None:
+        if not isinstance(cursor, str) or ":" not in cursor:
+            raise DomainError(422, "Choose a valid stock history page.")
+        cursor_date, cursor_id = cursor.split(":", 1)
+        cursor_date = parse_date(cursor_date).isoformat()
+        try:
+            uuid.UUID(cursor_id)
+        except (ValueError, AttributeError):
+            raise DomainError(422, "Choose a valid stock history page.") from None
+    clauses = ["m.household_id=:household"]
+    values = {"household": user["household_id"], "limit": limit + 1}
+    if start:
+        clauses.append("date(m.created_at)>=:date_from")
+        values["date_from"] = start
+    if end:
+        clauses.append("date(m.created_at)<=:date_to")
+        values["date_to"] = end
+    if item:
+        clauses.append("instr(lower(i.title),lower(:item))>0")
+        values["item"] = item
+    if location:
+        clauses.append("s.location=:location")
+        values["location"] = location
+    if direction and direction != "all":
+        clauses.append("m.direction=:direction")
+        values["direction"] = direction
+    if cursor is not None:
+        clauses.append("(date(m.created_at)<:cursor_date OR (date(m.created_at)=:cursor_date AND m.id<:cursor_id))")
+        values.update(cursor_date=cursor_date, cursor_id=cursor_id)
+    with database.connect() as connection:
+        rows = statement(connection, """SELECT m.id,m.direction,m.amount,m.unit,m.created_at,i.title,s.location
+            FROM stock_movements m JOIN items i ON i.id=m.item_id AND i.household_id=m.household_id
+            JOIN inventory_stock s ON s.id=m.item_id AND s.household_id=m.household_id
+            WHERE """ + " AND ".join(clauses) + " ORDER BY date(m.created_at) DESC,m.id DESC LIMIT :limit",
+            **values).mappings().all()
+    has_more = len(rows) > limit
+    entries = [dict(record) for record in rows[:limit]]
+    next_cursor = None
+    if has_more and entries:
+        last = entries[-1]
+        next_cursor = f"{last['created_at'][:10]}:{last['id']}"
+    return {"entries": entries, "nextCursor": next_cursor, "hasMore": has_more,
+            "filters": {"dateFrom": start, "dateTo": end, "item": item,
+                        "location": location, "direction": direction or "all"}}
+
+
 def find(connection, household, entity):
     current = row(connection, ITEMS + " AND i.id=:id", id=entity, h=household)
     if not current:

@@ -1180,6 +1180,15 @@ def inventory_read(request: Request, location: str = ""):
     return inventory.load(database.engine(DB_PATH), user, location)
 
 
+@app.get("/api/inventory/history")
+def inventory_history_read(request: Request, date_from: str = "", date_to: str = "", item: str = "",
+                           location: str = "", direction: str = "all", limit: int = 50, cursor: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "inventory.read")
+    return inventory.search_history(database.engine(DB_PATH), user, date_from=date_from, date_to=date_to,
+                                    item=item, location=location, direction=direction, limit=limit, cursor=cursor)
+
+
 @app.get("/api/maintenance/templates")
 def maintenance_templates_read(request: Request):
     user = authorized(RequestContext(request))

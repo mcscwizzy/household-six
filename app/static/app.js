@@ -56,6 +56,7 @@ let sixData = null;
 let sixPoll = null;
 let inventoryData = null;
 let inventoryLocation = '';
+let inventoryHistorySearch = null;
 let inventoryScanner = null;
 let inventoryScanSequence = 0;
 let renderedScreen = null;
@@ -154,6 +155,7 @@ function resetPrivateViews() {
   showExpired = false;
   inventoryData = null;
   inventoryLocation = '';
+  inventoryHistorySearch = null;
   renderedScreen = null;
   renderedMarkup = null;
   clearTimeout(refreshTimer);
@@ -330,7 +332,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData,members,domainSaving):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
   mode: shoppingMode, editing: editingShoppingItem,
-}):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory')):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
+}):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory'), inventoryHistorySearch):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
   :screen==='inventory-form'?inventoryForm(domainDraft, inventoryLocation)
   :screen==='meal-form'?mealForm(domainDraft, recipeData || [], mealDate || householdDate(me.timezone))
   :screen==='recipe-form'?recipeForm(domainDraft):screen==='announcements'?announcementsView(announcementData,me.role,showExpired,members)
@@ -588,8 +590,49 @@ async function searchPropertyCareHistory(kind, filters, cursor = null, append = 
   }
 }
 
+async function searchInventoryHistory(filters, cursor = null, append = false) {
+  if (!me || screen !== 'inventory' || inventoryHistorySearch?.loading) return;
+  const memberId = me.id;
+  const previous = inventoryHistorySearch;
+  const query = new URLSearchParams({ limit: '50', direction: filters.direction || 'all' });
+  for (const field of ['dateFrom', 'dateTo']) if (filters[field]) query.set(field === 'dateFrom' ? 'date_from' : 'date_to', filters[field]);
+  for (const field of ['item', 'location']) if (filters[field]) query.set(field, filters[field]);
+  if (cursor) query.set('cursor', cursor);
+  inventoryHistorySearch = { filters, entries: append ? previous?.entries || [] : [],
+    nextCursor: append ? previous?.nextCursor || null : null, loading: true };
+  error = '';
+  render();
+  try {
+    const response = await api(`/api/inventory/history?${query}`);
+    if (response.status === 401) return expireLocalSession();
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'Stock history could not be loaded.');
+    if (!me || me.id !== memberId || screen !== 'inventory') return;
+    inventoryHistorySearch = { filters,
+      entries: append && previous ? [...previous.entries, ...data.entries] : data.entries,
+      nextCursor: data.nextCursor, loading: false };
+    render();
+  } catch (err) {
+    if (!me || me.id !== memberId || screen !== 'inventory') return;
+    inventoryHistorySearch = { filters, entries: append ? previous?.entries || [] : [],
+      nextCursor: append ? previous?.nextCursor || null : null, loading: false };
+    error = err.message || 'Stock history could not be loaded.';
+    render();
+  }
+}
+
 app.addEventListener('submit', event => {
   const form = event.target;
+  if (form.id === 'inventory-history-search-form') {
+    event.preventDefault();
+    const fields = new FormData(form);
+    void searchInventoryHistory({
+      dateFrom: String(fields.get('dateFrom') || ''), dateTo: String(fields.get('dateTo') || ''),
+      item: String(fields.get('item') || ''), location: String(fields.get('location') || ''),
+      direction: String(fields.get('direction') || 'all'),
+    });
+    return;
+  }
   if (form.id === 'maintenance-history-search-form') {
     event.preventDefault();
     const fields = new FormData(form);
@@ -1004,6 +1047,7 @@ async function saveDomain(path, method, fields, success, destination = screen) {
     if (!response.ok) throw Error(result.error || 'The change could not be saved.');
     if (path.startsWith('/api/maintenance')) maintenanceHistorySearch = null;
     if (path.startsWith('/api/vehicles')) vehicleHistorySearch = null;
+    if (path.startsWith('/api/inventory')) inventoryHistorySearch = null;
     screen = destination;
     domainDraft = null;
     const successMessage = typeof success === 'function' ? success(result) : success;
@@ -2249,6 +2293,10 @@ app.addEventListener('click', event => {
   }
   if (screen === 'vehicles' && action.vehicleHistoryMore) {
     void searchPropertyCareHistory('vehicles', vehicleHistorySearch?.filters || {}, action.vehicleHistoryMore, true);
+    return;
+  }
+  if (screen === 'inventory' && action.inventoryHistoryMore) {
+    void searchInventoryHistory(inventoryHistorySearch?.filters || {}, action.inventoryHistoryMore, true);
     return;
   }
   if (action.restoreToday !== undefined) {

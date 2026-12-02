@@ -886,6 +886,36 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(inventory["history"][0]["amount"], "0.75")
         self.assertFalse(self.request(owner, "/api/inventory?location=freezer")[1]["items"])
 
+    def test_inventory_history_http_search_and_role_permissions(self):
+        owner, child = self.client(), self.client()
+        auth = self.setup_owner(owner)
+        child_password = "A disposable child passphrase"
+        self.assertEqual(self.request(owner, "/api/members", {
+            "csrf": auth["csrf"], "displayName": "Child", "username": "child",
+            "role": "child", "password": child_password,
+        })[0], 201)
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": child_password})
+
+        def write(path, fields, method="POST"):
+            return self.request(owner, path, {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())},
+                                method=method)
+
+        status, item = write("/api/inventory", {
+            "title": "Brown rice", "location": "pantry", "quantity": "3", "unit": "bags", "threshold": "1",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(write(f"/api/inventory/{item['id']}/stock", {
+            "direction": "use", "amount": "1", "expectedVersion": 1,
+        })[0], 200)
+
+        query = urllib.parse.urlencode({"item": "rice", "location": "pantry", "direction": "use"})
+        status, history = self.request(owner, f"/api/inventory/history?{query}")
+        self.assertEqual(status, 200)
+        self.assertEqual([(entry["title"], entry["amount"], entry["direction"])
+                          for entry in history["entries"]], [("Brown rice", "1", "use")])
+        self.assertEqual(self.request(owner, "/api/inventory/history?location=garage")[0], 422)
+        self.assertEqual(self.request(child, "/api/inventory/history")[0], 403)
+
     def test_inventory_barcode_is_saved_and_validated(self):
         owner = self.client()
         auth = self.setup_owner(owner)

@@ -741,6 +741,17 @@ for (const engine of engines) {
   ]);
   assert.equal(movement.status(), 200, 'inventory stock level should update');
   await stock.getByText('Low stock', { exact: true }).waitFor();
+  await page.getByText('Stock history', { exact: true }).click();
+  const stockHistory = page.locator('#inventory-history-search-form');
+  await stockHistory.getByLabel('Item').fill(stockName);
+  await stockHistory.getByLabel('Action').selectOption('use');
+  const [stockHistoryResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/inventory/history'),
+    stockHistory.getByRole('button', { name: 'Search stock history' }).click(),
+  ]);
+  assert.equal(stockHistoryResponse.status(), 200, 'adult stock history filters should return household records');
+  const matchedMovement = page.locator('.inventory-history-results article').filter({ hasText: stockName });
+  await matchedMovement.getByText(/Used 1 /).waitFor();
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-inventory.png`, fullPage: true });
   screenshots.push(`${engine.name()}-inventory.png`);
   await page.locator('button[data-nav=more]:visible').click();
