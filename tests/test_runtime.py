@@ -15,6 +15,8 @@ import urllib.request
 import uuid
 from datetime import date, timedelta
 
+from app.security import hash_password
+
 VIDEO_MP4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
 THUMBNAIL_JPEG = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9"
 
@@ -243,6 +245,62 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 200)
         return result
+
+    def test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version(self):
+        owner, child, other = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        other_household, other_owner = str(uuid.uuid4()), str(uuid.uuid4())
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("INSERT INTO households(id,name,timezone) VALUES(?,?,?)",
+                               (other_household, "Separate Test Home", "America/Chicago"))
+            connection.execute("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                               VALUES(?,?,?,?,?,'owner')""",
+                               (other_owner, other_household, "other-parent", hash_password("A disposable passphrase"), "Other Parent"))
+        status, other_auth = self.request(other, "/api/login", {
+            "username": "other-parent", "password": "A disposable passphrase",
+        })
+        self.assertEqual(status, 200)
+        _, member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child", "role": "child",
+            "password": "A disposable passphrase",
+        })
+        _, child_auth = self.request(child, "/api/login", {
+            "username": "child", "password": "A disposable passphrase",
+        })
+        job_id = str(uuid.uuid4())
+        actor = owner_auth["user"]
+        with sqlite3.connect(self.database_path) as connection:
+            household_id = connection.execute("SELECT household_id FROM users WHERE id=?", (actor["id"],)).fetchone()[0]
+            connection.execute("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,result,expires_at)
+                VALUES(?,?,?,'calendar','proposal',?,datetime('now','+1 day'))""",
+                (job_id, household_id, actor["id"], json.dumps({"kind": "calendar", "data": {"events": [{
+                    "title": "School concert", "start": "2035-04-05T18:00", "end": "2035-04-05T19:00",
+                }]}})))
+
+        status, inbox = self.request(owner, "/api/six")
+        self.assertEqual((status, inbox["modelEnabled"], [job["id"] for job in inbox["jobs"]]),
+                         (200, False, [job_id]))
+        path = f"/api/six/{job_id}/proposal"
+        payload = {"expectedVersion": 1, "proposal": {"kind": "calendar", "data": {"events": [{
+            "title": "Updated concert", "start": "2035-04-06T18:30", "end": "2035-04-06T19:30",
+        }]}}}
+        status, _ = self.request(child, path, {**payload, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4())})
+        self.assertEqual(status, 403)
+        status, _ = self.request(other, path, {**payload, "csrf": other_auth["csrf"], "mutationId": str(uuid.uuid4())})
+        self.assertEqual(status, 404)
+        status, edited = self.request(owner, path, {**payload, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4())})
+        self.assertEqual((status, edited["state"], edited["version"]), (200, "proposal", 2))
+        status, _ = self.request(owner, f"/api/six/{job_id}/decision", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "confirm": True,
+        })
+        self.assertEqual(status, 409)
+        status, saved = self.request(owner, f"/api/six/{job_id}/decision", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2, "confirm": True,
+        })
+        self.assertEqual((status, saved["state"]), (200, "applied"))
+        _, events = self.request(owner, "/api/calendar?from=2035-04-06&to=2035-04-07")
+        self.assertEqual([event["title"] for event in events["events"]], ["Updated concert"])
 
     def test_calendar_occurrence_and_future_edit_scopes(self):
         owner = self.client()
@@ -660,13 +718,25 @@ class RuntimeTest(unittest.TestCase):
                     self.assertEqual([event["title"] for event in saved["events"]], ["school concert", "class trip"])
                 if kind == "grocery":
                     self.assertEqual(self.request(owner, "/api/shopping")[1]["items"], [])
-                    proposal_id = f"/api/six/{job['id']}/decision"
+                    proposal_path = f"/api/six/{job['id']}/proposal"
+                    decision_path = f"/api/six/{job['id']}/decision"
+                    stale_version = job["version"]
+                    status, job = write(proposal_path, {
+                        "expectedVersion": stale_version,
+                        "proposal": {"kind": "grocery", "data": {"items": [
+                            {"title": "Rolled oats for pancakes", "quantity": "3 bags", "category": "Pantry"},
+                        ]}},
+                    })
+                    self.assertEqual((status, job["state"], job["version"]), (200, "proposal", stale_version + 1))
+                    status, stale = write(decision_path, {"confirm": True, "expectedVersion": stale_version})
+                    self.assertEqual(status, 409)
                     decision = {"confirm": True, "expectedVersion": job["version"]}
                     request_id = str(uuid.uuid4())
-                    self.assertEqual(write(proposal_id, decision, request_id)[1]["state"], "applied")
-                    self.assertEqual(write(proposal_id, decision, request_id)[1]["state"], "applied")
+                    self.assertEqual(write(decision_path, decision, request_id)[1]["state"], "applied")
+                    self.assertEqual(write(decision_path, decision, request_id)[1]["state"], "applied")
                     self.assertEqual(len(self.request(owner, "/api/shopping")[1]["items"]), 1)
-                    self.assertIn("oats", self.request(owner, "/api/shopping")[1]["items"][0]["title"].lower())
+                    self.assertEqual(self.request(owner, "/api/shopping")[1]["items"][0]["title"],
+                                     "Rolled oats for pancakes")
                 if kind == "question":
                     self.assertEqual(job["result"]["topic"], "shopping")
                     self.assertIn("1 to get", job["result"]["lines"][0])

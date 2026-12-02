@@ -25,7 +25,90 @@ function preview(result) {
     ${fields.instructions ? `<p class="six-text">${h(fields.instructions)}</p>` : ''}`;
 }
 
-export function sixView(data) {
+function input(name, label, value, type = 'text', attributes = '') {
+  return `<label class="field">${label}<input type="${type}" name="${name}" value="${h(value ?? '')}" ${attributes}></label>`;
+}
+
+function textarea(name, label, value, attributes = '') {
+  return `<label class="field">${label}<textarea name="${name}" ${attributes}>${h(value ?? '')}</textarea></label>`;
+}
+
+function select(name, label, value, options) {
+  return `<label class="field">${label}<select name="${name}">${options.map(([id, title]) =>
+    `<option value="${h(id)}" ${value === id ? 'selected' : ''}>${h(title)}</option>`).join('')}</select></label>`;
+}
+
+function proposalEditor(job, members, saving) {
+  const kind = job.result?.kind;
+  const data = job.result?.data;
+  if (!data || !['grocery', 'calendar', 'chore', 'recipe'].includes(kind)) return '';
+  const controls = [];
+  if (kind === 'grocery') {
+    (data.items || []).forEach((item, index) => controls.push(`<fieldset class="six-edit-item">
+      <legend>Grocery item ${index + 1}</legend>
+      <label class="checkbox-field"><input type="checkbox" name="itemInclude_${index}" checked> Keep this item</label>
+      ${input(`itemTitle_${index}`, 'Item', item.title, 'text', 'maxlength="120" required')}
+      ${input(`itemQuantity_${index}`, 'Quantity', item.quantity, 'text', 'maxlength="40"')}
+      ${input(`itemCategory_${index}`, 'Category', item.category, 'text', 'maxlength="60"')}
+    </fieldset>`));
+  } else if (kind === 'calendar') {
+    const categories = [['general', 'General'], ['family', 'Family'], ['school', 'School'],
+      ['appointment', 'Appointment'], ['birthday', 'Birthday'], ['anniversary', 'Anniversary'], ['other', 'Other']];
+    (data.events || []).forEach((event, index) => controls.push(`<fieldset class="six-edit-item">
+      <legend>Event ${index + 1}</legend>
+      ${input(`eventTitle_${index}`, 'Title', event.title, 'text', 'maxlength="120" required')}
+      ${input(`eventStart_${index}`, 'Start (date or local date/time)', event.start, 'text', 'maxlength="32" required')}
+      ${input(`eventEnd_${index}`, 'End (exclusive date for all-day events)', event.end, 'text', 'maxlength="32" required')}
+      <label class="checkbox-field"><input type="checkbox" name="eventAllDay_${index}" ${event.allDay ? 'checked' : ''}> All day</label>
+      ${select(`eventCategory_${index}`, 'Category', event.category || 'general', categories)}
+      ${textarea(`eventDetails_${index}`, 'Notes', event.details, 'maxlength="1000"')}
+      <input type="hidden" name="eventCalendar_${index}" value="${h(event.calendarId || '')}">
+      <input type="hidden" name="eventTimezone_${index}" value="${h(event.timezone || '')}">
+      <input type="hidden" name="eventAssignee_${index}" value="${h(event.assignedTo || '')}">
+    </fieldset>`));
+  } else if (kind === 'chore') {
+    const repeats = [['once', 'One time'], ['daily', 'Daily'], ['weekly', 'Weekly']];
+    const routines = [['morning', 'Morning'], ['anytime', 'Anytime'], ['bedtime', 'Bedtime']];
+    const selected = new Set(data.assignees || []);
+    const activeMembers = members.filter(member => member.role !== 'display' && !member.disabled_at);
+    controls.push(`<fieldset class="six-edit-item"><legend>Chore schedule</legend>
+      ${input('choreTitle', 'Chore', data.title, 'text', 'maxlength="120" required')}
+      ${textarea('choreDetails', 'Instructions', data.details, 'maxlength="1000"')}
+      ${input('choreStart', 'Start date', data.start, 'date', 'required')}
+      ${select('choreRepeat', 'Repeat', data.repeat || 'once', repeats)}
+      ${select('choreRoutine', 'Routine', data.routine || 'anytime', routines)}
+      ${input('chorePoints', 'Points', data.points ?? 0, 'number', 'min="0" max="10000" step="1" required')}
+      <label class="checkbox-field"><input type="checkbox" name="choreApproval" ${data.approvalRequired ? 'checked' : ''}> Require adult approval when completed</label>
+      <fieldset class="form"><legend>Assigned members</legend>${activeMembers.map(member =>
+        `<label class="checkbox-field"><input type="checkbox" name="choreAssignee" value="${h(member.id)}" ${selected.has(member.id) ? 'checked' : ''}> ${h(member.display_name)}</label>`).join('') || '<p class="item-detail">No active assignable members.</p>'}</fieldset>
+    </fieldset>`);
+  } else if (kind === 'recipe') {
+    controls.push(`<fieldset class="six-edit-item"><legend>Recipe</legend>
+      ${input('recipeTitle', 'Title', data.title, 'text', 'maxlength="120" required')}
+      ${input('recipeServings', 'Servings', data.servings, 'number', 'min="1" max="1000" step="1" required')}
+      ${input('recipeTags', 'Tags (comma separated)', (data.tags || []).join(', '), 'text', 'maxlength="660"')}
+      ${textarea('recipeInstructions', 'Instructions', data.instructions, 'maxlength="8000"')}
+      ${textarea('recipeDetails', 'Notes', data.details, 'maxlength="1000"')}
+      ${(data.ingredients || []).map((item, index) => `<fieldset class="six-edit-item">
+        <legend>Ingredient ${index + 1}</legend>
+        <label class="checkbox-field"><input type="checkbox" name="ingredientInclude_${index}" checked> Keep this ingredient</label>
+        ${input(`ingredientName_${index}`, 'Ingredient', item.name, 'text', 'maxlength="120" required')}
+        ${input(`ingredientQuantity_${index}`, 'Quantity (leave blank if unknown)', item.quantity, 'text', 'maxlength="12"')}
+        ${input(`ingredientUnit_${index}`, 'Unit', item.unit, 'text', 'maxlength="30"')}
+        ${input(`ingredientCategory_${index}`, 'Category', item.category, 'text', 'maxlength="60"')}
+      </fieldset>`).join('')}
+    </fieldset>`);
+  }
+  return `<details class="six-proposal-editor" data-panel="six-edit-${h(job.id)}">
+    <summary>Edit proposal before applying</summary>
+    <form class="form six-edit-form" data-six-edit="${h(job.id)}" data-six-kind="${h(kind)}" data-six-version="${h(job.version)}">
+      ${controls.join('')}
+      <button class="secondary" type="submit" ${saving ? 'disabled' : ''}>Save proposal edits</button>
+    </form>
+  </details>`;
+}
+
+export function sixView(data, members = [], saving = false) {
   return `<header class="greeting"><h1>Six</h1></header>
     ${data?.modelEnabled ? `<form class="card form form-card" id="six-form">
       <label class="field">Action<select name="kind">${TYPES.map(([id,label]) => `<option value="${id}">${label}</option>`).join('')}</select></label>
@@ -39,6 +122,7 @@ export function sixView(data) {
       <p class="item-detail">${STATUS[job.state]}</p>
       ${preview(job.result)}
       ${job.state === 'proposal' ? `<div class="actions">
+        ${proposalEditor(job, members, saving)}
         <button type="button" class="primary" data-six-decision="${h(job.id)}" data-six-confirm="true">Apply proposal</button>
         <button type="button" class="secondary" data-six-decision="${h(job.id)}" data-six-confirm="false">Dismiss</button>
       </div>` : ''}

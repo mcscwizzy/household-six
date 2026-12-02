@@ -84,6 +84,40 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: `Complete ${taskTitle}` }).click();
   await page.getByRole('button', { name: `Completed ${taskTitle}` }).waitFor();
 
+  await page.locator('button[data-nav=more]:visible').click();
+  const sixMembersLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/members');
+  const sixJobsLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/six');
+  await page.getByRole('button', { name: 'Six' }).click();
+  await Promise.all([sixMembersLoaded, sixJobsLoaded]);
+  await page.getByRole('heading', { name: 'Six' }).waitFor();
+  await page.evaluate(async () => {
+    const { sixView } = await import('/six.js');
+    const example = document.createElement('div');
+    example.innerHTML = sixView({ modelEnabled: false, jobs: [{
+      id: 'browser-edit-proposal', kind: 'grocery', state: 'proposal', version: 1,
+      result: { kind: 'grocery', data: { items: [{ title: 'Oats', quantity: '2 bags', category: '' }] } },
+    }] });
+    document.querySelector('main.main').replaceChildren(example);
+  });
+  await page.locator('details.six-proposal-editor summary').last().click();
+  const editInput = page.locator('form[data-six-edit] input[name="itemTitle_0"]');
+  await editInput.fill('Oats for pancakes');
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.locator('form[data-six-edit]').screenshot({ path: `${artifactDir}/${engine.name()}-six-proposal-edit.png` });
+  screenshots.push(`${engine.name()}-six-proposal-edit.png`);
+  const sixRefresh = page.waitForResponse(response => new URL(response.url()).pathname === '/api/six');
+  const session = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
+  const revisionEvent = await page.request.post(`${baseURL}/api/calendar`, { data: {
+    csrf: session.csrf, mutationId: crypto.randomUUID(), title: `Proposal refresh ${engine.name()}`,
+    start: '2035-04-06T18:00', end: '2035-04-06T19:00', timezone: 'America/Chicago',
+  } });
+  assert.equal(revisionEvent.status(), 201);
+  await sixRefresh;
+  assert.equal(await editInput.inputValue(), 'Oats for pancakes',
+    `${engine.name()} real-time refresh should preserve unsaved Six proposal edits`);
+  await page.locator('button[data-nav=tasks]:visible').click();
+  await page.getByRole('heading', { name: 'Chore board' }).waitFor();
+
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const dimensions = await page.evaluate(() => ({

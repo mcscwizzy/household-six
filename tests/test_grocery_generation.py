@@ -83,6 +83,13 @@ class GroceryGenerationTest(unittest.TestCase):
         self.assertEqual(self.sync(), {"created": 0, "updated": 0, "removed": 1})
         self.assertTrue(self.generated_groceries()[0]["deleted_at"])
 
+    def test_unmeasured_recipe_ingredients_generate_groceries_without_inventing_amounts(self):
+        recipe = self.create_recipe(name="Fresh basil", quantity="", unit="")
+        self.plan_meal(recipe)
+
+        self.assertEqual(self.sync(), {"created": 1, "updated": 0, "removed": 0})
+        self.assertEqual(self.generated_groceries()[0]["quantity"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

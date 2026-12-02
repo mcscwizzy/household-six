@@ -1118,19 +1118,16 @@ app.add_api_route("/api/meals/groceries", meals_write, methods=["POST"], name="m
 def six_read(request: Request):
     user = authorized(RequestContext(request))
     require_permission(user, "assistant.use")
-    if not assistant.available():
-        return {"modelEnabled": False, "jobs": []}
     return assistant.list_jobs(database.engine(DB_PATH), user)
 
 
 async def six_write(request: Request):
-    if not assistant.available():
-        raise DomainError(404, "The assistant is disabled.")
     return await domain_write(request, assistant, "six", limit=800_000)
 
 
 app.add_api_route("/api/six", six_write, methods=["POST"], name="six.enqueue")
 app.add_api_route("/api/six/{target}/decision", six_write, methods=["POST"], name="six.decision")
+app.add_api_route("/api/six/{target}/proposal", six_write, methods=["POST"], name="six.proposal.update")
 
 
 @app.get("/api/inventory")

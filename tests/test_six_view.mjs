@@ -15,6 +15,25 @@ assert.match(view, /All day · 2027-03-09/, 'one-day all-day events show a singl
 assert.doesNotMatch(view, /2027-03-09–2027-03-10/, 'the exclusive end date is not presented as an inclusive span');
 assert.equal((view.match(/<li>/g) || []).length, 2, 'the full event batch is shown before confirmation');
 assert.match(view, /data-six-decision="proposal-1" data-six-confirm="true"/, 'the batch has one explicit confirmation control');
+assert.match(view, /data-six-edit="proposal-1"/, 'the pending calendar batch can be edited');
+assert.match(view, /name="eventTitle_0"/, 'the calendar editor exposes its title');
+assert.match(view, /name="eventStart_1"/, 'the calendar editor exposes every event in the batch');
+
+const editable = sixView({ modelEnabled: false, jobs: [
+  { id: 'grocery-1', kind: 'grocery', state: 'proposal', version: 3,
+    result: { kind: 'grocery', data: { items: [{ title: 'Oats', quantity: '2 bags', category: '' }] } } },
+  { id: 'chore-1', kind: 'chore', state: 'proposal', version: 1,
+    result: { kind: 'chore', data: { title: 'Set the table', start: '2027-03-09', repeat: 'once', routine: 'anytime',
+      points: 0, approvalRequired: true, assignees: [] } } },
+  { id: 'recipe-1', kind: 'recipe', state: 'proposal', version: 2,
+    result: { kind: 'recipe', data: { title: 'Pancakes', servings: 4, instructions: 'Mix and cook.',
+      ingredients: [{ name: 'Bananas', quantity: '', unit: '', category: '' }] } } },
+] }, [{ id: 'kid', display_name: 'Kid', role: 'child', disabled_at: null }]);
+for (const id of ['grocery-1', 'chore-1', 'recipe-1']) {
+  assert.match(editable, new RegExp(`data-six-edit="${id}"`), `${id} proposal remains editable without model inference`);
+}
+assert.match(editable, /name="ingredientQuantity_0" value=""/, 'unmeasured recipe amounts remain blank in the editor');
+assert.match(editable, /name="choreAssignee" value="kid"/, 'chore proposal editor can change its household member assignment');
 
 const clarification = sixView({ modelEnabled: true, jobs: [{
   id: 'clarify-1', kind: 'calendar', state: 'clarification', version: 2,
@@ -23,5 +42,6 @@ const clarification = sixView({ modelEnabled: true, jobs: [{
 assert.match(clarification, /Need more information/, 'clarification has a readable status');
 assert.match(clarification, /What exact date should I use\?/, 'the assistant question is visible');
 assert.doesNotMatch(clarification, /data-six-confirm="true"/, 'clarification cannot be applied as a mutation');
+assert.doesNotMatch(clarification, /data-six-edit=/, 'clarification is not editable as an action');
 
 console.log('Six multi-event proposal and clarification view checks passed.');

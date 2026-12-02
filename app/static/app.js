@@ -210,7 +210,10 @@ function formHasDraft(){
   if (screen === 'allowance' && document.activeElement?.closest('#allowance-form')) return true;
   if (screen === 'budget' && document.activeElement?.closest('.budget-form')) return true;
   if (screen === 'inventory' && document.activeElement?.closest('.inventory-stock-form')) return true;
-  if (screen === 'six' && document.activeElement?.closest('#six-form')) return true;
+  if (screen === 'six') {
+    const sixForms = [...document.querySelectorAll('#six-form, form[data-six-edit]')];
+    if (document.activeElement?.closest('#six-form, form[data-six-edit]') || sixForms.some(changedFromDefault)) return true;
+  }
   const shoppingForm = document.activeElement?.closest('#shopping-item-form, #shopping-list-form');
   if (shoppingForm || editingShoppingItem) return screen === 'shopping';
 if(!screen.startsWith('new:'))return false;const form=$('#item-form');return !!form&&(form.contains(document.activeElement)||Array.from(new FormData(form).values()).some(Boolean))}
@@ -293,7 +296,7 @@ function render(){if(!me){renderAuth();return}
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
   :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving)
   :screen==='chore-form'?choreForm(domainDraft, members, householdDate(me.timezone))
-  :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
+  :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData,members,domainSaving):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
   mode: shoppingMode, editing: editingShoppingItem,
 }):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory')):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
@@ -1067,6 +1070,55 @@ app.addEventListener('click', event => {
 
 app.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.matches('[data-six-edit]')) {
+    event.preventDefault();
+    const jobId = form.dataset.sixEdit;
+    const job = sixData?.jobs.find(entry => entry.id === jobId);
+    const version = Number(form.dataset.sixVersion);
+    if (!job || job.version !== version || job.state !== 'proposal') {
+      showFormError('This proposal changed. Refresh Six and review the latest version.');
+      return;
+    }
+    const source = new FormData(form);
+    const kind = form.dataset.sixKind;
+    const current = job.result.data;
+    let data;
+    if (kind === 'grocery') {
+      data = { items: current.items.flatMap((item, index) => source.has(`itemInclude_${index}`) ? [{
+        title: source.get(`itemTitle_${index}`), quantity: source.get(`itemQuantity_${index}`),
+        category: source.get(`itemCategory_${index}`),
+      }] : []) };
+    } else if (kind === 'calendar') {
+      data = { events: current.events.map((item, index) => ({
+        title: source.get(`eventTitle_${index}`), details: source.get(`eventDetails_${index}`),
+        start: source.get(`eventStart_${index}`), end: source.get(`eventEnd_${index}`),
+        allDay: source.has(`eventAllDay_${index}`), category: source.get(`eventCategory_${index}`),
+        calendarId: source.get(`eventCalendar_${index}`), timezone: source.get(`eventTimezone_${index}`),
+        assignedTo: source.get(`eventAssignee_${index}`),
+      })) };
+    } else if (kind === 'chore') {
+      data = {
+        title: source.get('choreTitle'), details: source.get('choreDetails'), start: source.get('choreStart'),
+        repeat: source.get('choreRepeat'), routine: source.get('choreRoutine'), points: Number(source.get('chorePoints')),
+        approvalRequired: source.has('choreApproval'), assignees: source.getAll('choreAssignee'),
+        ...(Array.isArray(current.checklist) ? { checklist: current.checklist } : {}),
+      };
+    } else if (kind === 'recipe') {
+      data = {
+        title: source.get('recipeTitle'), details: source.get('recipeDetails'), servings: Number(source.get('recipeServings')),
+        instructions: source.get('recipeInstructions'), tags: String(source.get('recipeTags') || '').split(',').map(value => value.trim()).filter(Boolean),
+        ingredients: current.ingredients.flatMap((item, index) => source.has(`ingredientInclude_${index}`) ? [{
+          name: source.get(`ingredientName_${index}`), quantity: source.get(`ingredientQuantity_${index}`),
+          unit: source.get(`ingredientUnit_${index}`), category: source.get(`ingredientCategory_${index}`),
+        }] : []),
+      };
+    }
+    if (!data) return;
+    void saveDomain(`/api/six/${encodeURIComponent(jobId)}/proposal`, 'POST', {
+      expectedVersion: version, proposal: { kind, data },
+    }, 'Proposal edits saved.', 'six');
+    return;
+  }
   if (form.id !== 'six-form') return;
   event.preventDefault();
   const source = new FormData(form);

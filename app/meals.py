@@ -99,6 +99,8 @@ def servings(data):
 
 
 def decimal_quantity(value):
+    if value == "":
+        return ""
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,4})?", value) or Decimal(value) <= 0:
         raise DomainError(422, "Ingredient quantities must be positive numbers with up to four decimal places.")
     return format(Decimal(value).normalize(), "f")
@@ -264,11 +266,15 @@ def grocery_targets(connection, household, start, end):
     totals = {}
     for ingredient in rows:
         key = json.dumps([ingredient[field].casefold() for field in ("name", "unit")], separators=(",", ":"))
-        amount = Decimal(ingredient["quantity"]) * ingredient["planned"] / ingredient["servings"]
+        amount = (Decimal(ingredient["quantity"]) * ingredient["planned"] / ingredient["servings"]
+                  if ingredient["quantity"] else None)
         if key in totals:
-            totals[key]["total"] += amount
+            if amount is None:
+                totals[key]["unmeasured"] = True
+            elif not totals[key]["unmeasured"]:
+                totals[key]["total"] += amount
         else:
-            totals[key] = {**ingredient, "total": amount}
+            totals[key] = {**ingredient, "total": amount or Decimal(0), "unmeasured": amount is None}
     return totals
 
 
@@ -297,13 +303,15 @@ def sync_groceries(connection, user, data):
     totals = grocery_targets(connection, household, start, end)
     stock = available_inventory(connection, household, today(user).isoformat())
     for key, ingredient in totals.items():
-        ingredient["total"] = max(Decimal(0), ingredient["total"] - stock.get(key, Decimal(0)))
+        if not ingredient["unmeasured"]:
+            ingredient["total"] = max(Decimal(0), ingredient["total"] - stock.get(key, Decimal(0)))
     result = {"created": 0, "updated": 0, "removed": 0}
     for key, ingredient in totals.items():
-        if ingredient["total"] <= 0:
+        if ingredient["total"] <= 0 and not ingredient["unmeasured"]:
             continue
-        amount = ingredient["total"].quantize(Decimal(".0001"), rounding=ROUND_HALF_UP) or Decimal(".0001")
-        quantity = " ".join(filter(None, [format(amount.normalize(), "f"), ingredient["unit"]]))
+        amount = ingredient["total"].quantize(Decimal(".0001"), rounding=ROUND_HALF_UP)
+        quantity = (ingredient["unit"] if ingredient["unmeasured"] else
+                    " ".join(filter(None, [format(amount.normalize(), "f"), ingredient["unit"]])))
         fields = {"title": ingredient["name"], "quantity": quantity, "category": ingredient["category"]}
         current = existing.pop(key, None)
         if current and not current["deleted_at"]:

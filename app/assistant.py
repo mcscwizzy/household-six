@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import calendar_service, chores, dashboard, meals, shopping
-from app.ledger import ADULT_ROLES
+from app.ledger import ADULT_ROLES, point_value
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 from app.ollama import Ollama
 
@@ -460,6 +460,92 @@ def approve(connection, user, plan):
         raise DomainError(409, "This result does not change the household.")
 
 
+def validate_proposal_edit(connection, user, current, proposal):
+    if not isinstance(current, dict) or not isinstance(proposal, dict) or set(proposal) != {"kind", "data"}:
+        raise DomainError(422, "Check the proposed action and try again.")
+    kind = current.get("kind")
+    if proposal["kind"] != kind or not isinstance(proposal["data"], dict):
+        raise DomainError(422, "The proposed action type cannot be changed.")
+    data = proposal["data"]
+    household = user["household_id"]
+    if kind == "grocery":
+        items = data.get("items")
+        if set(data) != {"items"} or not isinstance(items, list) or not 1 <= len(items) <= 10:
+            raise DomainError(422, "Keep between one and ten grocery items in this proposal.")
+        if not all(isinstance(item, dict) for item in items):
+            raise DomainError(422, "Check the grocery items and try again.")
+        return {"items": [{
+            "title": clean(item.get("title"), 120, required=True),
+            "quantity": clean(item.get("quantity", ""), 40),
+            "category": clean(item.get("category", ""), 60),
+        } for item in items]}
+    if kind == "calendar":
+        events = data.get("events")
+        if set(data) != {"events"} or not isinstance(events, list) or not 1 <= len(events) <= 10:
+            raise DomainError(422, "Keep between one and ten calendar events in this proposal.")
+        parsed = []
+        allowed = {"title", "details", "start", "end", "allDay", "category", "calendarId", "timezone", "assignedTo"}
+        for event in events:
+            if not isinstance(event, dict) or set(event) - allowed:
+                raise DomainError(422, "Check the calendar event fields and try again.")
+            timezone = clean(event.get("timezone") or user["timezone"], 64, required=True)
+            fields = {
+                "title": clean(event.get("title"), 120, required=True),
+                "details": clean(event.get("details", ""), 1000),
+                "start": clean(event.get("start"), 32, required=True),
+                "end": clean(event.get("end"), 32, required=True),
+                "allDay": event.get("allDay", False), "category": event.get("category", "general"),
+                "calendarId": clean(event.get("calendarId", ""), 64) or None,
+                "timezone": timezone, "assignedTo": clean(event.get("assignedTo", ""), 64),
+            }
+            calendar_service.validate(connection, household, fields, ZoneInfo(user["timezone"]))
+            parsed.append(fields)
+        return {"events": parsed}
+    if kind == "chore":
+        allowed = {"title", "details", "start", "repeat", "routine", "points", "approvalRequired", "assignees", "checklist"}
+        if set(data) - allowed:
+            raise DomainError(422, "Check the chore proposal fields and try again.")
+        repeat, routine = data.get("repeat", "once"), data.get("routine", "anytime")
+        approval = data.get("approvalRequired", False)
+        if repeat not in ("once", "daily", "weekly") or routine not in ("anytime", "morning", "bedtime") or type(approval) is not bool:
+            raise DomainError(422, "Choose an available routine and repeat schedule.")
+        assignees = data.get("assignees", [])
+        if (not isinstance(assignees, list) or len(assignees) > 30
+                or not all(isinstance(member, str) for member in assignees)):
+            raise DomainError(422, "Choose available household members.")
+        assignees = list(dict.fromkeys(assignees))
+        for member in assignees:
+            if not row(connection, """SELECT 1 FROM users WHERE household_id=:h AND id=:member
+                AND disabled_at IS NULL AND role<>'display'""", h=household, member=member):
+                raise DomainError(422, "Choose available household members.")
+        data = {
+            "title": clean(data.get("title"), 120, required=True), "details": clean(data.get("details", ""), 1000),
+            "start": calendar_service.parse_date(data.get("start")).isoformat(), "repeat": repeat, "routine": routine,
+            "points": point_value(data), "approvalRequired": approval, "assignees": assignees,
+        }
+        if "checklist" in proposal["data"]:
+            checklist = proposal["data"]["checklist"]
+            if not isinstance(checklist, list) or len(checklist) > 20 or not all(isinstance(value, str) for value in checklist):
+                raise DomainError(422, "Add no more than 20 checklist steps.")
+            data["checklist"] = [clean(value, 160, required=True) for value in checklist]
+        return data
+    if kind == "recipe":
+        if set(data) - {"title", "details", "servings", "instructions", "ingredients", "tags"}:
+            raise DomainError(422, "Check the recipe proposal fields and try again.")
+        normalized = {
+            "title": clean(data.get("title"), 120, required=True), "details": clean(data.get("details", ""), 1000),
+            "servings": meals.servings(data), "instructions": data.get("instructions", ""),
+            "ingredients": data.get("ingredients"), "tags": data.get("tags", []),
+        }
+        instructions, ingredients, tags = meals.recipe_fields(normalized)
+        normalized["instructions"] = instructions
+        normalized["ingredients"] = [{key: item[key] for key in ("name", "quantity", "unit", "category")}
+                                      for item in ingredients]
+        normalized["tags"] = tags
+        return normalized
+    raise DomainError(409, "This result does not support editing.")
+
+
 def write(database, user, operation, target, data):
     allowed(user)
     household, actor = user["household_id"], user["id"]
@@ -490,7 +576,19 @@ def write(database, user, operation, target, data):
                 VALUES(:id,:h,:actor,:kind,'queued',:payload,datetime('now','+1 day'))""", id=entity, h=household,
                       actor=actor, kind=kind, payload=json.dumps({"text": prompt, "source_text": source_text, "image": image}))
             mutation.finish(entity, 1)
-        elif not entity:
+        elif not entity and operation == "six.proposal.update":
+            entity = target
+            current = selected_job(connection, household, actor, entity)
+            if current["state"] != "proposal" or expected_version(data) != current["version"]:
+                raise DomainError(409, "This proposal is no longer awaiting confirmation.")
+            proposal = data.get("proposal")
+            edited = validate_proposal_edit(connection, user, current["result"], proposal)
+            result = {**current["result"], "data": edited}
+            statement(connection, """UPDATE assistant_jobs SET result=:result,version=version+1
+                WHERE household_id=:h AND actor_id=:actor AND id=:id AND state='proposal' AND version=:version""",
+                      result=json.dumps(result), h=household, actor=actor, id=entity, version=current["version"])
+            mutation.finish(entity, current["version"] + 1)
+        elif not entity and operation == "six.decision":
             entity = target
             current = selected_job(connection, household, actor, entity)
             if current["state"] != "proposal" or expected_version(data) != current["version"]:
@@ -504,6 +602,8 @@ def write(database, user, operation, target, data):
             statement(connection, """UPDATE assistant_jobs SET state=:state,version=version+1
                 WHERE household_id=:h AND actor_id=:actor AND id=:id""", state=state, h=household, actor=actor, id=entity)
             mutation.finish(entity, current["version"] + 1)
+        elif not entity:
+            raise DomainError(404, "This assistant action was not found.")
         connection.commit()
         return 202 if operation == "six.enqueue" else 200, selected_job(connection, household, actor, entity), (
             None if mutation.replay_id else entity
