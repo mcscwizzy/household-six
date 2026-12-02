@@ -26,7 +26,7 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
                 endpoint = route.endpoint
                 names = set(getattr(getattr(endpoint, "__code__", None), "co_names", ()))
                 guarded = endpoint in {server.read_api, server.write_api} or bool(
-                    names & {"authorized", "require_permission", "domain_write"}
+                    names & {"authorized", "require_permission", "domain_write", "_subscription_write_context"}
                 )
                 self.assertTrue(guarded, f"{method} {path} ({route.name}) has no visible auth guard")
                 protected_routes.append((method, path))
@@ -75,6 +75,27 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         with self.assertRaises(DomainError) as denied:
             server.enforce_domain_write_permission("calendar.create", "child")
         self.assertEqual(denied.exception.status, 403)
+
+    def test_calendar_subscription_routes_are_authenticated_and_use_calendar_permissions(self):
+        expected = {
+            ("GET", "/api/calendar/subscriptions"),
+            ("POST", "/api/calendar/subscriptions"),
+            ("POST", "/api/calendar/subscriptions/{subscription_id}/sync"),
+            ("DELETE", "/api/calendar/subscriptions/{subscription_id}"),
+        }
+        actual = {
+            (method, route.path)
+            for route in server.app.routes
+            for method in set(getattr(route, "methods", ()) or ())
+            if (method, route.path) in expected
+        }
+        self.assertEqual(actual, expected)
+        self.assertEqual(server.write_permission("calendar.subscription.create", "adult"), "calendar.write")
+        self.assertEqual(server.write_permission("calendar.subscription.sync", "adult"), "calendar.write")
+        self.assertEqual(server.write_permission("calendar.subscription.delete", "adult"), "calendar.write")
+        self.assertTrue(permissions.allowed("adult", "calendar.write"))
+        self.assertFalse(permissions.allowed("child", "calendar.write"))
+        self.assertFalse(permissions.allowed("display", "calendar.write"))
 
 
 if __name__ == "__main__":

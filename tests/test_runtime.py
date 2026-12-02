@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sqlite3
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -36,7 +37,7 @@ class RuntimeTest(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("inline_server.py"))],
             env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": self.base.rsplit(":", 1)[1],
                  "DATA_DIR": directory.name, "APP_URL": self.base, "HOUSEHOLD_TIMEZONE": "America/Chicago",
-                 "REMINDER_POLL_SECONDS": "1"},
+                 "REMINDER_POLL_SECONDS": "1", "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "false"},
             stdout=log, stderr=log,
         )
 
@@ -76,6 +77,43 @@ class RuntimeTest(unittest.TestCase):
             raw = response.read()
             return response.status, json.loads(raw) if raw else None
 
+    def start_subscription_server(self):
+        directory = tempfile.TemporaryDirectory(prefix="household-six-ics-runtime-")
+        self.addCleanup(directory.cleanup)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        log = tempfile.TemporaryFile()
+        self.addCleanup(log.close)
+        process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name("inline_server.py"))],
+            env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": str(port), "DATA_DIR": directory.name,
+                 "APP_URL": base, "HOUSEHOLD_TIMEZONE": "America/Chicago", "REMINDER_POLL_SECONDS": "1",
+                 "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "true"}, stdout=log, stderr=log,
+        )
+
+        def stop():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
+
+        self.addCleanup(stop)
+        for _ in range(100):
+            if process.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(base + "/api/health", timeout=1) as response:
+                    if response.headers.get("Server") == "uvicorn":
+                        self.base = base
+                        self.database_path = Path(directory.name, "household.sqlite3")
+                        return
+            except OSError:
+                pass
+            time.sleep(.05)
+        log.seek(0)
+        raise AssertionError("Subscription Uvicorn did not start: " + log.read().decode()[-4000:])
+
     def test_unauthenticated_requests_to_every_non_public_api_route_are_denied(self):
         from app import server
 
@@ -104,6 +142,71 @@ class RuntimeTest(unittest.TestCase):
                 protected += 1
 
         self.assertGreater(protected, 50)
+
+    def test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped(self):
+        owner, child, display, foreign = (self.client() for _ in range(4))
+        owner_auth = self.setup_owner(owner)
+        create_fields = {"name": "School feed", "url": "https://calendar.example/feed.ics?secret=private-value",
+                         "calendarId": "", "mutationId": str(uuid.uuid4()), "csrf": owner_auth["csrf"]}
+        self.assertEqual(self.request(owner, "/api/calendar/subscriptions")[0], 404)
+        self.assertEqual(self.request(owner, "/api/calendar/subscriptions", create_fields)[0], 404)
+
+        self.start_subscription_server()
+        owner = self.client()
+        child = self.client()
+        display = self.client()
+        foreign = self.client()
+        owner_auth = self.setup_owner(owner)
+        calendar_id = self.request(owner, "/api/calendars")[1]["calendars"][0]["id"]
+        for username, role in (("child", "child"), ("display", "display")):
+            self.assertEqual(self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": username.title(), "username": username,
+                "role": role, "password": "A disposable passphrase",
+            })[0], 201)
+        child_auth = self.request(child, "/api/login", {
+            "username": "child", "password": "A disposable passphrase",
+        })[1]
+        display_auth = self.request(display, "/api/login", {
+            "username": "display", "password": "A disposable passphrase",
+        })[1]
+
+        fields = {"name": "School feed", "url": "https://calendar.example/feed.ics?secret=private-value",
+                  "calendarId": calendar_id, "mutationId": str(uuid.uuid4()), "csrf": owner_auth["csrf"]}
+        status, created = self.request(owner, "/api/calendar/subscriptions", fields)
+        self.assertEqual(status, 201)
+        self.assertNotIn("private-value", repr(created))
+        listed = self.request(owner, "/api/calendar/subscriptions")[1]["subscriptions"]
+        self.assertEqual([item["id"] for item in listed], [created["id"]])
+        self.assertNotIn("url", listed[0])
+        self.assertNotIn("private-value", repr(listed))
+
+        sync_path = f"/api/calendar/subscriptions/{created['id']}/sync"
+        delete_path = f"/api/calendar/subscriptions/{created['id']}"
+        self.assertEqual(self.request(owner, sync_path, {"csrf": "wrong"})[0], 403)
+        self.assertEqual(self.request(child, "/api/calendar/subscriptions", fields, method="POST")[0], 403)
+        self.assertEqual(self.request(child, sync_path, {"csrf": child_auth["csrf"]})[0], 403)
+        self.assertEqual(self.request(display, sync_path, {"csrf": display_auth["csrf"]})[0], 403)
+        self.assertEqual(self.request(child, delete_path, {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        }, method="DELETE")[0], 403)
+
+        foreign_auth = self.setup_foreign_owner(foreign)
+        self.assertEqual(self.request(foreign, sync_path, {"csrf": foreign_auth["csrf"]})[0], 404)
+        self.assertEqual(self.request(foreign, delete_path, {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        }, method="DELETE")[0], 404)
+
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("UPDATE calendar_subscriptions SET source_url=? WHERE id=?",
+                               ("https://127.0.0.1/feed.ics?private=transport-secret", created["id"]))
+        status, rejected = self.request(owner, sync_path, {"csrf": owner_auth["csrf"]})
+        self.assertEqual((status, rejected["status"], rejected["safeErrorCode"]), (200, "error", "unsafe_destination"))
+        self.assertNotIn("transport-secret", repr(rejected))
+
+        self.assertEqual(self.request(owner, delete_path, {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        }, method="DELETE")[0], 204)
+        self.assertEqual(self.request(owner, "/api/calendar/subscriptions")[1]["subscriptions"], [])
 
     def test_authenticated_workflow(self):
         owner, child = self.client(), self.client()

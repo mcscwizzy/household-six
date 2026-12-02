@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_service, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_service, calendar_subscriptions, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -772,6 +772,10 @@ def secure_cookie():
     return os.environ.get("APP_URL", "https://localhost").startswith("https://")
 
 
+def calendar_subscriptions_enabled():
+    return os.environ.get("CALENDAR_ICS_SUBSCRIPTIONS_ENABLED", "false").strip().lower() == "true"
+
+
 @asynccontextmanager
 async def lifespan(_):
     await run_in_threadpool(migrate)
@@ -782,6 +786,8 @@ async def lifespan(_):
         on_delivery=lambda household: EVENTS.publish(household, {"kind": "notification", "action": "delivered"}))
     allowance_stop = await run_in_threadpool(allowance.start_worker, database.engine(DB_PATH),
         on_credit=lambda household: EVENTS.publish(household, {"kind": "allowance", "action": "credited"}))
+    calendar_subscription_stop = await run_in_threadpool(
+        calendar_subscriptions.start_worker, database.engine(DB_PATH), enabled=calendar_subscriptions_enabled())
     try:
         if MCP_HTTP_SERVER is None:
             yield
@@ -793,6 +799,8 @@ async def lifespan(_):
             stop.set()
         reminder_stop.set()
         allowance_stop.set()
+        if calendar_subscription_stop:
+            calendar_subscription_stop.set()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -1052,6 +1060,71 @@ def calendar_export(request: Request):
     require_permission(user, "calendar.read")
     return Response(calendar_service.export_ics(database.engine(DB_PATH), user), media_type="text/calendar",
                     headers={"Content-Disposition": 'attachment; filename="household-six.ics"'})
+
+
+def _require_calendar_subscription_feature():
+    if not calendar_subscriptions_enabled():
+        raise DomainError(404, "That calendar resource was not found.")
+
+
+@app.get("/api/calendar/subscriptions", name="calendar.subscription.list")
+def calendar_subscriptions_read(request: Request):
+    user = authorized(RequestContext(request))
+    require_permission(user, "calendar.read")
+    _require_calendar_subscription_feature()
+    return calendar_subscriptions.load_subscriptions(database.engine(DB_PATH), user)
+
+
+async def _subscription_write_context(request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    data = await context.body(32768)
+    user = authorized(context, mutation=data)
+    enforce_domain_write_permission(request.scope["route"].name, user["role"])
+    _require_calendar_subscription_feature()
+    return context, data, user
+
+
+@app.post("/api/calendar/subscriptions", name="calendar.subscription.create")
+async def calendar_subscription_create(request: Request):
+    context, data, user = await _subscription_write_context(request)
+
+    def save():
+        status, result, entity = calendar_subscriptions.create_subscription(
+            database.engine(DB_PATH), user, data)
+        if entity:
+            EVENTS.publish(user["household_id"], {"kind": "calendar", "id": entity, "action": "subscription.create"})
+        return JSONResponse(result, status_code=status)
+
+    return await run_in_threadpool(save)
+
+
+@app.post("/api/calendar/subscriptions/{subscription_id}/sync", name="calendar.subscription.sync")
+async def calendar_subscription_sync(request: Request, subscription_id: str):
+    context, _data, user = await _subscription_write_context(request)
+
+    def sync():
+        calendar_subscriptions.get_subscription_for_household(database.engine(DB_PATH), user, subscription_id)
+        result = calendar_subscriptions.sync_subscription(database.engine(DB_PATH), subscription_id)
+        EVENTS.publish(user["household_id"], {"kind": "calendar", "id": subscription_id, "action": "subscription.sync"})
+        return JSONResponse(result, status_code=200)
+
+    return await run_in_threadpool(sync)
+
+
+@app.delete("/api/calendar/subscriptions/{subscription_id}", name="calendar.subscription.delete")
+async def calendar_subscription_delete(request: Request, subscription_id: str):
+    _context, data, user = await _subscription_write_context(request)
+
+    def delete():
+        status, result, entity = calendar_subscriptions.delete_subscription(
+            database.engine(DB_PATH), user, subscription_id, data)
+        if entity:
+            EVENTS.publish(user["household_id"], {"kind": "calendar", "id": entity, "action": "subscription.delete"})
+        return Response(status_code=status) if status == 204 else JSONResponse(result, status_code=status)
+
+    return await run_in_threadpool(delete)
 
 
 async def calendar_write(request: Request):

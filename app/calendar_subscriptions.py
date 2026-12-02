@@ -276,6 +276,54 @@ def load_subscriptions(database, user):
     return {"subscriptions": [_serialize_subscription(item) for item in records]}
 
 
+def get_subscription_for_household(database, user, subscription_id):
+    with database.connect() as connection:
+        record = _subscription_record(connection, subscription_id, user["household_id"])
+    if not record:
+        raise DomainError(404, "That calendar subscription was not found.")
+    return _serialize_subscription(record)
+
+
+def delete_subscription(database, user, subscription_id, data):
+    """Remove the private feed URL and soft-delete only its source-owned events."""
+    if user["role"] not in {"owner", "admin", "adult"}:
+        raise DomainError(403, "Only an adult can manage calendar subscriptions.")
+    if not isinstance(data, dict) or set(data) - {"csrf", "mutationId"}:
+        raise DomainError(422, "Check the calendar subscription request and try again.")
+    from app import calendar_service
+    household = user["household_id"]
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        mutation = Mutation(connection, user, "calendar.subscription.delete", data, subscription_id)
+        if mutation.replay_id:
+            connection.commit()
+            return 204, None, None
+        subscription = row(connection, """SELECT id FROM calendar_subscriptions
+            WHERE id=:id AND household_id=:household AND archived_at IS NULL""",
+            id=subscription_id, household=household)
+        if not subscription:
+            raise DomainError(404, "That calendar subscription was not found.")
+        mappings = statement(connection, """SELECT event_id,recurrence_id FROM calendar_subscription_events
+            WHERE subscription_id=:id AND household_id=:household""",
+            id=subscription_id, household=household).mappings().all()
+        for mapping in mappings:
+            if mapping["recurrence_id"]:
+                statement(connection, """DELETE FROM calendar_occurrence_overrides
+                    WHERE household_id=:household AND override_item_id=:event""",
+                    household=household, event=mapping["event_id"])
+            statement(connection, """UPDATE items SET deleted_at=COALESCE(deleted_at,CURRENT_TIMESTAMP),
+                version=CASE WHEN deleted_at IS NULL THEN version+1 ELSE version END,
+                updated_at=CASE WHEN deleted_at IS NULL THEN CURRENT_TIMESTAMP ELSE updated_at END
+                WHERE id=:event AND household_id=:household AND kind='event'""",
+                event=mapping["event_id"], household=household)
+            calendar_service.sync_event_reminder(connection, user, mapping["event_id"])
+        statement(connection, "DELETE FROM calendar_subscriptions WHERE id=:id AND household_id=:household",
+                  id=subscription_id, household=household)
+        mutation.finish(subscription_id, 1)
+        connection.commit()
+    return 204, None, subscription_id
+
+
 def _mark_failure(database, subscription_id, code, now):
     allowed = {"invalid_url", "unsafe_destination", "dns_error", "network_error", "redirect",
                "invalid_status", "too_large", "invalid_response", "parse_error"}

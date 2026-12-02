@@ -82,10 +82,10 @@
 - Return no URL or secret query data from read APIs. On cross-household IDs return the generic 404 used by existing domain modules.
 - Start and stop the persistent worker in FastAPI lifespan only when `CALENDAR_ICS_SUBSCRIPTIONS_ENABLED` is explicitly true. Default false; worker sequentially claims at most two due feeds per poll.
 
-- [ ] **Step 1: Write failing HTTP tests** for default-off behavior, adult allow/child/display denial, CSRF, foreign-household IDs, URL secrecy, manual sync and worker disabled/restart recovery.
-- [ ] **Step 2: Run the focused tests** and verify they fail on missing routes/worker behavior.
-- [ ] **Step 3: Implement** the routes, explicit permission mapping, environment gate and graceful worker shutdown.
-- [ ] **Step 4: Run focused live-Uvicorn tests** with a mocked fetch boundary and the standard Python suite.
+- [x] **Step 1: Write failing HTTP tests** for default-off behavior, adult allow/child/display denial, CSRF, foreign-household IDs, URL secrecy, manual sync and worker disabled/restart recovery.
+- [x] **Step 2: Run the focused tests** and verify they fail on missing routes/worker behavior.
+- [x] **Step 3: Implement** the routes, explicit permission mapping, environment gate and graceful worker shutdown.
+- [x] **Step 4: Run focused live-Uvicorn tests** with a private-address fetch rejection and the service restart recovery tests.
 - [ ] **Step 5: Commit** the authenticated API and worker lifecycle.
 
 ### Task 4: Calendar UI, documentation and release evidence

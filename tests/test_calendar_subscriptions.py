@@ -7,8 +7,9 @@ import uuid
 
 from app import database
 from app.calendar_subscriptions import (MAX_FEED_BYTES, FeedFetchError, FeedResponse, create_subscription,
-                                        fetch_feed, load_subscriptions, start_worker, sync_due,
-                                        sync_subscription, validate_feed_url)
+                                        delete_subscription, fetch_feed, get_subscription_for_household,
+                                        load_subscriptions, start_worker, sync_due, sync_subscription,
+                                        validate_feed_url)
 from app.mutations import DomainError
 
 
@@ -370,6 +371,49 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
         processed = sync_due(self.engine, now=now, max_jobs=100, fetcher=fetcher)
         self.assertEqual(len(processed), 2)
         self.assertEqual(len(calls), 2)
+
+    def test_due_sync_recovers_from_database_reopen(self):
+        _, feed, _ = self.create_feed()
+        now = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE calendar_subscriptions SET next_sync_at=? WHERE id=?",
+                                       ((now - timedelta(seconds=1)).isoformat(), feed["id"]))
+        database.engine.cache_clear()
+        database.migrate(self.path)
+        self.engine = database.engine(self.path)
+        completed = sync_due(self.engine, now=now,
+                             fetcher=lambda *_args: FeedResponse(304, b"", None, None))
+        self.assertEqual(len(completed), 1)
+        with self.engine.connect() as connection:
+            state = connection.exec_driver_sql("SELECT status,failure_count FROM calendar_subscriptions WHERE id=?",
+                                               (feed["id"],)).mappings().one()
+        self.assertEqual(tuple(state.values()), ("synced", 0))
+
+    def test_subscription_management_scopes_ids_and_removes_private_url_on_delete(self):
+        _, feed, _ = self.create_feed()
+        with self.assertRaises(DomainError) as foreign:
+            get_subscription_for_household(self.engine, self.actor("foreign"), feed["id"])
+        self.assertEqual(foreign.exception.status, 404)
+        self.assertEqual(load_subscriptions(self.engine, self.actor("foreign"))["subscriptions"], [])
+        self.sync(feed["id"], self.ics(self.event("remove-me", "Imported school event")))
+        with self.engine.connect() as connection:
+            event_id = connection.exec_driver_sql("SELECT event_id FROM calendar_subscription_events WHERE subscription_id=?",
+                                                  (feed["id"],)).scalar_one()
+
+        request = {"mutationId": str(uuid.uuid4())}
+        with self.assertRaises(DomainError) as denied:
+            delete_subscription(self.engine, self.actor("child"), feed["id"], request)
+        self.assertEqual(denied.exception.status, 403)
+        self.assertEqual(delete_subscription(self.engine, self.actor(), feed["id"], request)[0], 204)
+        self.assertEqual(delete_subscription(self.engine, self.actor(), feed["id"], request)[0], 204)
+        with self.engine.connect() as connection:
+            source_count = connection.exec_driver_sql("SELECT count(*) FROM calendar_subscriptions WHERE id=?",
+                                                       (feed["id"],)).scalar_one()
+            mapping_count = connection.exec_driver_sql("SELECT count(*) FROM calendar_subscription_events WHERE subscription_id=?",
+                                                        (feed["id"],)).scalar_one()
+            event = connection.exec_driver_sql("SELECT title,deleted_at FROM items WHERE id=?", (event_id,)).mappings().one()
+        self.assertEqual((source_count, mapping_count), (0, 0))
+        self.assertEqual((event["title"], bool(event["deleted_at"])), ("Imported school event", True))
 
 
 if __name__ == "__main__":
