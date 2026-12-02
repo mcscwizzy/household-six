@@ -4,6 +4,7 @@
 
 - Corrected the desktop navigation grid so the main screen begins below the top bar instead of after the full-height side rail. Added browser assertions at 768, 1024 and 1440 px.
 
+- Tightened public ICS fetches to a five-second wall-clock deadline including DNS, rejected reserved IPv4 translation prefixes, and serialized manual and scheduled reconciliation. Added a profile-scoped offline replay follow-up when an account switch occurs during a pending request, and disabled all subscription controls while one request is active.
 
 - Closed an offline replay race where an online-triggered replay could finish after a new queue entry arrived and leave it pending. Replay requests arriving during an active attempt now schedule a follow-up pass; the Chromium/WebKit queue flow and full browser suite pass.
 
