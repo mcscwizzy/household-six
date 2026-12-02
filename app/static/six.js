@@ -1,7 +1,7 @@
 import { escapeHtml as h } from './html.js';
 
 const TYPES = [['grocery','Grocery list'], ['calendar','Calendar events'], ['chore','Chore'],
-  ['question','Household question'], ['recipe','Recipe extraction'], ['document','Document or image extraction']];
+  ['question','Household question'], ['inventory','Inventory item'], ['recipe','Recipe extraction'], ['document','Document or image extraction']];
 const STATUS = { queued: 'Queued', running: 'Processing', proposal: 'Review before saving', result: 'Result',
   clarification: 'Need more information', applied: 'Saved', dismissed: 'Dismissed', failed: 'Could not process' };
 

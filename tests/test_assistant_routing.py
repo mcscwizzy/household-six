@@ -1,5 +1,6 @@
 """Deterministic Six routes keep explicit, low-risk requests out of free-form extraction."""
 from pathlib import Path
+import json
 import tempfile
 import unittest
 
@@ -22,6 +23,52 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
             {"title": "pasta", "quantity": "2 boxes", "category": ""},
             {"title": "tomato sauce", "quantity": "1 jar", "category": ""},
         ])
+
+    def test_explicit_inventory_addition_becomes_a_deterministic_pending_proposal(self):
+        routed = assistant.deterministic_interpret(
+            "inventory", "Add 2 bags of rice to the freezer.", USER)
+
+        self.assertEqual((routed["state"], routed["processingMode"]), ("proposal", "deterministic"))
+        self.assertEqual(routed["result"], {"kind": "inventory", "data": {
+            "title": "rice", "details": "", "location": "freezer", "quantity": "2",
+            "unit": "bags", "threshold": "0", "expiresOn": "", "barcode": "",
+        }})
+
+    def test_inventory_addition_asks_for_missing_quantity_or_storage_location(self):
+        for text, expected in (
+            ("Add rice to the freezer.", "quantity"),
+            ("Add 2 bags of rice to inventory.", "location"),
+            ("Add -2 bags of rice to the freezer.", "quantity"),
+        ):
+            with self.subTest(text=text):
+                routed = assistant.deterministic_interpret("inventory", text, USER)
+                self.assertEqual(routed["state"], "clarification")
+                self.assertIn(expected, routed["result"]["message"].casefold())
+
+    def test_model_extraction_with_missing_inventory_fields_returns_clarification(self):
+        class MissingInventoryModel:
+            def generate(self, *_args, **_kwargs):
+                return json.dumps({"title": "Rice", "location": "freezer", "quantity": "", "unit": "",
+                                   "threshold": "0", "expires_on": "", "barcode": "", "details": ""})
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "household.sqlite3")
+            database.migrate(path)
+            engine = database.engine(path)
+            with engine.begin() as connection:
+                statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
+                    VALUES('inventory-job','home','owner','inventory','queued',:payload,datetime('now','+1 day'))""",
+                          payload=json.dumps({"text": "I have some rice in the freezer.", "image": None}))
+
+            self.assertTrue(assistant.run_once(engine, MissingInventoryModel()))
+            job = assistant.list_jobs(engine, {**USER, "id": "owner", "household_id": "home"})["jobs"][0]
+            self.assertEqual(job["state"], "clarification")
+            self.assertIn("quantity", job["result"]["message"].casefold())
+            with engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM inventory_stock").scalar_one(), 0)
 
     def test_explicit_calendar_date_and_time_are_parsed_exactly(self):
         routed = assistant.deterministic_interpret(

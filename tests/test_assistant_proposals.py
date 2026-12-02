@@ -134,6 +134,31 @@ class AssistantProposalEditTest(unittest.TestCase):
         self.assertEqual(inventory.load(self.engine, self.owner, "")["items"][0]["title"], "Brown rice")
         self.assertEqual(inventory.load(self.engine, self.owner, "")["items"][0]["quantity"], "3")
 
+    def test_inventory_proposal_can_be_edited_confirmed_and_replayed_once(self):
+        proposed = assistant.deterministic_interpret(
+            "inventory", "Add 2 bags of rice to the pantry.", self.owner)["result"]
+        proposal_id = str(uuid.uuid4())
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,result,expires_at)
+                VALUES(:id,'home','owner','inventory','proposal',:result,datetime('now','+1 day'))""",
+                id=proposal_id, result=json.dumps(proposed))
+
+        self.assertEqual(inventory.load(self.engine, self.owner, "")["items"], [])
+        edited = {"kind": "inventory", "data": {**proposed["data"], "quantity": "3", "unit": "bags"}}
+        _, pending, _ = assistant.write(self.engine, self.owner, "six.proposal.update", proposal_id,
+                                        self.mutation(expectedVersion=1, proposal=edited))
+        self.assertEqual((pending["state"], pending["version"], pending["result"]["data"]["quantity"]),
+                         ("proposal", 2, "3"))
+
+        confirmation = self.mutation(expectedVersion=2, confirm=True)
+        _, applied, _ = assistant.write(self.engine, self.owner, "six.decision", proposal_id, confirmation)
+        _, replay, _ = assistant.write(self.engine, self.owner, "six.decision", proposal_id, confirmation)
+
+        self.assertEqual((applied["state"], replay["state"]), ("applied", "applied"))
+        self.assertEqual([(item["title"], item["quantity"], item["location"]) for item in
+                          inventory.load(self.engine, self.owner, "")["items"]], [("rice", "3", "pantry")])
+
 
 if __name__ == "__main__":
     unittest.main()

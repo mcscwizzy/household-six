@@ -9,6 +9,9 @@ const view = sixView({ modelEnabled: true, jobs: [{
   ] } },
 }] });
 
+assert.match(view, /<option value="inventory">Inventory item<\/option>/,
+  'inventory addition is an available Six action');
+
 assert.match(view, /School concert/, 'the first proposed event is visible');
 assert.match(view, /Class trip/, 'the second proposed event is visible');
 assert.match(view, /All day · 2027-03-09/, 'one-day all-day events show a single date and an all-day label');

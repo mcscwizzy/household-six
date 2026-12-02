@@ -58,11 +58,11 @@
 - Consumes: `inventory.save`, `inventory.apply_proposal`, existing job edit/decision operations.
 - Produces: strict `InventoryOutput`, `prepare("inventory", ...)`, and an inventory request option in the existing Six form.
 
-- [ ] Test exact-quantity, explicit-location deterministic proposals; ambiguous location and malformed quantity clarification; editable fields; and confirm/replay persistence.
-- [ ] Verify the tests fail before implementation.
-- [ ] Add strict inventory extraction and clarification rules; keep every proposed change pending.
-- [ ] Add the existing-style edit form and server validation for location, stock, expiry, barcode, and notes.
-- [ ] Run the focused service and view tests.
+- [x] Test exact-quantity, explicit-location deterministic proposals; ambiguous location and malformed quantity clarification; editable fields; and confirm/replay persistence.
+- [x] Verify the tests fail before implementation.
+- [x] Add strict inventory extraction and clarification rules; keep every proposed change pending.
+- [x] Add the existing-style edit form and server validation for location, stock, expiry, barcode, and notes.
+- [x] Run the focused service and view tests.
 
 ### Task 3: Maintenance schedule proposals
 
