@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hardened offline chore and shopping completion synchronization. IndexedDB rows are household/member scoped and keep a stable operation UUID, expected version and minimal retry state. Authenticated startup/login recovers interrupted attempts; replay checks both `/api/me` identity fields, 401 waits for the same profile, transient failures stop after three tries, and conflicts remain reviewable until cancelled. The queue UI now refreshes on status changes. Chromium and WebKit cover scope isolation, cancellation, ambiguous committed-response replay, reload recovery, 401 reauthentication, stale conflicts and bounded retries.
+
 - Expanded Six with adult-only, deterministic inventory, home-maintenance, vehicle-service and household-schedule queries. The application runs household-scoped reads and returns bounded results; the model does not execute database queries. Added pending inventory-addition and maintenance-schedule proposals with strict server validation, editable fields, versioned explicit confirmation and reminder synchronization. A missing or ambiguous maintenance due date remains a clarification. No new migration was needed.
 - Expanded the checked-in Six evaluation fixtures from 100 to 112 cases for the new query topics and inventory/maintenance proposals. The full set passed against the live application and local `qwen3.5:0.8b` (112/112; 105 deterministic and 7 local-model requests; zero confirmed mutations). Measured latency was 1.141 s median and 5.304 s p95; sampled Ollama use reached 203.19% CPU and 1.851 GiB of its 4 GiB limit. See `docs/AI_EVALUATION.md` for groups and limits.
 

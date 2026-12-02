@@ -11,7 +11,7 @@ import { calendarForm, calendarView, moveCalendar, rangeFor } from './calendar.j
 import { householdDate, shiftDay } from './dates.js';
 import { shoppingView } from './shopping.js';
 import { escapeHtml as esc } from './html.js';
-import { clearLegacyCaches, clearQueued, queuedFor, removeQueued, storeQueued } from './offline.js';
+import { clearLegacyCaches, clearQueued, queuedFor, recoverInterruptedQueue, removeQueued, storeQueued } from './offline.js';
 import { maintenanceCompleteForm, maintenanceForm, maintenanceView, vehicleForm, vehiclesView, vehicleServiceForm } from './property-care.js';
 import { budgetView } from './budget.js';
 import { devotionalView, planDayField } from './devotional.js';
@@ -62,6 +62,8 @@ let renderedMarkup = null;
 let refreshTimer = null;
 let latestInteraction = 0;
 let queueReplay = null;
+let queueRetryTimer = null;
+let queueRetryAt = 0;
 let announcementData = null;
 let showExpired = false;
 let habitsData = null;
@@ -140,6 +142,9 @@ function resetPrivateViews() {
   queuedOperations = [];
   queuePanelOpen = false;
   queueOperationsInFlight.clear();
+  if (queueRetryTimer) clearTimeout(queueRetryTimer);
+  queueRetryTimer = null;
+  queueRetryAt = 0;
   announcementData = null;
   showExpired = false;
   inventoryData = null;
@@ -171,7 +176,7 @@ function resetPrivateViews() {
   loadSequence++;
 }
 
-async function expireLocalSession(){const expiredId=me?.id;if(expiredId)try{await clearQueued(expiredId)}catch{}try{await clearTrustedSnapshot()}catch{}clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';if(live){live.close();live=null}renderAuth(false)}
+async function expireLocalSession(){try{await clearTrustedSnapshot()}catch{}clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';if(live){live.close();live=null}renderAuth(false)}
 clearLegacyCaches();
 function changedFromDefault(form) {
   return Array.from(form.elements).some(element => {
@@ -235,7 +240,8 @@ function setNotice(text,isError=false){message=isError?'':text;error=isError?tex
 async function api(path,options={}){const headers={'Content-Type':'application/json',...(options.headers||{})};if(options.method&&options.method!=='GET'&&csrf)headers['X-CSRF-Token']=csrf;return fetch(path,{...options,headers,credentials:'same-origin'})}
 function navButton(id,side=false){const [name,icon]=modules[id];return `<button class="${side?'side-button':'nav-item'} ${screen===id?'active':''}" data-nav="${id}">${side?`<span>${icon}</span><span>${name}</span>`:`<span class="nav-icon">${icon}</span><span>${name==='Shopping lists'?'Lists':name}</span>`}</button>`}
 function queuedItemTitle(operation){const candidates=[...items,...(shoppingData?.items||[]),...(dashboardData?.chores||[]),...(dashboardData?.overdue||[]),...(dashboardData?.unscheduled||[])];return candidates.find(item=>item.id===operation.itemId)?.title||'Household completion'}
-function queuedChangesView(){if(!me||!queuedOperations.length)return '';const count=queuedOperations.length;return `<section class="offline-queue card" aria-label="Pending household changes"><button class="secondary" type="button" data-queue-review aria-expanded="${queuePanelOpen}">Review pending changes (${count})</button>${queuePanelOpen?`<div class="offline-queue-panel"><p class="item-detail">These completion requests belong to your signed-in profile.</p>${queuedOperations.map(operation=>`<article class="offline-queue-row"><span>${esc(queuedItemTitle(operation))}</span><button class="secondary" type="button" data-queue-cancel="${esc(operation.key)}" ${queueOperationsInFlight.has(operation.key)?'disabled':''}>${queueOperationsInFlight.has(operation.key)?'Syncing…':'Cancel queued completion'}</button></article>`).join('')}</div>`:''}</section>`}
+function queuedOperationStatus(operation){if(queueOperationsInFlight.has(operation.key)||operation.status==='syncing')return 'Syncing now.';if(operation.status==='retrying')return 'Temporary server issue. A retry is scheduled.';if(operation.status==='reauth')return 'Sign in again to resume synchronization.';if(operation.status==='conflict'){const details={forbidden:'This profile can no longer complete this item.',missing:'This item no longer exists.',stale:'This item changed on another device.',invalid:'This completion needs to be submitted again online.'};return `${details[operation.outcome]||'This completion could not be applied.'} Cancel it, refresh the list, then try again.`}if(operation.status==='failed')return 'Automatic retries stopped. Cancel this request and try again while online.';return 'Waiting to sync when this device is online.'}
+function queuedChangesView(){if(!me||!queuedOperations.length)return '';const count=queuedOperations.length;return `<section class="offline-queue card" aria-label="Pending household changes"><button class="secondary" type="button" data-queue-review aria-expanded="${queuePanelOpen}">Review pending changes (${count})</button>${queuePanelOpen?`<div class="offline-queue-panel"><p class="item-detail">These completion requests belong to your signed-in household and profile.</p>${queuedOperations.map(operation=>`<article class="offline-queue-row" data-queue-status="${esc(operation.status)}"><div><strong>${esc(queuedItemTitle(operation))}</strong><span class="item-detail">${esc(queuedOperationStatus(operation))}</span></div><button class="secondary" type="button" data-queue-cancel="${esc(operation.key)}" ${queueOperationsInFlight.has(operation.key)?'disabled':''}>${queueOperationsInFlight.has(operation.key)?'Syncing…':'Cancel queued completion'}</button></article>`).join('')}</div>`:''}</section>`}
 function shell(content){return `<div class="shell"><aside class="side"><div class="side-brand"><img src="/logo.svg" alt=""><span>Household Six</span></div>${['today','calendar','tasks','meals','more'].map(x=>navButton(x,true)).join('')}<div class="side-spacer"></div><button class="side-button" data-action="theme">◐ <span>Appearance</span></button></aside><header class="topbar"><div class="brand"><img src="/logo.svg" alt=""><span>Household Six</span></div><div class="top-actions"><span class="connection ${offline?'offline':''}">${authState==='offline-authorized'?'Offline authorized · changes pending':'● Local & private'}</span><button class="theme" data-action="theme" aria-label="Toggle appearance">◐</button></div></header><main class="main">${message?`<div class="notice">${esc(message)}</div>`:''}${error?`<div class="notice error">${esc(error)}</div>`:''}${queuedChangesView()}${content}<p class="footer-note">Your household. Your hardware. Your data.</p></main><nav class="bottom-nav" aria-label="Main navigation">${['today','calendar','tasks','meals','more'].map(x=>navButton(x)).join('')}</nav>${!['shopping','calendar','calendar-form','chore-form','reward-form','rewards','meal-form','recipe-form','meals','recipes','six','inventory','inventory-form','announcement-form','announcements','habit-form','habits','allowance','budget','budget-bill-form','budget-goal-form','maintenance','maintenance-form','vehicles','vehicle-form','vehicle-service-form','documents','photos','devotional','emergency'].includes(screen)&&canCreateKind(screen==='tasks'?'task':screen==='events'?'event':screen)?'<button class="quick" data-action="add" aria-label="Add item">+</button>':''}${quickOpen?quickMenu():''}</div>`}
 function memberChips(balances){return `<div class="member-row">${balances.map(m=>`<div class="member"><span class="avatar color-${avatarColor(m.color)}">${esc(m.display_name.slice(0,1).toUpperCase())}</span>${esc(m.display_name)}${` · ${m.points} pts`}</div>`).join('')}</div>`}
 function avatarColor(color){return ({'#233C32':'forest','#78937D':'sage','#C69A5D':'gold','#54768C':'blue','#9B6B72':'rose','#7B6C9B':'violet'})[color]||'sage'}
@@ -383,7 +389,7 @@ function renderTrustedOffline(){
 function clearOfflineSnapshotMemory(){if(offlineLockTimer)clearTimeout(offlineLockTimer);offlineLockTimer=null;offlineSnapshot=null;offlineVaultMode=false;offlineUnlockError='';trustedOfflineInfo=null}
 async function discardTrustedOffline(identity){
   try{await clearTrustedSnapshot()}catch{}
-  if(identity?.id)try{await clearQueued(identity.id)}catch{}
+  if(identity?.id&&identity?.householdId)try{await clearQueued(identity.householdId,identity.id)}catch{}
   clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];
 }
 function lockOfflineSnapshot(){if(offlineLockTimer)clearTimeout(offlineLockTimer);offlineLockTimer=null;offlineSnapshot=null;me=null;csrf='';screen='offline-home';offlineUnlockError='';renderTrustedOffline()}
@@ -487,7 +493,7 @@ app.addEventListener('click',async event=>{
     catch{error='Offline data could not be removed from this browser.';render()}
   }
 });
-async function authSubmit(event){event.preventDefault();const f=new FormData(event.currentTarget),setup=!!f.get('household');try{const res=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(f))});const data=await res.json();if(!res.ok)throw Error(data.error);await clearSnapshotForDifferentIdentity(data.user).catch(()=>{});localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive();}catch(e){error=e.message||'Could not reach your household server.';renderAuth(setup)}}
+async function authSubmit(event){event.preventDefault();const f=new FormData(event.currentTarget),setup=!!f.get('household');try{const res=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(Object.fromEntries(f))});const data=await res.json();if(!res.ok)throw Error(data.error);await clearSnapshotForDifferentIdentity(data.user).catch(()=>{});localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';await recoverInterruptedQueue(me.householdId,me.id).catch(()=>{});if(me.role==='display')screen='wall';await loadData();startLive();}catch(e){error=e.message||'Could not reach your household server.';renderAuth(setup)}}
 async function invitationClaimSubmit(event){
   event.preventDefault();
   try {
@@ -495,7 +501,7 @@ async function invitationClaimSubmit(event){
     const data=await response.json();
     if(!response.ok)throw Error(data.error||'Invitation could not be accepted.');
     await clearSnapshotForDifferentIdentity(data.user).catch(()=>{});localStorage.removeItem(SIGNED_OUT);me=data.user;csrf=data.csrf;authState='authenticated';screen=me.role==='display'?'wall':'today';error='';
-    await loadData();startLive();
+    await recoverInterruptedQueue(me.householdId,me.id).catch(()=>{});await loadData();startLive();
   }catch(err){error=err.message||'Invitation could not be accepted.';renderAuth(false)}
 }
 async function loadData({ background = false } = {}) {
@@ -1748,21 +1754,24 @@ app.addEventListener('submit', event => {
 });
 
 async function refreshQueuedOperations() {
+  const householdId = me?.householdId;
   const memberId = me?.id;
-  if (!memberId) {
+  if (!householdId || !memberId) {
     queuedOperations = [];
     queuePanelOpen = false;
     return;
   }
   try {
-    const pending = (await queuedFor(memberId)).filter(operation => operation.userId === memberId);
-    if (me?.id !== memberId) return;
-    const previous = queuedOperations.map(operation => operation.key).join('|');
+    const pending = await queuedFor(householdId, memberId);
+    if (me?.id !== memberId || me?.householdId !== householdId) return;
+    const summarize = entries => entries.map(operation =>
+      [operation.key, operation.status, operation.outcome, operation.attempt, operation.nextAt].join(':')).join('|');
+    const previous = summarize(queuedOperations);
     queuedOperations = pending;
     if (!pending.length) queuePanelOpen = false;
-    if (previous !== pending.map(operation => operation.key).join('|')) render();
+    if (previous !== summarize(pending)) render();
   } catch {
-    if (me?.id === memberId) queuedOperations = [];
+    if (me?.id === memberId && me?.householdId === householdId) queuedOperations = [];
   }
 }
 
@@ -1773,20 +1782,22 @@ function queuedItemFor(operation) {
 }
 
 async function cancelQueuedOperation(key) {
+  const householdId = me?.householdId;
   const memberId = me?.id;
-  const operation = queuedOperations.find(entry => entry.key === key && entry.userId === memberId);
-  if (!memberId || !operation) return;
+  const operation = queuedOperations.find(entry => entry.key === key && entry.userId === memberId
+    && entry.householdId === householdId);
+  if (!householdId || !memberId || !operation) return;
   if (queueOperationsInFlight.has(key)) {
     setNotice('This completion is already syncing and can no longer be cancelled.', true);
     return;
   }
   try {
-    await removeQueued(key);
+    await removeQueued(key, householdId, memberId);
   } catch {
     setNotice('This device could not cancel the queued completion.', true);
     return;
   }
-  if (me?.id !== memberId) return;
+  if (me?.id !== memberId || me?.householdId !== householdId) return;
   queuedOperations = queuedOperations.filter(entry => entry.key !== key);
   if (!queuedOperations.length) queuePanelOpen = false;
   const item = queuedItemFor(operation);
@@ -1816,68 +1827,219 @@ app.addEventListener('click', event => {
 
 function flushQueue() {
   if (queueReplay || !me || !navigator.onLine) return queueReplay;
-  queueReplay = replayCompletions(me.id).catch(() => {}).finally(() => { queueReplay = null; });
+  queueReplay = replayCompletions(me.householdId, me.id).catch(() => {}).finally(() => { queueReplay = null; });
   return queueReplay;
 }
 
-async function replayCompletions(memberId) {
-  const queue = (await queuedFor(memberId)).filter(operation => operation.userId === memberId && operation.nextAt <= Date.now());
-  if (!queue.length || me?.id !== memberId) return;
+function scheduleQueueReplay(delay) {
+  const retryAt = Date.now() + Math.max(100, Math.min(delay, 60_000));
+  if (queueRetryTimer && queueRetryAt <= retryAt) return;
+  if (queueRetryTimer) clearTimeout(queueRetryTimer);
+  queueRetryAt = retryAt;
+  queueRetryTimer = setTimeout(() => {
+    queueRetryTimer = null;
+    queueRetryAt = 0;
+    void flushQueue();
+  }, retryAt - Date.now());
+}
+
+async function setQueuedState(operation, status, outcome = '', nextAt = 0, attempt = operation.attempt) {
+  const updated = { ...operation, status, outcome, nextAt, attempt };
+  await storeQueued(updated);
+  Object.assign(operation, updated);
+  return operation;
+}
+
+function conflictOutcome(status) {
+  return ({ 403: 'forbidden', 404: 'missing', 409: 'stale', 422: 'invalid' })[status] || 'rejected';
+}
+
+async function scheduleQueueRetry(operation) {
+  const attempt = operation.attempt + 1;
+  if (attempt >= 3) {
+    await setQueuedState(operation, 'failed', 'retry-limit', 0, attempt);
+    return;
+  }
+  const delay = 1000 * (2 ** (attempt + 1));
+  await setQueuedState(operation, 'retrying', '', Date.now() + delay, attempt);
+  scheduleQueueReplay(delay);
+}
+
+async function replayCompletions(householdId, memberId) {
+  if (!householdId || !memberId || me?.id !== memberId || me?.householdId !== householdId) return;
+  const operations = await queuedFor(householdId, memberId);
+  if (!operations.length || me?.id !== memberId || me?.householdId !== householdId) return;
+  const now = Date.now();
+  const eligible = operations.filter(operation => !['conflict', 'failed', 'syncing'].includes(operation.status));
+  const queue = eligible.filter(operation => operation.nextAt <= now);
+  if (!queue.length) {
+    const nextAt = Math.min(...eligible.map(operation => operation.nextAt).filter(value => value > now));
+    if (Number.isFinite(nextAt)) scheduleQueueReplay(nextAt - now);
+    await refreshQueuedOperations();
+    return;
+  }
   let session;
   try {
     const response = await api('/api/me');
-    if (response.status === 401) return expireLocalSession();
-    if (!response.ok) return;
+    if (response.status === 401) {
+      await Promise.all(queue.map(operation => setQueuedState(operation, 'reauth')));
+      await expireLocalSession();
+      return;
+    }
+    if (!response.ok) {
+      await Promise.all(queue.map(operation => scheduleQueueRetry(operation)));
+      await refreshQueuedOperations();
+      return;
+    }
     session = await response.json();
   } catch {
+    await Promise.all(queue.map(operation => scheduleQueueRetry(operation).catch(() => {})));
+    await refreshQueuedOperations();
     return;
   }
-  if (me?.id !== memberId) return;
-  if (session.user?.id !== memberId) return expireLocalSession();
+  if (me?.id !== memberId || me?.householdId !== householdId) return;
+  if (session.user?.id !== memberId || session.user?.householdId !== householdId) {
+    await Promise.all(queue.map(operation => setQueuedState(operation, 'reauth')));
+    await expireLocalSession();
+    return;
+  }
   csrf = session.csrf;
   let refreshed = false;
+  let refreshData = false;
   for (const operation of queue) {
-    if (me?.id !== memberId) return;
+    if (me?.id !== memberId || me?.householdId !== householdId) return;
     if (queueOperationsInFlight.has(operation.key)) continue;
     queueOperationsInFlight.add(operation.key);
-    render();
     try {
+      await setQueuedState(operation, 'syncing');
+      render();
       const response = await api(`/api/items/${encodeURIComponent(operation.itemId)}/complete`, {
         method: 'POST',
         body: JSON.stringify({ csrf: session.csrf, memberId, expectedVersion: operation.expectedVersion,
-          mutationId: operation.mutationId }),
+          mutationId: operation.operationId }),
       });
-      if (me?.id !== memberId) return;
-      if (response.status === 401) return expireLocalSession();
-      if (response.status >= 500) throw Error('Temporary server error');
-      await removeQueued(operation.key);
-      refreshed = true;
-      if (!response.ok) {
-        const detail = await response.json();
-        setNotice(detail.error || 'A queued completion could not be saved.', true);
+      if (me?.id !== memberId || me?.householdId !== householdId) return;
+      if (response.status === 401) {
+        await setQueuedState(operation, 'reauth');
+        await expireLocalSession();
+        return;
+      }
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        await scheduleQueueRetry(operation);
+      } else if (!response.ok) {
+        await setQueuedState(operation, 'conflict', conflictOutcome(response.status));
+        refreshData = true;
+      } else {
+        await removeQueued(operation.key, householdId, memberId);
+        refreshed = true;
       }
     } catch {
-      operation.attempt++;
-      if (operation.attempt >= 3) {
-        await removeQueued(operation.key);
-        refreshed = true;
-        setNotice('A completion could not sync. Refresh and try again.', true);
-      } else {
-        const delay = 1000 * (2 ** operation.attempt);
-        operation.nextAt = Date.now() + delay;
-        await storeQueued(operation);
-        setTimeout(flushQueue, delay);
-      }
+      await scheduleQueueRetry(operation).catch(() => {});
+    } finally {
+      queueOperationsInFlight.delete(operation.key);
+      if (me?.id === memberId && me?.householdId === householdId) render();
     }
-    queueOperationsInFlight.delete(operation.key);
-    if (me?.id === memberId) render();
   }
-  if (refreshed && me?.id === memberId) await loadData();
-  else if (me?.id === memberId) await refreshQueuedOperations();
+  if ((refreshed || refreshData) && me?.id === memberId && me?.householdId === householdId) await loadData();
+  else if (me?.id === memberId && me?.householdId === householdId) await refreshQueuedOperations();
 }
-async function complete(id){const sources=screen==='shopping'?(shoppingData?.items||[]):screen==='today'?
-  [...(dashboardData?.chores||[]),...(dashboardData?.overdue||[]),...(dashboardData?.unscheduled||[])]:items;
-  const item=sources.find(i=>i.id===id);if(!item)return;const original=item.completed,operation={key:`${me.id}:${crypto.randomUUID()}`,userId:me.id,itemId:item.id,expectedVersion:item.version,mutationId:crypto.randomUUID(),attempt:0,nextAt:0};item.completed=1;render();let response;try{response=await api(`/api/items/${encodeURIComponent(id)}/complete`,{method:'POST',body:JSON.stringify({csrf,expectedVersion:operation.expectedVersion,mutationId:operation.mutationId,memberId:operation.userId})})}catch{try{await storeQueued(operation);await refreshQueuedOperations()}catch{item.completed=original;setNotice('This device could not queue the change. Reconnect and try again.',true);return}offline=true;authState='offline-authorized';if(navigator.onLine)setTimeout(flushQueue,1000);setNotice('Completion is queued for this signed-in member. It will sync after reconnection.');return}if(response.status===401){item.completed=original;await expireLocalSession();return}if(response.status===403){item.completed=original;setNotice('This account is not allowed to complete that task.',true);return}if(response.status===404){items=items.filter(x=>x.id!==id);setNotice('That task no longer exists. The list has been refreshed.');render();return}if(response.status===409){item.completed=original;setNotice('This task changed on another device. Refreshing the household list.');await loadData();return}if(response.status===422){item.completed=original;const data=await response.json();setNotice(data.error||'Refresh this task before completing it.',true);render();return}if(response.status>=500){try{await storeQueued(operation);await refreshQueuedOperations()}catch{item.completed=original;setNotice('This device could not queue a retry. Please try again.',true);return}setTimeout(flushQueue,1000);setNotice('The server is temporarily unavailable. This completion will retry.');return}if(!response.ok){item.completed=original;setNotice('The task could not be completed.',true);return}const saved=await response.json();Object.assign(item,saved);offline=false;authState='authenticated';render()}
+async function complete(id) {
+  const sources = screen === 'shopping' ? (shoppingData?.items || []) : screen === 'today'
+    ? [...(dashboardData?.chores || []), ...(dashboardData?.overdue || []), ...(dashboardData?.unscheduled || [])]
+    : items;
+  const item = sources.find(entry => entry.id === id);
+  if (!item || !me?.householdId || !me?.id || me.role === 'display') return;
+  const householdId = me.householdId;
+  const memberId = me.id;
+  const original = item.completed;
+  const operationId = crypto.randomUUID();
+  const operation = { key: `${householdId}:${memberId}:${operationId}`, householdId, userId: memberId,
+    itemId: item.id, expectedVersion: item.version, operationId, attempt: 0, nextAt: 0,
+    status: 'pending', outcome: '' };
+  item.completed = 1;
+  render();
+  let response;
+  try {
+    response = await api(`/api/items/${encodeURIComponent(id)}/complete`, { method: 'POST',
+      body: JSON.stringify({ csrf, expectedVersion: operation.expectedVersion, mutationId: operation.operationId,
+        memberId: operation.userId }) });
+  } catch {
+    const disconnected = !navigator.onLine;
+    operation.attempt = disconnected ? 0 : 1;
+    operation.status = disconnected ? 'pending' : 'retrying';
+    operation.nextAt = disconnected ? 0 : Date.now() + 2000;
+    try {
+      await storeQueued(operation);
+    } catch {
+      item.completed = original;
+      setNotice('This device could not queue the change. Reconnect and try again.', true);
+      return;
+    }
+    if (me?.id === memberId && me?.householdId === householdId) {
+      await refreshQueuedOperations();
+      offline = true;
+      authState = 'offline-authorized';
+      if (!disconnected) scheduleQueueReplay(2000);
+      setNotice('Completion is queued for this signed-in member. It will sync after reconnection.');
+    }
+    return;
+  }
+  if (response.status === 401) {
+    item.completed = original;
+    await expireLocalSession();
+    return;
+  }
+  if (response.status === 403) {
+    item.completed = original;
+    setNotice('This account is not allowed to complete that task.', true);
+    return;
+  }
+  if (response.status === 404) {
+    items = items.filter(entry => entry.id !== id);
+    setNotice('That task no longer exists. The list has been refreshed.');
+    render();
+    return;
+  }
+  if (response.status === 409) {
+    item.completed = original;
+    setNotice('This task changed on another device. Refreshing the household list.');
+    await loadData();
+    return;
+  }
+  if (response.status === 422) {
+    item.completed = original;
+    const data = await response.json();
+    setNotice(data.error || 'Refresh this task before completing it.', true);
+    render();
+    return;
+  }
+  if (response.status >= 500 || response.status === 408 || response.status === 429) {
+    operation.attempt = 1;
+    operation.status = 'retrying';
+    operation.nextAt = Date.now() + 2000;
+    try {
+      await storeQueued(operation);
+      await refreshQueuedOperations();
+    } catch {
+      item.completed = original;
+      setNotice('This device could not queue a retry. Please try again.', true);
+      return;
+    }
+    scheduleQueueReplay(2000);
+    setNotice('The server is temporarily unavailable. This completion will retry.');
+    return;
+  }
+  if (!response.ok) {
+    item.completed = original;
+    setNotice('The task could not be completed.', true);
+    return;
+  }
+  const saved = await response.json();
+  Object.assign(item, saved);
+  offline = false;
+  authState = 'authenticated';
+  render();
+}
 const itemRequests = new WeakMap();
 
 async function submitItem(form) {
@@ -1909,7 +2071,7 @@ async function submitItem(form) {
     if (previous === screen && actor === me?.id) showFormError(err instanceof TypeError ? 'Reconnect to save this record.' : err.message);
   }
 }
-app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'){clearInterval(wallSlideshowTimer);wallSlideshowTimer=null;if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})}quickOpen=false;screen=nav.dataset.nav;settingsLoading=screen==='settings';settingsLoadFailed=false;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingId)}catch{}try{await clearTrustedSnapshot()}catch{}clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
+app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),act=e.target.closest('[data-action]'),check=e.target.closest('[data-complete]'),newKind=e.target.closest('[data-new-kind]');if(nav){if(screen==='inventory-form')stopInventoryScanner();if(screen==='wall'){clearInterval(wallSlideshowTimer);wallSlideshowTimer=null;if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})}quickOpen=false;screen=nav.dataset.nav;settingsLoading=screen==='settings';settingsLoadFailed=false;message='';error='';if(screen==='more'||screen==='settings')render();await loadData();return}if(newKind?.dataset.newKind==='meal'){void openMeal();return}if(['chore','reward','recipe','inventory','announcement'].includes(newKind?.dataset.newKind)){openDomainForm(newKind.dataset.newKind);return}if(newKind?.dataset.newKind==='event'){quickOpen=false;openCalendarForm();return}if(newKind?.dataset.newKind==='shopping'){quickOpen=false;screen='shopping';await loadData();return}if(newKind){quickOpen=false;screen=`new:${newKind.dataset.newKind}`;message='';render();return}if(check){await complete(check.dataset.complete);return}if(act?.dataset.action==='add'){quickOpen=!quickOpen;render();return}if(act?.dataset.action==='logout'){const leavingId=me.id,leavingHousehold=me.householdId;localStorage.setItem(SIGNED_OUT,'1');try{await api('/api/logout',{method:'POST',body:JSON.stringify({csrf})})}catch{}if(live){live.close();live=null}try{await clearQueued(leavingHousehold,leavingId)}catch{}try{await clearTrustedSnapshot()}catch{}clearLegacyCaches();resetPrivateViews();clearOfflineSnapshotMemory();me=null;csrf='';members=[];items=[];offline=false;authState='signed-out';screen='today';render();return}if(act?.dataset.action==='theme'){const cur=document.documentElement.dataset.theme||'system',next=cur==='system'?'light':cur==='light'?'dark':'system';applyTheme(next);return}});
 
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;
@@ -2390,4 +2552,4 @@ window.addEventListener('storage', event => {
 window.addEventListener('online',()=>{if(offlineVaultMode){void revalidateTrustedOfflineSession();return}startLive();flushQueue()});window.addEventListener('offline',()=>{if(offlineVaultMode)return;offline=!!me;if(me)authState='offline-authorized';if(!formHasDraft())render()});
 for(const eventName of ['pointerdown','keydown','touchstart'])window.addEventListener(eventName,extendOfflineLock,{passive:true});
 if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-(async()=>{try{const stateResponse=await fetch('/api/setup-state');if(!stateResponse.ok)throw Error('Household server is unavailable.');const state=await stateResponse.json();if(!state.initialized){renderAuth(true);return}if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}const r=await api('/api/me');if(r.status===401){try{await clearTrustedSnapshot()}catch{}renderAuth(false);return}if(!r.ok)throw Error('Household server is unavailable.');const d=await r.json();if(d.user){await clearSnapshotForDifferentIdentity(d.user).catch(()=>{});me=d.user;csrf=d.csrf;authState='authenticated';if(me.role==='display')screen='wall';await loadData();startLive()}else{authState='signed-out';renderAuth(false)}}catch(err){me=null;members=[];items=[];offline=false;authState='signed-out';if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}if(err instanceof TypeError||!navigator.onLine){trustedOfflineInfo=await trustedSnapshotInfo().catch(()=>null);if(trustedOfflineInfo){offlineVaultMode=true;offlineUnlockError='';renderTrustedOffline();return}}error='Household server is unavailable. Connect to your local network and sign in to continue.';renderAuth(false)}})();
+(async()=>{try{const stateResponse=await fetch('/api/setup-state');if(!stateResponse.ok)throw Error('Household server is unavailable.');const state=await stateResponse.json();if(!state.initialized){renderAuth(true);return}if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}const r=await api('/api/me');if(r.status===401){try{await clearTrustedSnapshot()}catch{}renderAuth(false);return}if(!r.ok)throw Error('Household server is unavailable.');const d=await r.json();if(d.user){await clearSnapshotForDifferentIdentity(d.user).catch(()=>{});me=d.user;csrf=d.csrf;authState='authenticated';await recoverInterruptedQueue(me.householdId,me.id).catch(()=>{});if(me.role==='display')screen='wall';await loadData();startLive()}else{authState='signed-out';renderAuth(false)}}catch(err){me=null;members=[];items=[];offline=false;authState='signed-out';if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}if(err instanceof TypeError||!navigator.onLine){trustedOfflineInfo=await trustedSnapshotInfo().catch(()=>null);if(trustedOfflineInfo){offlineVaultMode=true;offlineUnlockError='';renderTrustedOffline();return}}error='Household server is unavailable. Connect to your local network and sign in to continue.';renderAuth(false)}})();

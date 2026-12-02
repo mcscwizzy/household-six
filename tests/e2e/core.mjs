@@ -62,6 +62,45 @@ async function captureOfflineScreen(page, engine, name) {
   screenshots.push(filename);
 }
 
+async function addShoppingItem(page, title, engine) {
+  const created = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/shopping/lists/') && url.pathname.endsWith('/items')
+      && response.request().method() === 'POST';
+  });
+  await page.locator('#shopping-item-form input[name=title]').fill(title);
+  await page.getByRole('button', { name: 'Add to list' }).click();
+  let response;
+  try {
+    response = await created;
+  } catch (error) {
+    console.error(`${engine.name()} shopping item creation timed out`, await page.evaluate(() => ({
+      url: location.href, online: navigator.onLine,
+      list: document.querySelector('#shopping-list')?.value || null,
+      form: document.querySelector('#shopping-item-form')?.outerHTML || null,
+      text: document.body.innerText.slice(0, 600),
+    })));
+    throw error;
+  }
+  assert.equal(response.status(), 201, `${engine.name()} shopping item should be created for queue coverage`);
+  const completeButton = page.getByRole('button', { name: `Complete ${title}` });
+  await completeButton.waitFor();
+  return completeButton.getAttribute('data-complete');
+}
+
+async function selectShoppingList(page, label) {
+  const select = page.locator('#shopping-list');
+  const option = select.getByRole('option', { name: label });
+  const listId = await option.getAttribute('value');
+  const refreshed = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/shopping' && url.searchParams.get('list') === listId
+      && response.request().method() === 'GET';
+  });
+  await select.selectOption(listId);
+  assert.equal((await refreshed).status(), 200, 'selected shopping list should finish loading before form input');
+}
+
 async function initializeHousehold() {
   const response = await fetch(`${baseURL}/api/setup`, {
     method: 'POST',
@@ -74,7 +113,9 @@ async function initializeHousehold() {
 await initializeHousehold();
 await mkdir(artifactDir, { recursive: true });
 
-for (const engine of [chromium, webkit]) {
+const engines = process.env.HOUSEHOLD_SIX_BROWSER === 'chromium' ? [chromium]
+  : process.env.HOUSEHOLD_SIX_BROWSER === 'webkit' ? [webkit] : [chromium, webkit];
+for (const engine of engines) {
   const browser = await engine.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'allow' });
   const page = await context.newPage();
@@ -86,6 +127,12 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Sign in' }).click();
   assert.equal((await ownerLoginResponse).status(), 200, `${engine.name()} owner login should succeed`);
   await page.locator('.shell').waitFor();
+  const initialQueueIdentity = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
+  const initialQueue = await page.evaluate(async identity => {
+    const offline = await import('/offline.js');
+    return offline.queuedFor(identity.householdId, identity.id);
+  }, { householdId: initialQueueIdentity.user.householdId, id: initialQueueIdentity.user.id });
+  assert.deepEqual(initialQueue, [], `${engine.name()} a fresh scoped queue opens as an empty IndexedDB store`);
 
   await page.getByRole('button', { name: /Add/ }).first().click();
   await page.getByRole('button', { name: 'Task', exact: true }).click();
@@ -1287,12 +1334,100 @@ for (const engine of [chromium, webkit]) {
   await page.locator('#shopping-list').selectOption({ label: listName });
   await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  const activeQueueIdentity = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
+  const legacyMutationId = crypto.randomUUID();
+  const migratedLegacy = await page.evaluate(async ({ householdId, userId, mutationId }) => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('household-six-offline-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction('mutations', 'readwrite');
+      transaction.objectStore('mutations').put({ key: `legacy:${userId}`, userId, itemId: 'legacy-item',
+        expectedVersion: 2, mutationId, attempt: 1, nextAt: 0 });
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+    });
+    db.close();
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, userId)).find(operation => operation.key === `legacy:${userId}`);
+  }, { householdId: activeQueueIdentity.user.householdId, userId: activeQueueIdentity.user.id,
+    mutationId: legacyMutationId });
+  assert.equal(migratedLegacy.householdId, activeQueueIdentity.user.householdId,
+    `${engine.name()} legacy intent adopts only the server-authenticated household`);
+  assert.equal(migratedLegacy.operationId, legacyMutationId,
+    `${engine.name()} legacy intent preserves its server idempotency ID`);
+  await page.evaluate(async ({ householdId, userId, key }) => {
+    const offline = await import('/offline.js');
+    await offline.removeQueued(key, householdId, userId);
+  }, { householdId: activeQueueIdentity.user.householdId, userId: activeQueueIdentity.user.id,
+    key: `legacy:${activeQueueIdentity.user.id}` });
+  await page.evaluate(async ({ householdId, userId }) => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('household-six-offline-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction('mutations', 'readwrite');
+      transaction.objectStore('mutations').put({ key: `foreign:${userId}`, householdId: 'another-household',
+        userId, itemId: 'foreign-item', expectedVersion: 1, mutationId: crypto.randomUUID(),
+        attempt: 0, nextAt: 0, status: 'pending' });
+      transaction.objectStore('mutations').put({ key: `other-member:${userId}`,
+        householdId, userId: 'another-member', itemId: 'other-member-item',
+        expectedVersion: 1, mutationId: crypto.randomUUID(), attempt: 0, nextAt: 0, status: 'pending' });
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+    });
+    db.close();
+  }, { householdId: activeQueueIdentity.user.householdId, userId: activeQueueIdentity.user.id });
+  const queuedItemId = await page.getByRole('button', { name: 'Complete Rolled oats' }).getAttribute('data-complete');
   await context.setOffline(true);
   await page.getByRole('button', { name: 'Complete Rolled oats' }).click();
   await page.getByText(/Completion is queued/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Review pending changes (1)' }).count(), 1,
+    `${engine.name()} queue lists only operations from the signed-in household`);
   await page.getByRole('button', { name: 'Review pending changes' }).click();
   const pendingQueue = page.locator('.offline-queue-panel');
   await pendingQueue.getByText('Rolled oats', { exact: true }).waitFor();
+  const queuedIntent = await page.evaluate(async itemId => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('household-six-offline-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const rows = await new Promise((resolve, reject) => {
+      const request = db.transaction('mutations', 'readonly').objectStore('mutations').getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return rows.find(row => row.itemId === itemId);
+  }, queuedItemId);
+  assert.equal(queuedIntent.householdId, activeQueueIdentity.user.householdId,
+    `${engine.name()} persisted completion is bound to its authenticated household`);
+  assert.equal(queuedIntent.userId, activeQueueIdentity.user.id,
+    `${engine.name()} persisted completion is bound to its authenticated member`);
+  assert.match(queuedIntent.operationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    `${engine.name()} operation has a stable unique server idempotency UUID`);
+  assert.equal(queuedIntent.status, 'pending', `${engine.name()} persisted completion exposes its durable state`);
+  assert.equal(JSON.stringify(queuedIntent).includes('Rolled oats'), false,
+    `${engine.name()} queue stores no item title or household text`);
+  await page.evaluate(async keys => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('household-six-offline-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction('mutations', 'readwrite');
+      for (const key of keys) transaction.objectStore('mutations').delete(key);
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+    });
+    db.close();
+  }, [`foreign:${activeQueueIdentity.user.id}`, `other-member:${activeQueueIdentity.user.id}`]);
   await pendingQueue.getByRole('button', { name: 'Cancel queued completion' }).click();
   await page.getByText('Queued completion cancelled.').waitFor();
   await page.getByRole('button', { name: 'Complete Rolled oats' }).waitFor();
@@ -1305,6 +1440,207 @@ for (const engine of [chromium, webkit]) {
     const response = await fetch(`/api/shopping?list=${encodeURIComponent(id)}`);
     return response.ok && (await response.json()).items.some(item => item.title === 'Rolled oats' && item.completed);
   });
+
+  // Keep network fault injection outside the service-worker-controlled PWA context.
+  const queueContext = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+  const queuePage = await queueContext.newPage();
+  await queuePage.goto(baseURL);
+  await queuePage.locator('#auth-form').getByLabel('Username').fill(username);
+  await queuePage.locator('#auth-form').getByLabel('Password').fill(password);
+  const queueLogin = queuePage.waitForResponse(response => response.url().endsWith('/api/login'));
+  await queuePage.getByRole('button', { name: 'Sign in' }).click();
+  assert.equal((await queueLogin).status(), 200, `${engine.name()} isolated mutation client login should succeed`);
+  await queuePage.locator('.shell').waitFor();
+  await queuePage.locator('button[data-nav=more]:visible').click();
+  await queuePage.locator('button[data-nav=shopping]:visible').click();
+  await selectShoppingList(queuePage, listName);
+  const queueIdentity = await queuePage.request.get(`${baseURL}/api/me`).then(response => response.json());
+
+  const recoveryTitle = `Offline recovery ${engine.name()}`;
+  const recoveryItemId = await addShoppingItem(queuePage, recoveryTitle, engine);
+  const recoveryListId = await queuePage.locator('#shopping-list').inputValue();
+  const recoveryUrl = `**/api/items/${recoveryItemId}/complete`;
+  const recoveryMutationIds = [];
+  const recoveryResults = [];
+  await queuePage.route(recoveryUrl, async route => {
+    recoveryMutationIds.push(route.request().postDataJSON().mutationId);
+    const response = await route.fetch();
+    recoveryResults.push(await response.json());
+    if (recoveryMutationIds.length === 1) {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"response was lost after commit"}' });
+    }
+    else await route.fulfill({ response });
+  });
+  await queuePage.getByRole('button', { name: `Complete ${recoveryTitle}` }).click();
+  try {
+    await queuePage.getByText(/will retry/).waitFor();
+  } catch (error) {
+    const queuedState = await queuePage.evaluate(async itemId => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('household-six-offline-v1');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const rows = await new Promise((resolve, reject) => {
+        const request = db.transaction('mutations', 'readonly').objectStore('mutations').getAll();
+        request.onsuccess = () => resolve(request.result.filter(row => row.itemId === itemId));
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return rows;
+    }, recoveryItemId);
+    console.error(`${engine.name()} lost-response queue diagnostic`, { recoveryMutationIds, recoveryResults, queuedState,
+      pageText: await queuePage.locator('body').innerText() });
+    throw error;
+  }
+  const recoveryOperationId = await queuePage.evaluate(async itemId => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('household-six-offline-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const operation = await new Promise((resolve, reject) => {
+      const request = db.transaction('mutations', 'readonly').objectStore('mutations').getAll();
+      request.onsuccess = () => resolve(request.result.find(row => row.itemId === itemId));
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction('mutations', 'readwrite');
+      const request = transaction.objectStore('mutations').get(operation.key);
+      request.onsuccess = () => {
+        const row = request.result;
+        row.status = 'syncing';
+        row.nextAt = 0;
+        transaction.objectStore('mutations').put(row);
+      };
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+    });
+    db.close();
+    return operation.operationId;
+  }, recoveryItemId);
+  const recoveryReplay = queuePage.waitForRequest(request => request.url().endsWith(`/api/items/${recoveryItemId}/complete`));
+  await queuePage.reload({ waitUntil: 'domcontentloaded' });
+  await recoveryReplay;
+  await queuePage.waitForFunction(async ({ itemId, listId }) => {
+    const response = await fetch(`/api/shopping?list=${encodeURIComponent(listId)}`);
+    return response.ok && (await response.json()).items.some(item => item.id === itemId && item.completed);
+  }, { itemId: recoveryItemId, listId: recoveryListId });
+  assert.deepEqual(recoveryMutationIds, [recoveryOperationId, recoveryOperationId],
+    `${engine.name()} replay after a lost response reuses the same idempotency UUID`);
+  assert.deepEqual(recoveryResults.map(result => result.version), [2, 2],
+    `${engine.name()} duplicate server delivery returns the one applied completion receipt`);
+  await queuePage.unroute(recoveryUrl);
+  await queuePage.locator('button[data-nav=more]:visible').click();
+  await queuePage.locator('button[data-nav=shopping]:visible').click();
+  await selectShoppingList(queuePage, listName);
+
+  const conflictTitle = `Offline conflict ${engine.name()}`;
+  const conflictItemId = await addShoppingItem(queuePage, conflictTitle, engine);
+  await queueContext.setOffline(true);
+  await queuePage.getByRole('button', { name: `Complete ${conflictTitle}` }).click();
+  await queuePage.getByText(/Completion is queued/).waitFor();
+  const competingCompletion = await queuePage.request.post(`${baseURL}/api/items/${conflictItemId}/complete`, {
+    data: { csrf: queueIdentity.csrf, memberId: queueIdentity.user.id,
+      expectedVersion: 1, mutationId: crypto.randomUUID() },
+  });
+  assert.equal(competingCompletion.status(), 200, `${engine.name()} another client can change the item while this device is offline`);
+  const conflictUrl = `**/api/items/${conflictItemId}/complete`;
+  let conflictReplayCount = 0;
+  await queuePage.route(conflictUrl, async route => {
+    conflictReplayCount += 1;
+    await route.continue();
+  });
+  await queueContext.setOffline(false);
+  await queuePage.getByRole('button', { name: /Review pending changes/ }).click();
+  const conflictRow = queuePage.locator('.offline-queue-row[data-queue-status="conflict"]').filter({ hasText: conflictTitle });
+  await conflictRow.waitFor();
+  await conflictRow.getByText(/changed on another device/).waitFor();
+  await queuePage.waitForTimeout(500);
+  assert.equal(conflictReplayCount, 1, `${engine.name()} terminal stale writes do not retry`);
+  await conflictRow.getByRole('button', { name: 'Cancel queued completion' }).click();
+  await queuePage.getByText('Queued completion cancelled.').waitFor();
+  await queuePage.unroute(conflictUrl);
+
+  const reauthTitle = `Offline reauthentication ${engine.name()}`;
+  const reauthItemId = await addShoppingItem(queuePage, reauthTitle, engine);
+  const reauthCompletionUrl = `**/api/items/${reauthItemId}/complete`;
+  await queuePage.route(reauthCompletionUrl, route => route.abort('connectionfailed'));
+  await queueContext.setOffline(true);
+  await queuePage.getByRole('button', { name: `Complete ${reauthTitle}` }).click();
+  await queuePage.getByText(/Completion is queued/).waitFor();
+  await queuePage.unroute(reauthCompletionUrl);
+  await queuePage.route(reauthCompletionUrl, route => route.continue());
+  await queuePage.route('**/api/me', route => route.fulfill({ status: 401, contentType: 'application/json', body: '{}' }));
+  await queueContext.setOffline(false);
+  await queuePage.locator('#auth-form').waitFor();
+  await queuePage.unroute('**/api/me');
+  assert.equal(await queuePage.locator('.offline-queue').count(), 0,
+    `${engine.name()} queued changes are hidden while signed out`);
+  const reauthState = await queuePage.evaluate(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, memberId)).find(row => row.itemId === itemId)?.status;
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id,
+    itemId: reauthItemId });
+  assert.equal(reauthState, 'reauth', `${engine.name()} a 401 preserves the intent in a reauthentication state`);
+  await queuePage.locator('#auth-form').getByLabel('Username').fill(username);
+  await queuePage.locator('#auth-form').getByLabel('Password').fill(password);
+  const reauthLogin = queuePage.waitForResponse(response => response.url().endsWith('/api/login'));
+  const reauthReplay = queuePage.waitForResponse(response => response.url().endsWith(`/api/items/${reauthItemId}/complete`));
+  await queuePage.getByRole('button', { name: 'Sign in' }).click();
+  assert.equal((await reauthLogin).status(), 200, `${engine.name()} exact member can reauthenticate`);
+  assert.equal((await reauthReplay).status(), 200, `${engine.name()} matching reauthentication successfully replays the pending completion`);
+  await queuePage.waitForFunction(async ({ itemId, listId }) => {
+    const response = await fetch(`/api/shopping?list=${encodeURIComponent(listId)}`);
+    return response.ok && (await response.json()).items.some(item => item.id === itemId && item.completed);
+  }, { itemId: reauthItemId, listId: recoveryListId });
+  await queuePage.waitForFunction(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return !(await offline.queuedFor(householdId, memberId)).some(row => row.itemId === itemId);
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id,
+    itemId: reauthItemId });
+  const reauthQueue = await queuePage.evaluate(async ({ householdId, memberId }) => {
+    const offline = await import('/offline.js');
+    return offline.queuedFor(householdId, memberId);
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id });
+  assert.equal(reauthQueue.some(row => row.itemId === reauthItemId), false,
+    `${engine.name()} matching reauthentication resumes and clears the queued intent`);
+
+  await selectShoppingList(queuePage, listName);
+  const retryTitle = `Offline retries ${engine.name()}`;
+  const retryItemId = await addShoppingItem(queuePage, retryTitle, engine);
+  await queueContext.setOffline(true);
+  await queuePage.getByRole('button', { name: `Complete ${retryTitle}` }).click();
+  await queuePage.getByText(/Completion is queued/).waitFor();
+  let retryCount = 0;
+  const retryUrl = `**/api/items/${retryItemId}/complete`;
+  await queuePage.route(retryUrl, async route => {
+    retryCount += 1;
+    await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary"}' });
+  });
+  await queueContext.setOffline(false);
+  await queuePage.getByRole('button', { name: /Review pending changes/ }).click();
+  const failedRetryRow = queuePage.locator('.offline-queue-row[data-queue-status="failed"]').filter({ hasText: retryTitle });
+  await queuePage.waitForFunction(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, memberId)).some(row => row.itemId === itemId && row.status === 'failed');
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id, itemId: retryItemId },
+  { timeout: 40000 });
+  await failedRetryRow.waitFor();
+  assert.equal(retryCount, 3, `${engine.name()} transient failures stop after three attempts`);
+  await queuePage.waitForTimeout(500);
+  assert.equal(retryCount, 3, `${engine.name()} exhausted retries do not continue in the background`);
+  await failedRetryRow.getByRole('button', { name: 'Cancel queued completion' }).click();
+  await queuePage.getByText('Queued completion cancelled.').waitFor();
+  await queuePage.unroute(retryUrl);
+  const retriedOnline = queuePage.waitForResponse(response => response.url().endsWith(`/api/items/${retryItemId}/complete`));
+  await queuePage.getByRole('button', { name: `Complete ${retryTitle}` }).click();
+  assert.equal((await retriedOnline).status(), 200, `${engine.name()} cancellation allows a fresh online completion`);
+  await queuePage.waitForFunction(async ({ itemId, listId }) => {
+    const response = await fetch(`/api/shopping?list=${encodeURIComponent(listId)}`);
+    return response.ok && (await response.json()).items.some(item => item.id === itemId && item.completed);
+  }, { itemId: retryItemId, listId: recoveryListId });
+  await queueContext.close();
 
   await context.setOffline(true);
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -1354,6 +1690,13 @@ for (const engine of [chromium, webkit]) {
   assert.ok(encryptedVault.expiresAt > Date.now() && encryptedVault.expiresAt <= Date.now() + 30 * 24 * 60 * 60 * 1000,
     'the saved snapshot has a bounded expiration');
   const activeSession = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
+  const revocationOperationId = crypto.randomUUID();
+  await page.evaluate(async ({ householdId, memberId, operationId }) => {
+    const offline = await import('/offline.js');
+    await offline.storeQueued({ key: `${householdId}:${memberId}:${operationId}`, householdId, userId: memberId,
+      itemId: 'revoked-session-test-item', expectedVersion: 1, operationId, attempt: 0, nextAt: 0, status: 'pending' });
+  }, { householdId: activeSession.user.householdId, memberId: activeSession.user.id,
+    operationId: revocationOperationId });
   const sessions = await page.request.get(`${baseURL}/api/sessions`).then(response => response.json());
   const currentDevice = sessions.sessions.find(session => session.current)?.id;
   assert.ok(currentDevice, 'the enrolled online session can be identified for revocation');
@@ -1405,7 +1748,13 @@ for (const engine of [chromium, webkit]) {
   await page.getByText(/household session could not be verified/i).waitFor();
   assert.equal(await page.getByText('Rolled oats', { exact: true }).count(), 0,
     'a revoked server session deletes the offline vault when connectivity returns');
+  const revokedQueue = await page.evaluate(async ({ householdId, memberId }) => {
+    const offline = await import('/offline.js');
+    return offline.queuedFor(householdId, memberId);
+  }, { householdId: activeSession.user.householdId, memberId: activeSession.user.id });
+  assert.equal(revokedQueue.some(operation => operation.operationId === revocationOperationId), false,
+    'a revoked server session deletes queued mutations for that exact household and profile');
   await browser.close();
 }
 
-console.log(`Browser flows passed in Chromium and WebKit; screenshots: ${screenshots.join(', ')}`);
+console.log(`Browser flows passed in ${engines.map(engine => engine.name()).join(' and ')}; screenshots: ${screenshots.join(', ')}`);
