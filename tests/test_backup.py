@@ -28,6 +28,14 @@ class BackupRestoreTest(unittest.TestCase):
             thumb_key="d"*32+".jpg"
             (photos/photo_key).write_bytes(photo_content)
             (photos/thumb_key).write_bytes(thumb_content)
+            video_header=b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
+            video_content=video_header + bytes(10 * 1024 * 1024 + 1 - len(video_header))
+            self.assertGreater(len(video_content), 10 * 1024 * 1024)
+            video_key="e"*32+".mp4"
+            video_thumb=b"local video thumbnail bytes"
+            video_thumb_key="f"*32+".jpg"
+            (photos/video_key).write_bytes(video_content)
+            (photos/video_thumb_key).write_bytes(video_thumb)
             env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents),PHOTOS_DIR=str(photos),
                      HOUSEHOLD_TIMEZONE="America/Chicago",AI_ENABLED="false",HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
             command = (
@@ -36,6 +44,7 @@ class BackupRestoreTest(unittest.TestCase):
                 "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
                 f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
                 f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('photo','home','Family','Trip','household',1,'photo.png',{photo_key!r},{thumb_key!r},'image/png',{len(photo_content)},{hashlib.sha256(photo_content).hexdigest()!r},{len(thumb_content)},{hashlib.sha256(thumb_content).hexdigest()!r},'owner')\");"
+                f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('clip','home','Family','Birthday','household',1,'clip.mp4',{video_key!r},{video_thumb_key!r},'video/mp4',{len(video_content)},{hashlib.sha256(video_content).hexdigest()!r},{len(video_thumb)},{hashlib.sha256(video_thumb).hexdigest()!r},'owner')\");"
                 "c.commit();c.close()"
             )
             subprocess.run([sys.executable,"-c",command],cwd=ROOT,env=env,check=True)
@@ -48,9 +57,12 @@ class BackupRestoreTest(unittest.TestCase):
                 self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0],"ok")
                 self.assertEqual(con.execute("SELECT title FROM documents WHERE id='doc'").fetchone()[0], "Proof")
                 self.assertEqual(con.execute("SELECT album FROM photos WHERE id='photo'").fetchone()[0], "Family")
+                self.assertEqual(con.execute("SELECT content_type FROM photos WHERE id='clip'").fetchone()[0], "video/mp4")
             self.assertEqual((restored/"documents"/storage_key).read_bytes(), content)
             self.assertEqual((restored/"photos"/photo_key).read_bytes(), photo_content)
             self.assertEqual((restored/"photos"/thumb_key).read_bytes(), thumb_content)
+            self.assertEqual((restored/"photos"/video_key).read_bytes(), video_content)
+            self.assertEqual((restored/"photos"/video_thumb_key).read_bytes(), video_thumb)
             config=json.loads((restored/"configuration.json").read_text())
             self.assertEqual(config["environment"]["HOUSEHOLD_TIMEZONE"], "America/Chicago")
             self.assertNotIn("HOUSEHOLD_SECRET_FOR_TEST", config["environment"])

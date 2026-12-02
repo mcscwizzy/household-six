@@ -1311,8 +1311,8 @@ app.addEventListener('submit', async event => {
   const files = [...(form.elements.files.files || [])];
   if (!files.length) return showFormError('Choose at least one photo.');
   if (files.length > 20) return showFormError('Upload up to 20 photos at a time.');
-  if (files.some(file => file.size < 1 || file.size > 10 * 1024 * 1024)) {
-    return showFormError('Choose photos no larger than 10 MB each.');
+  if (files.some(file => file.size < 1 || file.size > (['video/mp4', 'video/webm'].includes(file.type) ? 25 : 10) * 1024 * 1024)) {
+    return showFormError('Choose photos up to 10 MB or videos up to 25 MB each.');
   }
   const accessScope = String(fields.accessScope || 'household');
   const displayAllowed = form.elements.displayAllowed.checked;
@@ -1341,7 +1341,8 @@ app.addEventListener('submit', async event => {
       const result = await response.json();
       if (!response.ok) throw Error(result.error || 'The photo could not be uploaded.');
     }
-    message = files.length === 1 ? 'Photo uploaded.' : `${files.length} photos uploaded.`;
+    message = files.length === 1 ? (files[0].type.startsWith('video/') ? 'Video uploaded.' : 'Photo uploaded.')
+      : `${files.length} media items uploaded.`;
     error = '';
     form.reset();
     photoUploadRequests.delete(form);

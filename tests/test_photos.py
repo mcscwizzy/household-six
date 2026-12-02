@@ -10,6 +10,7 @@ PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x
        + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
 # Minimal JPEG framing with a 1x1 SOF segment; the service never decodes uploaded pixels.
 JPEG = (b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9")
+MP4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
 
 
 class PhotosTest(unittest.TestCase):
@@ -50,6 +51,13 @@ class PhotosTest(unittest.TestCase):
         return self.service.write(self.engine, self.actor(), "photo.create", None, fields,
             file_bytes=PNG, thumbnail_bytes=JPEG, file_root=self.files)
 
+    def create_video(self, suffix, *, scope="household", display=True):
+        fields = self.mutation(suffix, album="Family", caption="Birthday clip", accessScope=scope,
+            displayAllowed=display, originalName="party.mp4", contentType="video/mp4",
+            fileSize=len(MP4), thumbnailSize=len(JPEG))
+        return self.service.write(self.engine, self.actor(), "photo.create", None, fields,
+            file_bytes=MP4, thumbnail_bytes=JPEG, file_root=self.files)
+
     def test_album_metadata_is_searchable_and_photo_access_is_household_scoped(self):
         family = self.create(1)[1]
         private = self.create(2, scope="adults", display=False, album="Documents", caption="Private note")[1]
@@ -76,6 +84,138 @@ class PhotosTest(unittest.TestCase):
         next(path for path in files if path.stat().st_size == len(PNG)).write_bytes(b"changed")
         with self.assertRaises(self.service.DomainError):
             self.service.read_file(self.engine, self.actor(), photo["id"], self.files, thumbnail=False)
+
+    def test_supported_video_is_stored_for_authorized_direct_playback_without_transcoding(self):
+        video = self.create_video(30)[1]
+        self.assertEqual((video["contentType"], video["mediaType"]), ("video/mp4", "video"))
+        original = self.service.read_file(self.engine, self.actor(), video["id"], self.files, thumbnail=False)
+        self.assertEqual((original["content"], original["contentType"], original["extension"]),
+                         (MP4, "video/mp4", ".mp4"))
+        wall = self.service.read_file(self.engine, self.actor("display"), video["id"], self.files, thumbnail=True)
+        self.assertEqual(wall["contentType"], "image/jpeg")
+        self.assertEqual(self.service.display(self.engine, self.actor("display"))["photos"][0]["id"], video["id"])
+        self.assertEqual(self.service.read_file(self.engine, self.actor("child"), video["id"], self.files,
+                                                thumbnail=False)["content"], MP4)
+        private_video = self.create_video(32, scope="adults", display=False)[1]
+        with self.assertRaises(self.service.DomainError) as private:
+            self.service.read_file(self.engine, self.actor("child"), private_video["id"], self.files, thumbnail=False)
+        self.assertEqual(private.exception.status, 404)
+
+    def test_photo_mutations_advance_durable_household_revision_after_video_migration(self):
+        with self.engine.connect() as connection:
+            before = connection.exec_driver_sql(
+                "SELECT revision FROM household_revisions WHERE household_id='home'",
+            ).scalar_one()
+            triggers = {row[0] for row in connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'household_revision_photos_%'",
+            )}
+        self.assertEqual(triggers, {
+            "household_revision_photos_insert", "household_revision_photos_update", "household_revision_photos_delete",
+        })
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""INSERT INTO photos(id,household_id,album,access_scope,original_name,
+                storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by)
+                VALUES('revision-photo','home','Family','household','photo.png',
+                '11111111111111111111111111111111.png','22222222222222222222222222222222.jpg',
+                'image/png',1,'a',1,'b','owner')""")
+            inserted = connection.exec_driver_sql(
+                "SELECT revision FROM household_revisions WHERE household_id='home'",
+            ).scalar_one()
+            connection.exec_driver_sql("UPDATE photos SET caption='updated' WHERE id='revision-photo'")
+            updated = connection.exec_driver_sql(
+                "SELECT revision FROM household_revisions WHERE household_id='home'",
+            ).scalar_one()
+            connection.exec_driver_sql("DELETE FROM photos WHERE id='revision-photo'")
+            deleted = connection.exec_driver_sql(
+                "SELECT revision FROM household_revisions WHERE household_id='home'",
+            ).scalar_one()
+        self.assertLess(before, inserted)
+        self.assertLess(inserted, updated)
+        self.assertLess(updated, deleted)
+
+    def test_video_signature_and_size_are_validated(self):
+        fields = self.mutation(31, album="Family", caption="Bad", accessScope="household", displayAllowed=False,
+            originalName="bad.mp4", contentType="video/mp4", fileSize=len(PNG), thumbnailSize=len(JPEG))
+        with self.assertRaises(self.service.DomainError) as bad_signature:
+            self.service.write(self.engine, self.actor(), "photo.create", None, fields,
+                file_bytes=PNG, thumbnail_bytes=JPEG, file_root=self.files)
+        self.assertEqual(bad_signature.exception.status, 422)
+        self.assertLessEqual(len(MP4), self.service.MAX_VIDEO_SIZE)
+        with self.assertRaises(self.service.DomainError) as too_large:
+            self.service._checked_media("video/mp4", bytes(self.service.MAX_VIDEO_SIZE + 1))
+        self.assertEqual(too_large.exception.status, 422)
+
+    def test_video_migration_preserves_photos_and_refuses_downgrade_with_video_data(self):
+        from alembic import command, config
+
+        legacy = self.create(33)[1]
+        video = self.create_video(34)[1]
+        settings = config.Config()
+        settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+        with self.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            settings.attributes["connection"] = connection
+            with self.assertRaisesRegex(RuntimeError, "video records exist"):
+                command.downgrade(settings, "040_household_calendars")
+            connection.rollback()
+        with self.engine.connect() as connection:
+            rows = connection.exec_driver_sql("SELECT id,content_type FROM photos ORDER BY id").all()
+            self.assertEqual(set(rows), {(legacy["id"], "image/png"), (video["id"], "video/mp4")})
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM schema_migrations WHERE version=41").scalar_one(), 1)
+
+    def test_video_migration_upgrade_preserves_existing_photo_metadata(self):
+        from alembic import command, config
+
+        temp = tempfile.TemporaryDirectory(prefix="household-six-photo-video-migration-")
+        path = Path(temp.name) / "legacy.sqlite3"
+        engine = database.engine(path)
+        settings = config.Config()
+        settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+        try:
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "040_household_calendars")
+                connection.commit()
+            with engine.begin() as connection:
+                connection.exec_driver_sql("INSERT INTO households(id,name) VALUES('home','Home')")
+                connection.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                connection.exec_driver_sql("""INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,
+                    original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,
+                    thumbnail_sha256,created_by) VALUES('legacy-photo','home','Family','Old caption','household',1,
+                    'old.png','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg',
+                    'image/png',10,'a',12,'b','owner')""")
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "head")
+                connection.commit()
+            with engine.connect() as connection:
+                photo = connection.exec_driver_sql("SELECT id,album,caption,storage_key,content_type,size_bytes FROM photos").one()
+                self.assertEqual(photo, ("legacy-photo", "Family", "Old caption",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", "image/png", 10))
+        finally:
+            database.engine.cache_clear()
+            temp.cleanup()
+
+    def test_image_only_video_downgrade_recreates_photo_revision_triggers(self):
+        from alembic import command, config
+
+        settings = config.Config()
+        settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+        with self.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            settings.attributes["connection"] = connection
+            command.downgrade(settings, "040_household_calendars")
+            connection.commit()
+        with self.engine.connect() as connection:
+            triggers = {row[0] for row in connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'household_revision_photos_%'",
+            )}
+        self.assertEqual(triggers, {
+            "household_revision_photos_insert", "household_revision_photos_update", "household_revision_photos_delete",
+        })
 
     def test_management_is_adult_only_and_display_approval_fails_closed(self):
         for member in ("child", "display"):

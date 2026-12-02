@@ -15,6 +15,9 @@ import urllib.request
 import uuid
 from datetime import date, timedelta
 
+VIDEO_MP4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
+THUMBNAIL_JPEG = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9"
+
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_LIVE") == "1", "requires loopback sockets")
 class RuntimeTest(unittest.TestCase):
@@ -311,6 +314,39 @@ class RuntimeTest(unittest.TestCase):
         _, filtered = self.request(owner, f"/api/calendar?from=2027-05-01&to=2027-05-02&calendar={school['id']}")
         self.assertEqual([item["id"] for item in filtered["events"]], [event["id"]])
         self.assertEqual(self.request(child, "/api/calendar?from=2027-05-01&to=2027-05-02&calendar=foreign-id")[0], 404)
+
+    def test_video_upload_and_direct_playback_use_private_authenticated_routes(self):
+        owner = self.client()
+        owner_auth = self.setup_owner(owner)
+        metadata = {"album": "Family", "caption": "Birthday clip", "accessScope": "household",
+            "displayAllowed": True, "originalName": "birthday.mp4", "contentType": "video/mp4",
+            "fileSize": len(VIDEO_MP4), "thumbnailSize": len(THUMBNAIL_JPEG)}
+        payload = json.dumps(metadata).encode() + b"\n" + VIDEO_MP4 + THUMBNAIL_JPEG
+        upload = urllib.request.Request(self.base + "/api/photos", payload, {
+            "Content-Type": "application/octet-stream", "X-CSRF-Token": owner_auth["csrf"],
+            "X-Mutation-Id": str(uuid.uuid4()),
+        }, method="POST")
+        try:
+            response = owner.open(upload, timeout=5)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            result = json.loads(response.read())
+            self.assertEqual(response.status, 201)
+            self.assertEqual((result["mediaType"], result["contentType"]), ("video", "video/mp4"))
+
+        playback = urllib.request.Request(self.base + result["imageUrl"])
+        with owner.open(playback, timeout=5) as response:
+            self.assertEqual(response.headers.get_content_type(), "video/mp4")
+            self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+            self.assertIn("inline; filename=\"household-media.mp4\"", response.headers.get("Content-Disposition", ""))
+            self.assertEqual(response.read(), VIDEO_MP4)
+
+        partial_playback = urllib.request.Request(self.base + result["imageUrl"], headers={"Range": "bytes=4-11"})
+        with owner.open(partial_playback, timeout=5) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers.get("Content-Range"), f"bytes 4-11/{len(VIDEO_MP4)}")
+            self.assertEqual(response.read(), VIDEO_MP4[4:12])
 
     def test_calendar_series_and_exchange(self):
         owner = self.client()

@@ -18,7 +18,7 @@ documents = Path(os.environ.get("DOCUMENTS_DIR", data / "documents"))
 photos = Path(os.environ.get("PHOTOS_DIR", data / "photos"))
 out = Path(os.environ.get("BACKUP_DIR", "./backups"))
 document_key = re.compile(r"^[0-9a-f]{32}\.(?:pdf|png|jpg|webp)$")
-photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp)$")
+photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp|mp4|webm)$")
 config_keys = ("APP_URL", "APP_PORT", "HOST_PORT", "BIND_ADDRESS", "HOUSEHOLD_TIMEZONE", "SESSION_DAYS",
                "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "PHOTOS_DIR")
 if not db.exists():
@@ -89,9 +89,10 @@ with tempfile.TemporaryDirectory(prefix="household-six-backup-", dir=out) as sta
                 has_photos = source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").fetchone()
                 photo_expected = {}
                 if has_photos:
-                    for record in source.execute("""SELECT storage_key,size_bytes,sha256,thumbnail_key,
+                    for record in source.execute("""SELECT storage_key,size_bytes,sha256,content_type,thumbnail_key,
                             thumbnail_size_bytes,thumbnail_sha256 FROM photos""").fetchall():
-                        photo_expected[record["storage_key"]] = (record["size_bytes"], record["sha256"], 10 * 1024 * 1024)
+                        maximum = 25 * 1024 * 1024 if record["content_type"].startswith("video/") else 10 * 1024 * 1024
+                        photo_expected[record["storage_key"]] = (record["size_bytes"], record["sha256"], maximum)
                         photo_expected[record["thumbnail_key"]] = (record["thumbnail_size_bytes"], record["thumbnail_sha256"], 256 * 1024)
                 if photos.exists():
                     if photos.is_symlink() or not photos.is_dir():

@@ -38,6 +38,9 @@ class AllowanceScheduleTest(unittest.TestCase):
             ).scalar_one()
         return {**record, "timezone": household}
 
+    def today(self):
+        return self.allowance._local_today(self.actor())
+
     @staticmethod
     def mutation(suffix, **fields):
         return {"mutationId": f"123e4567-e89b-42d3-a456-{suffix:012d}", **fields}
@@ -45,7 +48,7 @@ class AllowanceScheduleTest(unittest.TestCase):
     def create_schedule(self, *, suffix=1, member="child", recurrence="weekly", amount="3.25", start=None):
         return self.allowance.write(self.engine, self.actor(), "allowance.schedule.create", None, self.mutation(
             suffix, memberId=member, amount=amount, note="Weekly allowance", recurrence=recurrence,
-            startDate=(start or date.today().isoformat())))[1]
+            startDate=(start or self.today().isoformat())))[1]
 
     def test_adults_create_weekly_credit_for_household_member(self):
         schedule = self.create_schedule()
@@ -54,13 +57,13 @@ class AllowanceScheduleTest(unittest.TestCase):
 
     def test_schedule_create_replay_returns_same_record(self):
         request = self.mutation(21, memberId="child", amount="3.25", note="Weekly allowance",
-                                recurrence="weekly", startDate=date.today().isoformat())
+                                recurrence="weekly", startDate=self.today().isoformat())
         first = self.allowance.write(self.engine, self.actor(), "allowance.schedule.create", None, request)[1]
         replay = self.allowance.write(self.engine, self.actor(), "allowance.schedule.create", None, request)[1]
         self.assertEqual(replay["id"], first["id"])
 
     def test_schedule_replay_survives_date_boundary_and_beneficiary_disable(self):
-        today = date.today()
+        today = self.today()
         request = self.mutation(25, memberId="child", amount="3.25", note="Weekly allowance",
                                 recurrence="weekly", startDate=today.isoformat())
         with patch.object(self.allowance, "_local_today", return_value=today):
@@ -88,20 +91,21 @@ class AllowanceScheduleTest(unittest.TestCase):
         with self.assertRaises(self.allowance.DomainError) as child_denied:
             self.allowance.write(self.engine, self.actor("child"), "allowance.schedule.create", None,
                                  self.mutation(2, memberId="child", amount="1.00", note="Allowance",
-                                               recurrence="weekly", startDate=date.today().isoformat()))
+                                               recurrence="weekly", startDate=self.today().isoformat()))
         self.assertEqual(child_denied.exception.status, 403)
 
         with self.assertRaises(self.allowance.DomainError) as foreign_denied:
             self.allowance.write(self.engine, self.actor(), "allowance.schedule.create", None,
                                  self.mutation(3, memberId="foreign", amount="1.00", note="Allowance",
-                                               recurrence="weekly", startDate=date.today().isoformat()))
+                                               recurrence="weekly", startDate=self.today().isoformat()))
         self.assertEqual(foreign_denied.exception.status, 404)
 
     def test_schedule_validates_positive_exact_cents_cadence_and_nonpast_date(self):
-        invalid = (("0", "weekly", date.today().isoformat()), ("1.001", "weekly", date.today().isoformat()),
-                   ("1.00", "daily", date.today().isoformat()),
+        today = self.today()
+        invalid = (("0", "weekly", today.isoformat()), ("1.001", "weekly", today.isoformat()),
+                   ("1.00", "daily", today.isoformat()),
                    ("1.00", "monthly", "2026-02-30"),
-                   ("1.00", "weekly", (date.today() - timedelta(days=1)).isoformat()))
+                   ("1.00", "weekly", (today - timedelta(days=1)).isoformat()))
         for suffix, (amount, cadence, start) in enumerate(invalid, start=4):
             with self.subTest(amount=amount, cadence=cadence, start=start), self.assertRaises(
                     self.allowance.DomainError) as rejected:
@@ -117,7 +121,7 @@ class AllowanceScheduleTest(unittest.TestCase):
         self.assertEqual(next_month(date(2028, 1, 30), 30), date(2028, 2, 29))
 
     def test_weekly_credit_is_exact_once_across_reopen(self):
-        today = date.today()
+        today = self.today()
         self.create_schedule(start=today.isoformat())
 
         first = self.allowance.process_due(self.engine, today=today, limit=1)
@@ -137,7 +141,7 @@ class AllowanceScheduleTest(unittest.TestCase):
         self.assertEqual(next_due, (today + timedelta(days=7)).isoformat())
 
     def test_worker_respects_bounded_batch_size(self):
-        today = date.today().isoformat()
+        today = self.today().isoformat()
         self.create_schedule(suffix=30, start=today)
         self.create_schedule(suffix=31, start=today)
 
@@ -147,7 +151,7 @@ class AllowanceScheduleTest(unittest.TestCase):
         self.assertEqual((result["processed"], result["credited"], posted), (1, 1, 1))
 
     def test_disabled_beneficiary_skips_past_credits_without_backpay(self):
-        today = date.today()
+        today = self.today()
         self.create_schedule(suffix=20, recurrence="monthly", start=today.isoformat())
         with self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE users SET disabled_at='2026-12-01T00:00:00+00:00' WHERE id='child'")

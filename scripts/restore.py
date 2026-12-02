@@ -21,7 +21,7 @@ target_photos = Path(os.environ.get("PHOTOS_DIR", target.parent / "photos"))
 target_configuration = target.parent / "configuration.json"
 archive = Path(sys.argv[1])
 document_key = re.compile(r"^[0-9a-f]{32}\.(?:pdf|png|jpg|webp)$")
-photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp)$")
+photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp|mp4|webm)$")
 config_keys = {"APP_URL", "APP_PORT", "HOST_PORT", "BIND_ADDRESS", "HOUSEHOLD_TIMEZONE", "SESSION_DAYS",
                "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "PHOTOS_DIR"}
 if not archive.is_file() or not tarfile.is_tarfile(archive):
@@ -65,8 +65,8 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
                     raise SystemExit("Backup document storage exceeds the restore limit")
                 document_members.append(member)
             elif name.startswith("photos/") and member.isfile() and photo_key.fullmatch(name.removeprefix("photos/")):
-                if member.size > 10 * 1024 * 1024:
-                    raise SystemExit("Backup contains an oversized photo")
+                if member.size > 25 * 1024 * 1024:
+                    raise SystemExit("Backup contains oversized photo or video media")
                 total_size += member.size
                 if total_size > 2 * 1024 * 1024 * 1024:
                     raise SystemExit("Backup photo and document storage exceeds the restore limit")
@@ -132,22 +132,23 @@ with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
         has_photos = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").fetchone()
         if has_photos:
             expected_photos = {}
-            for record in con.execute("""SELECT storage_key,size_bytes,sha256,thumbnail_key,
+            for record in con.execute("""SELECT storage_key,size_bytes,sha256,content_type,thumbnail_key,
                     thumbnail_size_bytes,thumbnail_sha256 FROM photos""").fetchall():
-                expected_photos[record[0]] = (record[1], record[2])
-                expected_photos[record[3]] = (record[4], record[5])
+                maximum = 25 * 1024 * 1024 if record[3].startswith("video/") else 10 * 1024 * 1024
+                expected_photos[record[0]] = (record[1], record[2], maximum)
+                expected_photos[record[4]] = (record[5], record[6], 256 * 1024)
             staged_photo_entries = list(staged_photos.iterdir())
             if {entry.name for entry in staged_photo_entries} != set(expected_photos):
                 raise SystemExit("Backup photos do not match the database records")
             for entry in staged_photo_entries:
-                size, expected_hash = expected_photos[entry.name]
+                size, expected_hash, maximum = expected_photos[entry.name]
                 if entry.is_symlink() or not entry.is_file() or not photo_key.fullmatch(entry.name):
                     raise SystemExit("Backup contains an invalid photo file")
                 digest = hashlib.sha256()
                 with entry.open("rb") as stream:
                     while chunk := stream.read(1024 * 1024):
                         digest.update(chunk)
-                if entry.stat().st_size != size or digest.hexdigest() != expected_hash:
+                if entry.stat().st_size != size or size > maximum or digest.hexdigest() != expected_hash:
                     raise SystemExit("Backup photo integrity check failed")
         elif any(staged_photos.iterdir()):
             raise SystemExit("Backup photos are not supported by this database")

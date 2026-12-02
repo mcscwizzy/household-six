@@ -220,6 +220,7 @@ button:disabled { opacity:.65; cursor:default; }
 .wall-photo-stage figure { grid-area:1/1; width:100%; margin:0; text-align:center; }
 .wall-photo-stage figure[hidden] { display:none; }
 .wall-photo-stage img { display:block; width:100%; max-height:min(58vh,680px); object-fit:contain; border-radius:10px; background:var(--cream); }
+.wall-photo-stage video { display:block; width:100%; max-height:min(58vh,680px); object-fit:contain; border-radius:10px; background:var(--cream); }
 .wall-photo-stage figcaption { color:var(--muted); padding:8px 4px 0; overflow-wrap:anywhere; }
 @media(max-width:650px) { .photo-search { grid-template-columns:minmax(0,1fr); } }
 .allowance-record h2 { margin:0; font-size:1.1rem; }

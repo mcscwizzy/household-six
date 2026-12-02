@@ -13,18 +13,19 @@ export function photosView(data, canManage, query = '', album = '', favoritesOnl
     <form class="card photo-search" id="photo-search"><label class="field">Search albums, captions or file names<input name="q" maxlength="120" value="${h(query)}"></label>
       <label class="field">Album<select name="album"><option value="">All albums</option>${(data?.albums || []).map(value => `<option value="${h(value)}" ${value === album ? 'selected' : ''}>${h(value)}</option>`).join('')}</select></label>
       <label class="checkbox-field"><input type="checkbox" name="favoritesOnly" ${favoritesOnly ? 'checked' : ''}> Favorites only</label><button class="secondary">Search photos</button></form>
-    ${canManage ? `<form class="card form photo-form" id="photo-upload"><h2>Add photos</h2><label class="field">Album<input name="album" maxlength="80" value="Family" required></label>
+    ${canManage ? `<form class="card form photo-form" id="photo-upload"><h2>Add photos and videos</h2><label class="field">Album<input name="album" maxlength="80" value="Family" required></label>
       <label class="field">Caption<input name="caption" maxlength="500" placeholder="Add a caption (optional)"></label>
       <label class="field">Access${scopeSelect()}</label><label class="checkbox-field"><input type="checkbox" name="displayAllowed"> Allow this photo on the household display</label>
-      <label class="field">Image files<input name="files" type="file" accept="image/png,image/jpeg,image/webp" multiple required>
-        <span class="item-detail">PNG, JPEG or WebP · up to 10 MB per photo. Thumbnails are created on this device.</span></label>
-      <button class="primary">Upload photos</button></form>
+      <label class="field">Photo and video files<input name="files" type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" multiple required>
+        <span class="item-detail">PNG, JPEG or WebP up to 10 MB; MP4 or WebM up to 25 MB. Thumbnails are created on this device; videos play without transcoding.</span></label>
+      <button class="primary">Upload media</button></form>
       <form class="card form photo-form" id="photo-preferences-form"><h2>Household slideshow</h2>
         <label class="field">Slide interval in seconds<input type="number" name="intervalSeconds" min="5" max="300" step="1" value="${preferences.intervalSeconds}" required></label>
         <label class="field">Playback order<select name="playbackOrder"><option value="sequential" ${preferences.playbackOrder === 'sequential' ? 'selected' : ''}>Sequential</option><option value="random" ${preferences.playbackOrder === 'random' ? 'selected' : ''}>Random</option></select></label>
         <input type="hidden" name="expectedVersion" value="${preferences.version}"><button class="secondary">Save slideshow settings</button></form>` : ''}
     <section class="photo-list"><h2>Saved photos</h2>${photos.length ? `<div class="photo-grid">${photos.map(photo => `<article class="card photo-card">
-      <img class="photo-thumbnail" src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}" loading="lazy">
+      ${photo.mediaType === 'video' ? `<video class="photo-thumbnail" controls playsinline preload="none" poster="${h(photo.thumbnailUrl)}" src="${h(photo.imageUrl)}" aria-label="${h(photo.caption || `Video in ${photo.album}`)}"></video>`
+        : `<img class="photo-thumbnail" src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}" loading="lazy">`}
       <div class="photo-caption"><strong>${h(photo.caption || photo.album)}</strong><div class="item-detail">${h(photo.album)} · ${h(photo.originalName)} · ${Math.max(1, Math.ceil(photo.sizeBytes / 1024))} KB</div>
         <div class="actions"><span class="badge">${photo.accessScope === 'adults' ? 'Adults only' : 'Household'}</span>${photo.displayAllowed ? '<span class="badge">Display approved</span>' : ''}${photo.favorite ? '<span class="badge">Favorite</span>' : ''}</div></div>
       ${canManage ? `<details data-panel="photo-edit-${h(photo.id)}"><summary>Edit photo</summary><form class="form photo-form" data-photo-edit="${h(photo.id)}">
@@ -37,8 +38,12 @@ export function photosView(data, canManage, query = '', album = '', favoritesOnl
 }
 
 export async function createThumbnail(file) {
-  if (!file || file.size < 1 || file.size > 10 * 1024 * 1024
-      || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+  if (!file || file.size < 1) throw new Error('Choose a supported photo or video.');
+  if (['video/mp4', 'video/webm'].includes(file.type)) {
+    if (file.size > 25 * 1024 * 1024) throw new Error('Choose an MP4 or WebM video up to 25 MB.');
+    return videoThumbnail(file);
+  }
+  if (file.size > 10 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
     throw new Error('Choose a PNG, JPEG or WebP photo up to 10 MB.');
   }
   if (typeof createImageBitmap !== 'function') throw new Error('This browser cannot prepare a safe photo thumbnail.');
@@ -64,10 +69,71 @@ export async function createThumbnail(file) {
   }
 }
 
+function waitForVideoEvent(video, eventName) {
+  return new Promise((resolve, reject) => {
+    let timeout;
+    const finish = (callback, value) => {
+      clearTimeout(timeout);
+      video.removeEventListener(eventName, loaded);
+      video.removeEventListener('error', failed);
+      callback(value);
+    };
+    const loaded = () => finish(resolve);
+    const failed = () => finish(reject, new Error('This browser could not read the selected video.'));
+    video.addEventListener(eventName, loaded, { once: true });
+    video.addEventListener('error', failed, { once: true });
+    timeout = setTimeout(() => finish(reject, new Error('The selected video took too long to load.')), 15000);
+  });
+}
+
+async function canvasThumbnail(canvas) {
+  const thumbnail = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.78));
+  if (!thumbnail || thumbnail.size < 1 || thumbnail.size > 256 * 1024) {
+    throw new Error('This media could not be reduced to a small thumbnail.');
+  }
+  return thumbnail;
+}
+
+async function videoThumbnail(file) {
+  if (typeof document === 'undefined' || typeof URL?.createObjectURL !== 'function') {
+    throw new Error('This browser cannot prepare a video thumbnail.');
+  }
+  const video = document.createElement('video');
+  const source = URL.createObjectURL(file);
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  try {
+    const metadata = waitForVideoEvent(video, 'loadedmetadata');
+    video.src = source;
+    await metadata;
+    if (!Number.isFinite(video.duration) || video.duration <= 0
+        || !video.videoWidth || !video.videoHeight || video.videoWidth * video.videoHeight > 20_000_000) {
+      throw new Error('Choose a video with a valid frame.');
+    }
+    const seeked = waitForVideoEvent(video, 'seeked');
+    video.currentTime = Math.min(1, video.duration / 2);
+    await seeked;
+    const scale = Math.min(1, 512 / video.videoWidth, 512 / video.videoHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('This browser could not prepare a video thumbnail.');
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return await canvasThumbnail(canvas);
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(source);
+  }
+}
+
 export function startPhotoSlideshow(stage, intervalSeconds, order = 'sequential', random = Math.random) {
   if (!stage) return null;
   const slides = [...stage.querySelectorAll('[data-photo-slide]')];
-  if (slides.length < 2) return null;
+  if (slides.length < 1) return null;
   const indexes = slides.map((_, index) => index);
   if (order === 'random') {
     for (let index = indexes.length - 1; index > 0; index -= 1) {
@@ -76,7 +142,20 @@ export function startPhotoSlideshow(stage, intervalSeconds, order = 'sequential'
     }
   }
   let position = 0;
-  const show = () => slides.forEach((slide, index) => { slide.hidden = index !== indexes[position]; });
+  const show = () => slides.forEach((slide, index) => {
+    const hidden = index !== indexes[position];
+    slide.hidden = hidden;
+    const video = slide.querySelector?.('video');
+    if (!video) return;
+    if (hidden) {
+      video.pause();
+      video.currentTime = 0;
+    } else {
+      const playback = video.play();
+      playback?.catch?.(() => {});
+    }
+  });
   show();
+  if (slides.length < 2) return null;
   return setInterval(() => { position = (position + 1) % indexes.length; show(); }, Math.max(5, Math.min(300, intervalSeconds)) * 1000);
 }

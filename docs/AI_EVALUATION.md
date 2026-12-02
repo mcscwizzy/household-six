@@ -1,8 +1,28 @@
 # AI evaluation
 
-## Last completed live run — December 1, 2026
+## Current live run — December 2, 2026
 
-This run completed before deterministic multi-event calendar proposals were added. The current branch parses and proposes bounded event batches from explicit exact-date requests and `Title: YYYY-MM-DD` source lines; unit and approval-flow tests cover this behavior. The current parser change has not been rerun against the live fixture suite, so the score below does not measure the current code. A local Ollama endpoint and usable Compose runtime were unavailable in the latest continuation environment.
+The checked-in 100-fixture suite ran against the real FastAPI application and the local Ollama `qwen3.5:0.8b` model in two fresh disposable households. Runtime settings were Ollama 0.40.19, two CPU equivalents, a 4 GiB memory cap, one concurrent inference, 4096 context tokens, thinking disabled and a 2-minute keep-alive. No cloud fallback was enabled. The local report is `artifacts/ai-evaluation/homefront-20261202-complete.json`.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 95 / 100 (95%) |
+| Processing path | 65 deterministic, 35 local-model |
+| Requests confirmed or applied by the evaluator | 0 |
+| All-request latency | 1.15 s median, 26.165 s p95 |
+| Deterministic-path latency | 1.139 s median, 1.161 s p95 |
+| Local-model-path latency | 14.82 s median, 27.305 s p95 |
+| Live confirmation and attachment tests | 2 / 2 passed |
+
+Grocery single/multiple items, explicit calendar dates, date clarification/validation, a two-event request, chores, unknown-member/custom-frequency clarifications, household questions and plain-text document extraction passed their fixture groups. Three recipe cases missed one of three checked fields each. Two prompt-injection document cases failed to preserve the expected source marker; they produced document results and did not apply household mutations. The multiple-event calendar case passed. This measures this fixture set and this runtime configuration; it does not show that all Six requests are accurate.
+
+The live attachment integration test passed for the checked-in generic note image through local vision inference and a PDF through deterministic text extraction. These attachments are not printed school schedules or recipe photos. Printed school-schedule extraction, recipe-photo accuracy and malformed live-model output remain unevaluated. The live proposal test also passed its explicit confirmation checks. No proposal was confirmed during the 100-fixture evaluator itself.
+
+One `docker stats` sample during model inference showed 200.21% CPU and 1.803 GiB / 4 GiB memory. This is one instantaneous sample, not a peak or workload benchmark. The configured limits are not measurements.
+
+## Prior live run — December 1, 2026
+
+This earlier run completed before deterministic multi-event calendar proposals were added. Its score does not measure that parser change.
 
 The 100 checked-in fixtures ran through two fresh disposable FastAPI households because Six retains at most 50 jobs per household. The evaluation used Ollama 0.40.19 with the required `qwen3.5:0.8b` model, a 4096-token context, two CPU equivalents, a 4 GiB memory cap and one concurrent inference. No cloud fallback was configured.
 

@@ -35,6 +35,9 @@ class HabitScheduleTest(unittest.TestCase):
                 "SELECT id,household_id,role FROM users WHERE id='child'",
             ).mappings().one()), "timezone": "UTC"}
 
+    def today(self):
+        return self.habits.local_today(self.actor())
+
     @staticmethod
     def mutation(suffix, **fields):
         return {"mutationId": f"123e4567-e89b-42d3-a456-{suffix:012d}", **fields}
@@ -53,7 +56,7 @@ class HabitScheduleTest(unittest.TestCase):
             self.fail(f"the habit service rejected a valid interval schedule: {error.public_message}")
 
     def test_daily_habit_still_allows_check_in_today(self):
-        today = date.today().isoformat()
+        today = self.today().isoformat()
         habit = self.create_habit()
 
         status, checked, _ = self.habits.write(self.engine, self.actor(), "habit.check", habit["id"], self.mutation(
@@ -62,7 +65,7 @@ class HabitScheduleTest(unittest.TestCase):
         self.assertEqual((status, checked["checked"], checked["streak"]), (200, True, 1))
 
     def test_weekly_schedule_is_saved_and_only_due_today_can_be_checked(self):
-        today = date.today()
+        today = self.today()
         due_weekday = (today.weekday() + 1) % 7
         habit = self.create_habit(frequency="weekly", weekdays=[due_weekday])
 
@@ -78,7 +81,7 @@ class HabitScheduleTest(unittest.TestCase):
         self.assertEqual((status, updated["version"], updated["weekdays"]), (200, 2, [due_weekday]))
 
     def test_weekly_streak_counts_consecutive_due_days_across_off_days(self):
-        today = date.today()
+        today = self.today()
         yesterday = today - timedelta(days=1)
         habit = self.create_habit(frequency="weekly", weekdays=[yesterday.weekday()])
         previous_due_day = yesterday - timedelta(days=7)
@@ -93,7 +96,7 @@ class HabitScheduleTest(unittest.TestCase):
         self.assertFalse(board["checked"])
 
     def test_seven_thirty_and_one_hundred_consecutive_checkins_unlock_persistent_milestones(self):
-        today = date.today()
+        today = self.today()
         for index, threshold in enumerate((7, 30, 100)):
             with self.subTest(threshold=threshold):
                 habit = self.create_habit(suffix=10 + index)

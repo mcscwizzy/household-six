@@ -12,10 +12,13 @@ from app import documents, permissions
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
 MAX_SIZE = 10 * 1024 * 1024
+MAX_VIDEO_SIZE = 25 * 1024 * 1024
 MAX_THUMBNAIL_SIZE = 256 * 1024
 ADULT_ROLES = {"owner", "admin", "adult"}
 EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
-KEY = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp)$")
+VIDEO_EXTENSIONS = {"video/mp4": ".mp4", "video/webm": ".webm"}
+MEDIA_EXTENSIONS = {**EXTENSIONS, **VIDEO_EXTENSIONS}
+KEY = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp|mp4|webm)$")
 THUMB_KEY = re.compile(r"^[0-9a-f]{32}\.jpg$")
 
 
@@ -124,6 +127,24 @@ def _checked_image(content_type, content, *, thumbnail=False):
     return detected
 
 
+def _checked_media(content_type, content):
+    if content_type in EXTENSIONS:
+        return _checked_image(content_type, content)
+    if content_type not in VIDEO_EXTENSIONS or not isinstance(content, bytes):
+        raise DomainError(422, "Choose a PNG, JPEG, WebP, MP4 or WebM file.")
+    if not 1 <= len(content) <= MAX_VIDEO_SIZE:
+        raise DomainError(422, "Choose a supported video up to 25 MB.")
+    if content_type == "video/mp4":
+        if len(content) < 16 or content[4:8] != b"ftyp":
+            raise DomainError(422, "The MP4 container could not be validated.")
+        box_size = int.from_bytes(content[:4], "big")
+        if box_size not in {0, 1} and (box_size < 16 or box_size > len(content)):
+            raise DomainError(422, "The MP4 container could not be validated.")
+    elif len(content) < 8 or content[:4] != b"\x1a\x45\xdf\xa3":
+        raise DomainError(422, "The WebM container could not be validated.")
+    return content_type
+
+
 def _root(file_root):
     root = Path(file_root).expanduser()
     if root.exists() and root.is_symlink():
@@ -150,7 +171,8 @@ def _json(record):
     return {"id": record["id"], "album": record["album"], "caption": record["caption"],
             "accessScope": record["access_scope"], "displayAllowed": bool(record["display_allowed"]),
             "favorite": bool(record["favorite"]), "originalName": record["original_name"],
-            "contentType": record["content_type"], "sizeBytes": record["size_bytes"],
+            "contentType": record["content_type"], "mediaType": "video" if record["content_type"].startswith("video/") else "image",
+            "sizeBytes": record["size_bytes"],
             "createdAt": record["created_at"], "version": record["version"],
             "thumbnailUrl": f"/api/photos/{record['id']}/thumbnail", "imageUrl": f"/api/photos/{record['id']}/image"}
 
@@ -261,7 +283,7 @@ def write(database, user, operation, target, data, *, file_bytes=None, thumbnail
                     result = _json(_record(connection, user, entity, archived=True))
                     connection.commit()
                     return 201, result, None
-                content_type = _checked_image(data.get("contentType"), file_bytes)
+                content_type = _checked_media(data.get("contentType"), file_bytes)
                 _checked_image("image/jpeg", thumbnail_bytes, thumbnail=True)
                 name = _filename(data.get("originalName"))
                 album = clean(data.get("album"), 80, required=True)
@@ -276,7 +298,7 @@ def write(database, user, operation, target, data, *, file_bytes=None, thumbnail
                        household=household, actor=user["id"])["amount"] >= 60:
                     raise DomainError(429, "The photo upload limit has been reached. Try again later.")
                 root = _root(file_root)
-                pairs = ((file_bytes, EXTENSIONS[content_type]), (thumbnail_bytes, ".jpg"))
+                pairs = ((file_bytes, MEDIA_EXTENSIONS[content_type]), (thumbnail_bytes, ".jpg"))
                 keys = []
                 for content, extension in pairs:
                     temp = root / ("." + uuid.uuid4().hex + ".upload")
@@ -372,4 +394,4 @@ def read_file(database, user, identifier, file_root, *, thumbnail):
         if len(content) != expected_size or hashlib.sha256(content).hexdigest() != expected_hash:
             raise DomainError(404, "This photo is unavailable.")
         return {"path": path, "content": content, "contentType": "image/jpeg" if is_thumb else record["content_type"],
-                "extension": ".jpg" if is_thumb else EXTENSIONS[record["content_type"]]}
+                "extension": ".jpg" if is_thumb else MEDIA_EXTENSIONS[record["content_type"]]}

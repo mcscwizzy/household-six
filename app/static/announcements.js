@@ -98,7 +98,8 @@ export function wallView(dashboard, data, household, timezone, now = new Date(),
   const photoOrder = photoData?.preferences?.playbackOrder === 'random' ? 'random' : 'sequential';
   const photoWidget = widgets.has('photos') ? `<section class="card wall-photo-card"><h2>Family photos</h2>${photos.length
     ? `<div class="wall-photo-stage" data-photo-interval="${photoInterval}" data-photo-order="${photoOrder}">${photos.map((photo, index) => `<figure data-photo-slide ${index ? 'hidden' : ''}>
-      <img src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}"><figcaption>${h(photo.caption || photo.album)}</figcaption></figure>`).join('')}</div>`
+      ${photo.mediaType === 'video' ? `<video src="${h(photo.imageUrl)}" poster="${h(photo.thumbnailUrl)}" aria-label="${h(photo.caption || `Video in ${photo.album}`)}" playsinline muted loop preload="none"></video>`
+        : `<img src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}">`}<figcaption>${h(photo.caption || photo.album)}</figcaption></figure>`).join('')}</div>`
     : '<p class="subtle">No photos are approved for the household display.</p>'}</section>` : '';
   return `<main class="wall"><header class="wall-head"><div><p class="eyebrow">${h(household)}</p>
     ${overlay}</div>

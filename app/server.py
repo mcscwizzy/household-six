@@ -1418,19 +1418,19 @@ async def photo_upload(request: Request):
     csrf = request.headers.get("x-csrf-token", "")
     if not context.csrf_ok(csrf):
         raise DomainError(403, "Refresh the page and try again.")
-    max_request = photos.MAX_SIZE + photos.MAX_THUMBNAIL_SIZE + 16 * 1024
+    max_request = photos.MAX_VIDEO_SIZE + photos.MAX_THUMBNAIL_SIZE + 16 * 1024
     length = request.headers.get("content-length", "")
     if length:
         try:
             if int(length) > max_request:
-                raise DomainError(413, "The uploaded photo exceeds the size limit.")
+                raise DomainError(413, "The uploaded media exceeds the size limit.")
         except ValueError:
             raise DomainError(400, "The upload request was not valid.") from None
     chunks, total = [], 0
     async for chunk in request.stream():
         total += len(chunk)
         if total > max_request:
-            raise DomainError(413, "The uploaded photo exceeds the size limit.")
+            raise DomainError(413, "The uploaded media exceeds the size limit.")
         chunks.append(chunk)
     payload = b"".join(chunks)
     separator = payload.find(b"\n", 0, 16 * 1024)
@@ -1451,8 +1451,12 @@ async def photo_upload(request: Request):
         raise DomainError(400, "The upload request was not valid.")
     file_bytes = payload[body_offset:body_offset + file_size]
     thumbnail_bytes = payload[body_offset + file_size:]
-    if len(file_bytes) > photos.MAX_SIZE or len(thumbnail_bytes) > photos.MAX_THUMBNAIL_SIZE:
-        raise DomainError(413, "The uploaded photo exceeds the size limit.")
+    content_type = metadata.get("contentType")
+    if isinstance(content_type, str):
+        content_type = content_type.lower()
+    max_file_size = photos.MAX_VIDEO_SIZE if content_type in photos.VIDEO_EXTENSIONS else photos.MAX_SIZE
+    if len(file_bytes) > max_file_size or len(thumbnail_bytes) > photos.MAX_THUMBNAIL_SIZE:
+        raise DomainError(413, "The uploaded media exceeds the size limit.")
     data = {"csrf": csrf, "mutationId": request.headers.get("x-mutation-id", ""), **metadata}
     if isinstance(data.get("contentType"), str):
         data["contentType"] = data["contentType"].lower()
@@ -1489,7 +1493,7 @@ def photo_image(request: Request, target: str):
     require_permission(user, "photos.display.read" if user["role"] == "display" else "photos.read")
     record = photos.read_file(database.engine(DB_PATH), user, target, PHOTOS_DIR, thumbnail=False)
     return FileResponse(record["path"], media_type=record["contentType"],
-        headers={"Content-Disposition": f'inline; filename="household-photo{record["extension"]}"',
+        headers={"Content-Disposition": f'inline; filename="household-media{record["extension"]}"',
                  "Cache-Control": "no-store, private", "Content-Security-Policy": "default-src 'none'; sandbox",
                  "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
                  "Referrer-Policy": "no-referrer"})

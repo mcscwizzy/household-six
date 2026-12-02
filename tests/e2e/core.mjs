@@ -945,7 +945,7 @@ for (const engine of [chromium, webkit]) {
   await page.locator('#photo-upload input[name=album]').fill(`Family ${engine.name()}`);
   await page.locator('#photo-upload input[name=caption]').fill(photoCaption);
   await page.locator('#photo-upload input[name=displayAllowed]').check();
-  await page.getByRole('button', { name: 'Upload photos' }).click();
+  await page.getByRole('button', { name: 'Upload media' }).click();
   await page.getByText('Photo uploaded.').waitFor();
   const savedPhoto = page.locator('article.photo-card').filter({ hasText: photoCaption });
   await savedPhoto.getByText('Display approved', { exact: true }).waitFor();
