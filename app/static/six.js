@@ -1,7 +1,8 @@
 import { escapeHtml as h } from './html.js';
 
 const TYPES = [['grocery','Grocery list'], ['calendar','Calendar events'], ['chore','Chore'],
-  ['question','Household question'], ['inventory','Inventory item'], ['recipe','Recipe extraction'], ['document','Document or image extraction']];
+  ['question','Household question'], ['inventory','Inventory item'], ['maintenance','Home maintenance'],
+  ['recipe','Recipe extraction'], ['document','Document or image extraction']];
 const STATUS = { queued: 'Queued', running: 'Processing', proposal: 'Review before saving', result: 'Result',
   clarification: 'Need more information', applied: 'Saved', dismissed: 'Dismissed', failed: 'Could not process' };
 
@@ -18,6 +19,8 @@ function preview(result) {
   if (result.kind === 'meal') return `<h3>${h(fields.title)}</h3><p>${h(fields.date)} · ${h(fields.slot)} · ${h(fields.servings)} servings</p>`;
   if (result.kind === 'inventory') return `<h3>${h(fields.title)}</h3><p>${h(fields.location)} · ${h(fields.quantity)} ${h(fields.unit)}</p>
     ${fields.expiresOn ? `<p>Expires ${h(fields.expiresOn)}</p>` : ''}`;
+  if (result.kind === 'maintenance') return `<h3>${h(fields.title)}</h3><p>${h(fields.assetTitle)} · due ${h(fields.dueOn)}</p>
+    <p>${h(fields.frequency)}${fields.intervalCount > 1 ? ` · every ${h(fields.intervalCount)} periods` : ''}${fields.season ? ` · ${h(fields.season)}` : ''}</p>`;
   if (result.kind === 'calendar' && Array.isArray(fields.events)) return `<ul>${fields.events.map(item =>
     `<li><strong>${h(item.title)}</strong> · ${item.allDay ? `All day · ${h(item.start)}`
       : `${h(item.start)}${item.end ? `–${h(item.end)}` : ''}`}</li>`).join('')}</ul>`;
@@ -44,7 +47,7 @@ function select(name, label, value, options) {
 function proposalEditor(job, members, saving) {
   const kind = job.result?.kind;
   const data = job.result?.data;
-  if (!data || !['grocery', 'calendar', 'chore', 'recipe', 'meal', 'inventory'].includes(kind)) return '';
+  if (!data || !['grocery', 'calendar', 'chore', 'recipe', 'meal', 'inventory', 'maintenance'].includes(kind)) return '';
   const controls = [];
   if (kind === 'grocery') {
     (data.items || []).forEach((item, index) => controls.push(`<fieldset class="six-edit-item">
@@ -120,6 +123,25 @@ function proposalEditor(job, members, saving) {
       ${input('inventoryExpiresOn', 'Expiration date', data.expiresOn, 'date')}
       ${input('inventoryBarcode', 'Barcode', data.barcode, 'text', 'maxlength="128"')}
       ${textarea('inventoryDetails', 'Notes', data.details, 'maxlength="1000"')}
+    </fieldset>`);
+  } else if (kind === 'maintenance') {
+    const frequencies = [['once', 'One time'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'],
+      ['quarterly', 'Quarterly'], ['yearly', 'Yearly']];
+    const seasons = [['', 'Any season'], ['spring', 'Spring'], ['summer', 'Summer'], ['fall', 'Fall'], ['winter', 'Winter']];
+    const activeMembers = members.filter(member => member.role !== 'display' && !member.disabled_at);
+    controls.push(`<fieldset class="six-edit-item"><legend>Home maintenance</legend>
+      ${input('maintenanceTitle', 'Maintenance task', data.title, 'text', 'maxlength="120" required')}
+      ${input('maintenanceCategory', 'Category', data.category, 'text', 'maxlength="40" required')}
+      ${input('maintenanceAssetTitle', 'Asset', data.assetTitle, 'text', 'maxlength="120" required')}
+      ${input('maintenanceLocation', 'Location', data.location, 'text', 'maxlength="120"')}
+      ${input('maintenanceDueOn', 'Next due date', data.dueOn, 'date', 'required')}
+      ${select('maintenanceFrequency', 'Repeat', data.frequency || 'once', frequencies)}
+      ${input('maintenanceInterval', 'Interval count', data.intervalCount ?? 1, 'number', 'min="1" max="120" step="1" required')}
+      ${select('maintenanceSeason', 'Season', data.season || '', seasons)}
+      ${select('maintenanceAssignedTo', 'Assigned household member', data.assignedTo || '', [['', 'Unassigned'], ...activeMembers.map(member => [member.id, member.display_name])])}
+      ${input('maintenanceEstimatedCost', 'Estimated cost (cents)', data.estimatedCostCents ?? 0, 'number', 'min="0" max="1000000000" step="1" required')}
+      ${textarea('maintenanceInstructions', 'Instructions', data.instructions, 'maxlength="3000"')}
+      ${textarea('maintenanceNotes', 'Asset notes', data.assetNotes, 'maxlength="2000"')}
     </fieldset>`);
   }
   return `<details class="six-proposal-editor" data-panel="six-edit-${h(job.id)}">

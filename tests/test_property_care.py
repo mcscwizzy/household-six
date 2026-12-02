@@ -47,6 +47,42 @@ class PropertyCareTest(unittest.TestCase):
                             self.mutation(1, title="Filter", category="hvac", dueOn="2026-12-01"))
         self.assertEqual(denied.exception.status, 403)
 
+    def test_maintenance_proposal_validation_and_application_share_domain_rules(self):
+        proposed = {"title": "Replace HVAC filter", "category": "hvac", "assetTitle": "Upstairs HVAC",
+                    "location": "Hall closet", "instructions": "Use a 16x25x1 filter", "assetNotes": "",
+                    "frequency": "monthly", "intervalCount": 3, "dueOn": "2035-03-10",
+                    "season": "", "assignedTo": "child", "estimatedCostCents": 2400}
+        with self.engine.begin() as con:
+            validated = self.care.validate_maintenance_proposal(con, self.actor(), {**proposed, "csrf": "session-token"})
+
+        self.assertEqual(validated, proposed)
+        self.assertEqual(self.care.load(self.engine, self.actor())["schedules"], [],
+                         "validation must not create an active schedule")
+        with self.engine.begin() as con:
+            schedule_id, version = self.care.apply_maintenance_proposal(con, self.actor(), validated)
+
+        saved = self.care.load(self.engine, self.actor())["schedules"][0]
+        self.assertEqual((saved["id"], saved["version"], saved["dueOn"], saved["assignedTo"]),
+                         (schedule_id, version, "2035-03-10", "child"))
+        with self.engine.connect() as con:
+            reminder = con.exec_driver_sql("""SELECT title,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"maintenance:{schedule_id}",)).mappings().one()
+        self.assertEqual((reminder["title"], reminder["state"]), ("Home maintenance due: Replace HVAC filter", "active"))
+
+    def test_maintenance_proposal_validation_rejects_invalid_date_and_foreign_assignee(self):
+        base = {"title": "Inspect boiler", "category": "hvac", "assetTitle": "Boiler",
+                "frequency": "once", "intervalCount": 1, "dueOn": "2035-03-10", "season": ""}
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role,disabled_at)
+                VALUES('disabled','home','disabled','unused','Disabled','child',CURRENT_TIMESTAMP)""")
+        for changes in ({"dueOn": "2035-02-30"}, {"assignedTo": "foreign"}, {"assignedTo": "disabled"},
+                        {"frequency": "every-so-often"}):
+            with self.subTest(changes=changes):
+                with self.engine.begin() as con:
+                    with self.assertRaises(self.care.DomainError):
+                        self.care.validate_maintenance_proposal(con, self.actor(), {**base, **changes})
+        self.assertEqual(self.care.load(self.engine, self.actor())["schedules"], [])
+
     def test_maintenance_schedule_completion_keeps_scoped_history(self):
         created = self.care.write(self.engine, self.actor(), "maintenance.create", None,
             self.mutation(2, title="HVAC filter", category="hvac", dueOn="2026-12-01",

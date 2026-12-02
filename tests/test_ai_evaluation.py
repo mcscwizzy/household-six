@@ -11,7 +11,11 @@ class SixEvaluationTest(unittest.TestCase):
         self.assertGreaterEqual(len(fixtures), 100)
         self.assertEqual(len({fixture["id"] for fixture in fixtures}), len(fixtures))
         self.assertGreaterEqual({fixture["kind"] for fixture in fixtures},
-                                {"grocery", "calendar", "chore", "question", "recipe", "document"})
+                                {"grocery", "calendar", "chore", "question", "recipe", "document",
+                                 "inventory", "maintenance"})
+        groups = {fixture["group"] for fixture in fixtures}
+        self.assertGreaterEqual(groups, {"question-inventory", "question-maintenance", "question-vehicles",
+                                         "question-schedule", "inventory-addition", "maintenance-schedule"})
         self.assertTrue(all(fixture.get("checks") for fixture in fixtures))
 
     def test_fixture_score_requires_expected_terminal_state_and_all_field_checks(self):
@@ -53,17 +57,18 @@ class SixEvaluationTest(unittest.TestCase):
         fixtures = load_fixtures()
         rows = [{"id": fixture["id"], "group": fixture["group"], "kind": fixture["kind"],
                  "passed": True, "latencySeconds": 1.0} for fixture in fixtures]
-        reports = [
-            {"status": "complete", "model": "qwen3.5:0.8b", "fixtureOffset": offset,
-             "fixtureCount": 50, "requests": 50, "mutationsConfirmed": 0, "results": rows[offset:offset+50]}
-            for offset in (0, 50)
-        ]
+        reports = []
+        for offset in range(0, len(fixtures), 50):
+            count = min(50, len(fixtures) - offset)
+            reports.append({"status": "complete", "model": "qwen3.5:0.8b", "fixtureOffset": offset,
+                "fixtureCount": count, "requests": count, "mutationsConfirmed": 0,
+                "results": rows[offset:offset + count]})
         summary = merge_reports(reports, fixtures)
-        self.assertEqual(summary["requests"], 100)
-        self.assertEqual(summary["passed"], 100)
-        self.assertEqual(summary["batches"], 2)
+        self.assertEqual(summary["requests"], len(fixtures))
+        self.assertEqual(summary["passed"], len(fixtures))
+        self.assertEqual(summary["batches"], len(reports))
         with self.assertRaises(ValueError):
-            merge_reports([reports[0], {**reports[1], "fixtureOffset": 49}], fixtures)
+            merge_reports([reports[0], {**reports[1], "fixtureOffset": 49}, *reports[2:]], fixtures)
 
 
 if __name__ == "__main__":

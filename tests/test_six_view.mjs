@@ -11,6 +11,8 @@ const view = sixView({ modelEnabled: true, jobs: [{
 
 assert.match(view, /<option value="inventory">Inventory item<\/option>/,
   'inventory addition is an available Six action');
+assert.match(view, /<option value="maintenance">Home maintenance<\/option>/,
+  'home maintenance proposals are an available Six action');
 
 assert.match(view, /School concert/, 'the first proposed event is visible');
 assert.match(view, /Class trip/, 'the second proposed event is visible');
@@ -35,14 +37,22 @@ const editable = sixView({ modelEnabled: false, jobs: [
     result: { kind: 'meal', data: { title: 'Soup', date: '2027-03-09', slot: 'dinner', servings: 4, recipeId: '' } } },
   { id: 'inventory-1', kind: 'inventory', state: 'proposal', version: 1,
     result: { kind: 'inventory', data: { title: 'Rice', location: 'pantry', quantity: '2', unit: 'bags', threshold: '1' } } },
+  { id: 'maintenance-1', kind: 'maintenance', state: 'proposal', version: 1,
+    result: { kind: 'maintenance', data: { title: 'Replace filter', category: 'hvac', assetTitle: 'HVAC',
+      location: '', instructions: '', assetNotes: '', frequency: 'monthly', intervalCount: 3,
+      dueOn: '2027-03-09', season: '', assignedTo: '', estimatedCostCents: 0 } } },
 ] }, [{ id: 'kid', display_name: 'Kid', role: 'child', disabled_at: null }]);
-for (const id of ['grocery-1', 'chore-1', 'recipe-1', 'meal-1', 'inventory-1']) {
+for (const id of ['grocery-1', 'chore-1', 'recipe-1', 'meal-1', 'inventory-1', 'maintenance-1']) {
   assert.match(editable, new RegExp(`data-six-edit="${id}"`), `${id} proposal remains editable without model inference`);
 }
 assert.match(editable, /name="ingredientQuantity_0" value=""/, 'unmeasured recipe amounts remain blank in the editor');
 assert.match(editable, /name="choreAssignee" value="kid"/, 'chore proposal editor can change its household member assignment');
 assert.match(editable, /name="mealDate" value="2027-03-09"/, 'meal proposal date can be edited');
 assert.match(editable, /name="inventoryLocation"/, 'inventory proposal location can be edited');
+assert.match(editable, /name="maintenanceDueOn" value="2027-03-09"/, 'maintenance proposal due date can be edited');
+assert.match(editable, /name="maintenanceAssignedTo"/, 'maintenance proposal assignment is editable');
+assert.match(editable, /name="maintenanceFrequency"/, 'maintenance recurrence is editable');
+assert.match(editable, /name="maintenanceEstimatedCost" value="0"/, 'maintenance estimated cost stays in exact cents');
 
 const clarification = sixView({ modelEnabled: true, jobs: [{
   id: 'clarify-1', kind: 'calendar', state: 'clarification', version: 2,

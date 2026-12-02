@@ -15,7 +15,7 @@ import uuid
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "six" / "evaluation.json"
-KINDS = {"grocery", "calendar", "chore", "question", "recipe", "document"}
+KINDS = {"grocery", "calendar", "chore", "question", "recipe", "document", "inventory", "maintenance"}
 MISSING = object()
 
 

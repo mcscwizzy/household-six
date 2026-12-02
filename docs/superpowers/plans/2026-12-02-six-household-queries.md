@@ -80,11 +80,11 @@
 - Consumes: property-care maintenance validation and reminder synchronization.
 - Produces: `validate_maintenance_proposal(connection, user, data) -> dict` and `apply_maintenance_proposal(connection, user, data) -> tuple[str, int]`.
 
-- [ ] Test proposal normalization, active-member assignment validation, schedule creation, reminder synchronization, and rejection of invalid dates/frequencies.
-- [ ] Verify the new tests fail against the existing interfaces.
-- [ ] Extract reusable create validation from the maintenance write path; apply a proposal through the same domain rules and reminder reconciliation.
-- [ ] Add strict extraction, missing-date clarification, editable maintenance fields, and explicit-confirmation application.
-- [ ] Run property-care and assistant proposal tests.
+- [x] Test proposal normalization, active-member assignment validation, schedule creation, reminder synchronization, and rejection of invalid dates/frequencies.
+- [x] Verify the new tests fail against the existing interfaces.
+- [x] Extract reusable create validation from the maintenance write path; apply a proposal through the same domain rules and reminder reconciliation.
+- [x] Add strict extraction, missing-date clarification, editable maintenance fields, and explicit-confirmation application.
+- [x] Run property-care and assistant proposal tests.
 
 ### Task 4: Evaluation, browser coverage, and release status
 
@@ -99,9 +99,9 @@
 - Test: `tests/e2e/core.mjs`
 - Test: `tests/test_ai_evaluation.py`
 
-- [ ] Add representative fixtures for all four query areas, inventory additions, and maintenance proposals, including ambiguous inputs.
-- [ ] Add a populated Chromium/WebKit flow that edits and confirms an inventory or maintenance proposal.
-- [ ] Run the focused real-Uvicorn workflow and full Chromium/WebKit suites.
-- [ ] Run the complete Python regression suite, compileall, JavaScript checks, and `git diff --check`.
-- [ ] Run the expanded 100+ fixture evaluation against the actual local default model, record model requests, accuracy and latency, and confirm no fixture mutation.
-- [ ] Update status documents with only observed results; commit the finished slice locally.
+- [x] Add representative fixtures for all four query areas, inventory additions, and maintenance proposals, including ambiguous inputs.
+- [x] Add a populated Chromium/WebKit flow that edits and confirms a maintenance proposal.
+- [x] Run the focused real-Uvicorn workflow and full Chromium/WebKit suites.
+- [x] Run the complete Python regression suite, compileall, JavaScript checks, and `git diff --check`.
+- [x] Run the expanded 100+ fixture evaluation against the actual local default model, record model requests, accuracy and latency, and confirm no fixture mutation.
+- [x] Update status documents with only observed results; commit the finished slice locally.

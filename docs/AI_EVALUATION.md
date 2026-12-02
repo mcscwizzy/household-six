@@ -2,7 +2,24 @@
 
 ## Current live run — December 2, 2026
 
-After adding deterministic parsing for ingredient lists without quantities and making plain-text document extraction bypass model interpretation, the checked-in 100-fixture suite ran against the real FastAPI app and local Ollama `qwen3.5:0.8b` in two fresh disposable households. Ollama 0.40.19 used two CPU equivalents, a 4 GiB memory cap, one concurrent inference, a 4096-token context, thinking disabled and a 2-minute keep-alive. Cloud fallback was disabled. The report is `artifacts/ai-evaluation/homefront-rerun-complete.json`.
+The expanded 112-fixture suite ran through the current FastAPI/Uvicorn application against the actual local Ollama `qwen3.5:0.8b` service in three fresh, disposable household databases (batches of 50, 50 and 12). Ollama 0.40.19 used the configured two CPU equivalents, 4 GiB memory limit, one concurrent inference, 4096-token context, thinking disabled and 2-minute keep-alive. Cloud fallback was disabled. The merged report is `artifacts/ai-evaluation/homefront-six-112-20261202-complete.json`; batch reports are alongside it.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 112 / 112 (100%) |
+| Processing path | 105 deterministic, 7 local-model |
+| Requests confirmed or applied by the evaluator | 0 |
+| All-request latency | 1.141 s median, 5.304 s p95 |
+| Deterministic-path latency | 1.137 s median, 1.156 s p95 |
+| Local-model-path latency | 5.759 s median, 19.456 s p95 |
+
+All groups passed: single groceries 12/12, multiple groceries 4/4, calendar dates 14/14, date clarification 2/2, invalid dates 1/1, multiple events 1/1, chores 12/12, unknown-member clarification 1/1, custom-frequency clarification 1/1, missing-information clarification 1/1, prompt-injection source preservation 3/3, existing household-question routing 16/16, recipes 16/16, documents 16/16, inventory queries 2/2, maintenance queries 2/2, vehicle queries 2/2, schedule queries 2/2, inventory addition 1/1, inventory clarification 1/1, maintenance schedule 1/1 and maintenance-date clarification 1/1. The seven local-model requests were one invalid-date request and six existing household-question routes; the new inventory/maintenance/vehicle/schedule queries and inventory/maintenance proposals used deterministic application logic. This is application-level accuracy on the checked fixtures, not a general model-accuracy claim.
+
+During the evaluation, 672 one-second Docker resource samples recorded a highest observed Ollama CPU reading of 203.19% and memory use of 1.851 GiB against the 4 GiB limit. These sampled maxima are not a guarantee of peak resource use or a representative household workload benchmark. The separate prior live confirmation/image/PDF checks passed 2/2; the evaluator itself confirmed no household changes. Printed school-schedule extraction, recipe-photo accuracy and malformed live-model output remain unevaluated. No cloud model or fallback was used.
+
+## Previous live model run — December 2, 2026, before the Homefront Six additions
+
+After adding deterministic parsing for ingredient lists without quantities and making plain-text document extraction bypass model interpretation, the earlier 100-fixture suite ran against the real FastAPI app and local Ollama `qwen3.5:0.8b` in two fresh disposable households. Ollama 0.40.19 used two CPU equivalents, a 4 GiB memory cap, one concurrent inference, a 4096-token context, thinking disabled and a 2-minute keep-alive. Cloud fallback was disabled. The report is `artifacts/ai-evaluation/homefront-rerun-complete.json`. The original 100 inputs remain the prefix of the expanded fixture file, but the current 112-case run above supersedes this earlier result.
 
 | Measure | Result |
 |---|---:|
@@ -76,15 +93,18 @@ During the run, the test suite separately verified the approval boundary and tha
 
 A single `docker stats` sample after the run showed 0.00% CPU and 2.459 GiB / 4 GiB memory while the model remained loaded but idle. This is an instantaneous resident-memory observation, not a peak or workload benchmark. The configured resource limits are not measurements.
 
-The report JSON is written under ignored `artifacts/ai-evaluation/`. To repeat the run, start a fresh app with an empty disposable `DATA_DIR`, run at most 50 fixtures per app, then start another app with a separate empty data directory:
+The report JSON is written under ignored `artifacts/ai-evaluation/`. To repeat the run, use three fresh app instances with empty disposable `DATA_DIR` values (one per batch):
 
 ```sh
 HOUSEHOLD_SIX_URL=http://127.0.0.1:3000 AI_MODEL=qwen3.5:0.8b \
   python3 scripts/evaluate_six.py --offset 0 --limit 50 --report artifacts/ai-evaluation/part1.json
 HOUSEHOLD_SIX_URL=http://127.0.0.1:3001 AI_MODEL=qwen3.5:0.8b \
   python3 scripts/evaluate_six.py --offset 50 --limit 50 --report artifacts/ai-evaluation/part2.json
-python3 scripts/merge_six_evaluations.py artifacts/ai-evaluation/part1.json \
-  artifacts/ai-evaluation/part2.json --output artifacts/ai-evaluation/complete.json
+HOUSEHOLD_SIX_URL=http://127.0.0.1:3002 AI_MODEL=qwen3.5:0.8b \
+  python3 scripts/evaluate_six.py --offset 100 --limit 12 --report artifacts/ai-evaluation/part3.json
+python3 -m scripts.merge_six_evaluations artifacts/ai-evaluation/part1.json \
+  artifacts/ai-evaluation/part2.json artifacts/ai-evaluation/part3.json \
+  --output artifacts/ai-evaluation/complete.json
 ```
 
 Each batch needs `AI_ENABLED=true`, loopback access to local Ollama, and a fresh synthetic household. The merge command verifies fixture order, contiguous coverage, model consistency and that no proposal was confirmed.

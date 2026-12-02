@@ -45,6 +45,52 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
                 self.assertEqual(routed["state"], "clarification")
                 self.assertIn(expected, routed["result"]["message"].casefold())
 
+    def test_explicit_maintenance_schedule_becomes_a_deterministic_pending_proposal(self):
+        routed = assistant.deterministic_interpret(
+            "maintenance", "Schedule a maintenance reminder: Replace HVAC filter due 2027-01-15 every 3 months.", USER)
+
+        self.assertEqual((routed["state"], routed["processingMode"]), ("proposal", "deterministic"))
+        self.assertEqual(routed["result"], {"kind": "maintenance", "data": {
+            "title": "Replace HVAC filter", "category": "hvac", "assetTitle": "Replace HVAC filter",
+            "location": "", "instructions": "", "assetNotes": "", "frequency": "monthly",
+            "intervalCount": 3, "dueOn": "2027-01-15", "season": "", "assignedTo": "",
+            "estimatedCostCents": 0,
+        }})
+
+    def test_maintenance_proposal_asks_for_exact_due_date_when_date_is_ambiguous_or_missing(self):
+        for text in ("Schedule a maintenance reminder to replace the HVAC filter next month.",
+                     "Create a maintenance schedule for the smoke detector."):
+            with self.subTest(text=text):
+                routed = assistant.deterministic_interpret("maintenance", text, USER)
+                self.assertEqual(routed["state"], "clarification")
+                self.assertIn("date", routed["result"]["message"].casefold())
+
+    def test_model_maintenance_extraction_without_due_date_never_creates_a_schedule(self):
+        class MissingMaintenanceDateModel:
+            def generate(self, *_args, **_kwargs):
+                return json.dumps({"title": "Replace HVAC filter", "category": "hvac", "asset_title": "HVAC",
+                    "location": "", "instructions": "", "asset_notes": "", "due_on": "", "frequency": "monthly",
+                    "interval_count": 3, "season": ""})
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "household.sqlite3")
+            database.migrate(path)
+            engine = database.engine(path)
+            with engine.begin() as connection:
+                statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
+                    VALUES('maintenance-job','home','owner','maintenance','queued',:payload,datetime('now','+1 day'))""",
+                    payload=json.dumps({"text": "Set up a maintenance reminder for the HVAC filter.", "image": None}))
+
+            self.assertTrue(assistant.run_once(engine, MissingMaintenanceDateModel()))
+            job = assistant.list_jobs(engine, {**USER, "id": "owner", "household_id": "home"})["jobs"][0]
+            self.assertEqual(job["state"], "clarification")
+            self.assertIn("date", job["result"]["message"].casefold())
+            with engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM maintenance_schedules").scalar_one(), 0)
+
     def test_model_extraction_with_missing_inventory_fields_returns_clarification(self):
         class MissingInventoryModel:
             def generate(self, *_args, **_kwargs):

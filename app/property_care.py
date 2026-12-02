@@ -218,6 +218,39 @@ def _sync_vehicle_reminders(connection, user, vehicle_id):
         )
 
 
+def validate_maintenance_proposal(connection, user, data):
+    """Validate a proposed maintenance schedule without inserting any records."""
+    allowed = {"title", "category", "assetTitle", "location", "instructions", "assetNotes", "notes", "frequency",
+               "intervalCount", "dueOn", "season", "assignedTo", "estimatedCostCents", "mutationId", "expectedVersion", "csrf"}
+    if not isinstance(data, dict) or set(data) - allowed:
+        raise DomainError(422, "Check the maintenance schedule and try again.")
+    title = clean(data.get("title"), 120, required=True)
+    category = clean(data.get("category"), 40, required=True).lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", category):
+        raise DomainError(422, "Choose a valid maintenance category.")
+    asset_title = clean(data.get("assetTitle", title), 120, required=True)
+    frequency = data.get("frequency", "once")
+    if frequency not in FREQUENCIES:
+        raise DomainError(422, "Choose a supported maintenance frequency.")
+    interval = _integer(data.get("intervalCount", 1), "interval", 1, 120)
+    due_on = _date(data.get("dueOn"), "maintenance")
+    season = data.get("season", "")
+    if season not in SEASONS:
+        raise DomainError(422, "Choose a supported season.")
+    assigned_to = _validate_member(connection, user["household_id"], data.get("assignedTo"))
+    estimated = _money(data.get("estimatedCostCents", 0))
+    return {
+        "title": title, "category": category, "assetTitle": asset_title,
+        "location": clean(data.get("location", ""), 120),
+        "instructions": clean(data.get("instructions", ""), 3000),
+        # The existing maintenance API calls this field `notes`; Six uses the
+        # more explicit `assetNotes` label in its proposal editor.
+        "assetNotes": clean(data.get("assetNotes", data.get("notes", "")), 2000),
+        "frequency": frequency, "intervalCount": interval, "dueOn": due_on, "season": season,
+        "assignedTo": assigned_to, "estimatedCostCents": estimated,
+    }
+
+
 def _maintenance_save(connection, user, operation, target, data):
     household, actor = user["household_id"], user["id"]
     if operation == "maintenance.complete":
@@ -241,47 +274,42 @@ def _maintenance_save(connection, user, operation, target, data):
                 WHERE id=:id AND household_id=:h AND version=:version""", id=target, h=household, version=current["version"])
         return target, current["version"] + 1
 
-    asset_id = None
     current = _schedule(connection, household, target) if target else None
     if current and current["version"] != expected_version(data):
         raise DomainError(409, "This maintenance schedule changed. Refresh and try again.")
-    title = clean(data.get("title"), 120, required=True)
-    category = clean(data.get("category"), 40, required=True).lower()
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", category):
-        raise DomainError(422, "Choose a valid maintenance category.")
-    asset_title = clean(data.get("assetTitle", title), 120, required=True)
-    location = clean(data.get("location", ""), 120)
-    instructions = clean(data.get("instructions", ""), 3000)
-    asset_notes = clean(data.get("assetNotes", ""), 2000)
-    frequency = data.get("frequency", "once")
-    if frequency not in FREQUENCIES:
-        raise DomainError(422, "Choose a supported maintenance frequency.")
-    interval = _integer(data.get("intervalCount", 1), "interval", 1, 120)
-    due_on = _date(data.get("dueOn"), "maintenance")
-    season = data.get("season", "")
-    if season not in SEASONS:
-        raise DomainError(422, "Choose a supported season.")
-    assigned_to = _validate_member(connection, household, data.get("assignedTo"))
-    estimated = _money(data.get("estimatedCostCents", 0))
+    fields = validate_maintenance_proposal(connection, user, data)
     if current:
         asset_id = current["asset_id"]
         statement(connection, """UPDATE maintenance_assets SET title=:title,category=:category,location=:location,
-            instructions=:instructions,notes=:notes WHERE id=:id AND household_id=:h""", title=asset_title,
-            category=category, location=location, instructions=instructions, notes=asset_notes, id=asset_id, h=household)
+            instructions=:instructions,notes=:notes WHERE id=:id AND household_id=:h""", title=fields["assetTitle"],
+            category=fields["category"], location=fields["location"], instructions=fields["instructions"],
+            notes=fields["assetNotes"], id=asset_id, h=household)
         statement(connection, """UPDATE maintenance_schedules SET title=:title,frequency=:frequency,interval_count=:interval,
             due_on=:due,season=:season,assigned_to=:assigned,estimated_cost_cents=:cost,version=version+1
-            WHERE id=:id AND household_id=:h AND version=:version""", title=title, frequency=frequency, interval=interval,
-            due=due_on, season=season, assigned=assigned_to, cost=estimated, id=target, h=household, version=current["version"])
+            WHERE id=:id AND household_id=:h AND version=:version""", title=fields["title"], frequency=fields["frequency"],
+            interval=fields["intervalCount"], due=fields["dueOn"], season=fields["season"],
+            assigned=fields["assignedTo"], cost=fields["estimatedCostCents"], id=target, h=household,
+            version=current["version"])
         return target, current["version"] + 1
     asset_id, schedule_id = str(uuid.uuid4()), str(uuid.uuid4())
     statement(connection, """INSERT INTO maintenance_assets(id,household_id,title,category,location,instructions,notes,created_by)
         VALUES(:id,:h,:title,:category,:location,:instructions,:notes,:actor)""", id=asset_id, h=household,
-        title=asset_title, category=category, location=location, instructions=instructions, notes=asset_notes, actor=actor)
+        title=fields["assetTitle"], category=fields["category"], location=fields["location"],
+        instructions=fields["instructions"], notes=fields["assetNotes"], actor=actor)
     statement(connection, """INSERT INTO maintenance_schedules(id,household_id,asset_id,title,frequency,interval_count,due_on,
         season,assigned_to,estimated_cost_cents) VALUES(:id,:h,:asset,:title,:frequency,:interval,:due,:season,:assigned,:cost)""",
-        id=schedule_id, h=household, asset=asset_id, title=title, frequency=frequency, interval=interval,
-        due=due_on, season=season, assigned=assigned_to, cost=estimated)
+        id=schedule_id, h=household, asset=asset_id, title=fields["title"], frequency=fields["frequency"],
+        interval=fields["intervalCount"], due=fields["dueOn"], season=fields["season"],
+        assigned=fields["assignedTo"], cost=fields["estimatedCostCents"])
     return schedule_id, 1
+
+
+def apply_maintenance_proposal(connection, user, data):
+    """Apply a validated Six proposal within its existing mutation transaction."""
+    validated = validate_maintenance_proposal(connection, user, data)
+    schedule_id, version = _maintenance_save(connection, user, "maintenance.create", None, validated)
+    _sync_maintenance_reminder(connection, user, schedule_id)
+    return schedule_id, version
 
 
 def _vehicle_save(connection, user, operation, target, data):

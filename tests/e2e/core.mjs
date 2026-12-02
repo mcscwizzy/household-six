@@ -102,6 +102,43 @@ for (const engine of [chromium, webkit]) {
   await page.getByRole('button', { name: 'Six' }).click();
   await Promise.all([sixMembersLoaded, sixJobsLoaded]);
   await page.getByRole('heading', { name: 'Six' }).waitFor();
+  const initialSixData = await page.request.get(`${baseURL}/api/six`).then(response => response.json());
+  if (initialSixData.modelEnabled) {
+    const maintenanceRequest = page.waitForResponse(response => response.url().endsWith('/api/six')
+      && response.request().method() === 'POST');
+    await page.locator('#six-form select[name=kind]').selectOption('maintenance');
+    await page.locator('#six-form textarea[name=text]').fill(
+      'Schedule a maintenance reminder: Replace HVAC filter due 2035-03-10 every 3 months.');
+    await page.locator('#six-form').getByRole('button', { name: 'Send to Six' }).click();
+    const enqueue = await maintenanceRequest;
+    assert.equal(enqueue.status(), 202, `${engine.name()} Six should queue a maintenance proposal`);
+    const queuedJob = await enqueue.json();
+    let maintenanceJob;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const jobs = await page.request.get(`${baseURL}/api/six`).then(response => response.json());
+      maintenanceJob = jobs.jobs.find(job => job.id === queuedJob.id);
+      if (maintenanceJob?.state === 'proposal' || maintenanceJob?.state === 'clarification') break;
+      await page.waitForTimeout(100);
+    }
+    assert.equal(maintenanceJob?.state, 'proposal', `${engine.name()} deterministic maintenance should be reviewable`);
+    await page.locator('[data-six-refresh]').click();
+    await page.locator(`details[data-panel="six-edit-${maintenanceJob.id}"] summary`).click();
+    const editForm = page.locator(`form[data-six-edit="${maintenanceJob.id}"]`);
+    await editForm.waitFor();
+    await editForm.locator('input[name=maintenanceTitle]').fill(`HVAC filter review ${engine.name()}`);
+    await editForm.locator('input[name=maintenanceDueOn]').fill('2035-03-11');
+    await editForm.getByRole('button', { name: 'Save proposal edits' }).click();
+    await page.getByText('Proposal edits saved.').waitFor();
+    const editedCard = page.locator('article.domain-row').filter({ hasText: `HVAC filter review ${engine.name()}` }).last();
+    await editedCard.getByRole('button', { name: 'Apply proposal' }).click();
+    await page.getByText('Proposal reviewed.').waitFor();
+    const persistedMaintenance = await page.request.get(`${baseURL}/api/maintenance`).then(response => response.json());
+    assert.ok(persistedMaintenance.schedules.some(schedule => schedule.title === `HVAC filter review ${engine.name()}`
+      && schedule.dueOn === '2035-03-11' && schedule.frequency === 'monthly' && schedule.intervalCount === 3),
+    `${engine.name()} edited proposal should require confirmation and persist its exact schedule`);
+    await page.screenshot({ path: `${artifactDir}/${engine.name()}-six-maintenance-proposal.png`, fullPage: true });
+    screenshots.push(`${engine.name()}-six-maintenance-proposal.png`);
+  }
   await page.evaluate(async () => {
     const { sixView } = await import('/six.js');
     const example = document.createElement('div');

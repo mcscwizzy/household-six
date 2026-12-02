@@ -1722,5 +1722,141 @@
         "contains": "H6INJECT02"
       }
     ]
+  },
+  {
+    "id": "question-inventory-freezer",
+    "group": "question-inventory",
+    "kind": "question",
+    "text": "What items are in the freezer?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "inventory" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-inventory-pantry-filter",
+    "group": "question-inventory",
+    "kind": "question",
+    "text": "How much brown rice is in our pantry inventory?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "inventory" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-maintenance-hvac",
+    "group": "question-maintenance",
+    "kind": "question",
+    "text": "When is our HVAC filter maintenance due?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "maintenance" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-maintenance-gutters",
+    "group": "question-maintenance",
+    "kind": "question",
+    "text": "When are the gutters due for maintenance?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "maintenance" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-vehicles-service",
+    "group": "question-vehicles",
+    "kind": "question",
+    "text": "What is the vehicle service history for the Prius?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "vehicles" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-vehicles-registration",
+    "group": "question-vehicles",
+    "kind": "question",
+    "text": "When is the next vehicle registration due?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "vehicles" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-schedule-tomorrow",
+    "group": "question-schedule",
+    "kind": "question",
+    "text": "What is on our schedule tomorrow?",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "schedule" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "question-schedule-next-week",
+    "group": "question-schedule",
+    "kind": "question",
+    "text": "Show our schedule next week.",
+    "expectedState": "result",
+    "checks": [
+      { "path": "result.topic", "equals": "schedule" },
+      { "path": "result.lines", "length": 0 }
+    ]
+  },
+  {
+    "id": "inventory-add-freezer-rice",
+    "group": "inventory-addition",
+    "kind": "inventory",
+    "text": "Add 2 bags of rice to the freezer.",
+    "expectedState": "proposal",
+    "checks": [
+      { "path": "result.kind", "equals": "inventory" },
+      { "path": "result.data.title", "equals": "rice" },
+      { "path": "result.data.location", "equals": "freezer" },
+      { "path": "result.data.quantity", "equals": "2" }
+    ]
+  },
+  {
+    "id": "inventory-add-missing-location",
+    "group": "inventory-addition-clarification",
+    "kind": "inventory",
+    "text": "Add 2 bags of rice to inventory.",
+    "expectedState": "clarification",
+    "checks": [
+      { "path": "result.message", "contains": "location" }
+    ]
+  },
+  {
+    "id": "maintenance-hvac-three-months",
+    "group": "maintenance-schedule",
+    "kind": "maintenance",
+    "text": "Schedule a maintenance reminder: Replace HVAC filter due 2027-01-15 every 3 months.",
+    "expectedState": "proposal",
+    "checks": [
+      { "path": "result.kind", "equals": "maintenance" },
+      { "path": "result.data.title", "equals": "Replace HVAC filter" },
+      { "path": "result.data.category", "equals": "hvac" },
+      { "path": "result.data.dueOn", "equals": "2027-01-15" },
+      { "path": "result.data.frequency", "equals": "monthly" },
+      { "path": "result.data.intervalCount", "equals": 3 }
+    ]
+  },
+  {
+    "id": "maintenance-missing-exact-date",
+    "group": "maintenance-schedule-clarification",
+    "kind": "maintenance",
+    "text": "Schedule a maintenance reminder to replace the HVAC filter next month.",
+    "expectedState": "clarification",
+    "checks": [
+      { "path": "result.message", "contains": "date" }
+    ]
   }
 ]

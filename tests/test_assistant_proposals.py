@@ -5,7 +5,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from app import assistant, calendar_service, database, inventory, meals
+from app import assistant, calendar_service, database, inventory, meals, property_care
 from app.mutations import DomainError, statement
 
 
@@ -158,6 +158,39 @@ class AssistantProposalEditTest(unittest.TestCase):
         self.assertEqual((applied["state"], replay["state"]), ("applied", "applied"))
         self.assertEqual([(item["title"], item["quantity"], item["location"]) for item in
                           inventory.load(self.engine, self.owner, "")["items"]], [("rice", "3", "pantry")])
+
+    def test_maintenance_proposal_can_be_edited_confirmed_and_replayed_once(self):
+        proposed = assistant.deterministic_interpret(
+            "maintenance", "Schedule a maintenance reminder: Replace HVAC filter due 2035-03-10 every 3 months.",
+            self.owner)["result"]
+        proposal_id = str(uuid.uuid4())
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,result,expires_at)
+                VALUES(:id,'home','owner','maintenance','proposal',:result,datetime('now','+1 day'))""",
+                id=proposal_id, result=json.dumps(proposed))
+
+        self.assertEqual(property_care.load(self.engine, self.owner)["schedules"], [])
+        edited_data = {**proposed["data"], "title": "Change upstairs HVAC filter", "dueOn": "2035-03-11"}
+        edited = {"kind": "maintenance", "data": edited_data}
+        _, pending, _ = assistant.write(self.engine, self.owner, "six.proposal.update", proposal_id,
+                                        self.mutation(expectedVersion=1, proposal=edited))
+        self.assertEqual((pending["state"], pending["version"], pending["result"]["data"]["dueOn"]),
+                         ("proposal", 2, "2035-03-11"))
+
+        confirmation = self.mutation(expectedVersion=2, confirm=True)
+        _, applied, _ = assistant.write(self.engine, self.owner, "six.decision", proposal_id, confirmation)
+        _, replay, _ = assistant.write(self.engine, self.owner, "six.decision", proposal_id, confirmation)
+
+        self.assertEqual((applied["state"], replay["state"]), ("applied", "applied"))
+        schedules = property_care.load(self.engine, self.owner)["schedules"]
+        self.assertEqual([(item["title"], item["dueOn"], item["frequency"], item["intervalCount"])
+                          for item in schedules], [("Change upstairs HVAC filter", "2035-03-11", "monthly", 3)])
+        with self.engine.connect() as connection:
+            reminder = connection.exec_driver_sql("""SELECT title,state FROM scheduled_reminders
+                WHERE household_id='home' AND source_key=?""", (f"maintenance:{schedules[0]['id']}",)).mappings().one()
+        self.assertEqual((reminder["title"], reminder["state"]),
+                         ("Home maintenance due: Change upstairs HVAC filter", "active"))
 
 
 if __name__ == "__main__":

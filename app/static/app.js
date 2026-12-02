@@ -1276,6 +1276,13 @@ app.addEventListener('submit', async event => {
         quantity: source.get('inventoryQuantity'), unit: source.get('inventoryUnit'),
         threshold: source.get('inventoryThreshold'), expiresOn: source.get('inventoryExpiresOn'),
         barcode: source.get('inventoryBarcode'), details: source.get('inventoryDetails') };
+    } else if (kind === 'maintenance') {
+      data = { title: source.get('maintenanceTitle'), category: source.get('maintenanceCategory'),
+        assetTitle: source.get('maintenanceAssetTitle'), location: source.get('maintenanceLocation'),
+        dueOn: source.get('maintenanceDueOn'), frequency: source.get('maintenanceFrequency'),
+        intervalCount: Number(source.get('maintenanceInterval')), season: source.get('maintenanceSeason'),
+        assignedTo: source.get('maintenanceAssignedTo'), estimatedCostCents: Number(source.get('maintenanceEstimatedCost')),
+        instructions: source.get('maintenanceInstructions'), assetNotes: source.get('maintenanceNotes') };
     }
     if (!data) return;
     void saveDomain(`/api/six/${encodeURIComponent(jobId)}/proposal`, 'POST', {

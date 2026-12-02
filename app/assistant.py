@@ -51,6 +51,19 @@ class InventoryOutput(StrictOutput):
     details: str = Field(max_length=1000, default="")
 
 
+class MaintenanceOutput(StrictOutput):
+    title: str = Field(max_length=120, default="")
+    category: str = Field(max_length=40, default="general")
+    asset_title: str = Field(max_length=120, default="")
+    location: str = Field(max_length=120, default="")
+    instructions: str = Field(max_length=3000, default="")
+    asset_notes: str = Field(max_length=2000, default="")
+    due_on: str = Field(max_length=10, default="")
+    frequency: Literal["once", "daily", "weekly", "monthly", "quarterly", "yearly"] = "once"
+    interval_count: int = Field(ge=1, le=120, default=1)
+    season: Literal["", "spring", "summer", "fall", "winter"] = ""
+
+
 class EventOutput(StrictOutput):
     title: str = Field(min_length=1, max_length=120)
     date: str = Field(max_length=10)
@@ -97,6 +110,7 @@ class DocumentOutput(StrictOutput):
 INTERPRETERS = {
     "grocery": (GroceryOutput, "Extract grocery items. Keep the numeric amount and unit together in quantity."),
     "inventory": (InventoryOutput, "Extract one inventory item. Propose only a positive explicit quantity and a pantry, refrigerator, or freezer location. Never invent the amount, expiration, barcode, or notes; use empty strings when optional details are absent."),
+    "maintenance": (MaintenanceOutput, "Extract one home maintenance schedule. Require a stated due date; use YYYY-MM-DD, today, or tomorrow. Use a supported frequency and interval. Do not infer an assignee, cost, or missing schedule details; use blank/default values when absent."),
     "calendar": (CalendarEventsOutput, "Extract every event in the request. Use YYYY-MM-DD or today/tomorrow. Use HH:MM times, or empty strings when no time is given. Return one event per item."),
     "chore": (ChoreOutput, "Extract one chore. Use YYYY-MM-DD or today/tomorrow. Choose once and anytime unless a repeat or routine is stated."),
     "question": (QuestionOutput, "Choose which household section the question asks about."),
@@ -234,6 +248,34 @@ def prepare(kind, parsed, user):
             "expiresOn": calendar_service.parse_date(expiry).isoformat() if expiry else "",
             "barcode": barcode,
         }}
+    if kind == "maintenance":
+        title = clean(data.get("title"), 120, required=True)
+        due_on = clean(data.get("due_on", ""), 10)
+        if not due_on:
+            raise DomainError(422, "What due date should I use for this maintenance schedule?")
+        try:
+            due_on = interpret_day(due_on, user)
+        except (ValueError, TypeError):
+            raise DomainError(422, "What valid due date should I use for this maintenance schedule?") from None
+        category = clean(data.get("category", "general"), 40).lower() or "general"
+        frequency = data.get("frequency", "once")
+        if frequency not in property_care.FREQUENCIES:
+            raise DomainError(422, "Choose a supported maintenance frequency.")
+        interval = data.get("interval_count", 1)
+        if type(interval) is not int or not 1 <= interval <= 120:
+            raise DomainError(422, "Choose a maintenance interval from 1 to 120.")
+        season = data.get("season", "")
+        if season not in property_care.SEASONS:
+            raise DomainError(422, "Choose a supported maintenance season.")
+        return {"kind": kind, "data": {
+            "title": title, "category": category,
+            "assetTitle": clean(data.get("asset_title", ""), 120) or title,
+            "location": clean(data.get("location", ""), 120),
+            "instructions": clean(data.get("instructions", ""), 3000),
+            "assetNotes": clean(data.get("asset_notes", ""), 2000),
+            "frequency": frequency, "intervalCount": interval, "dueOn": due_on,
+            "season": season, "assignedTo": "", "estimatedCostCents": 0,
+        }}
     if kind == "calendar":
         events = []
         for event in data["events"]:
@@ -324,6 +366,45 @@ def deterministic_inventory(text):
     parsed = InventoryOutput(title=title, location=location, quantity=amount, unit=unit,
                              threshold="0", expires_on="", barcode="", details="")
     return {"state": "proposal", "result": prepare("inventory", parsed, {}), "processingMode": "deterministic"}
+
+
+def deterministic_maintenance(text, user):
+    pattern = (r"\s*(?:schedule|create|add)\s+(?:a\s+)?maintenance(?:\s+(?:reminder|schedule))?\s*:?[\s\u00a0]*"
+               r"(?P<title>.+?)\s+due\s+(?P<date>\d{4}-\d{2}-\d{2}|today|tomorrow)"
+               r"(?:\s+every\s+(?P<count>\d{1,3})\s+(?P<unit>days?|weeks?|months?|years?))?\s*\.?\s*")
+    match = re.fullmatch(pattern, text, re.IGNORECASE)
+    if not match:
+        if re.search(r"\b(?:schedule|create|add)\b.+\bmaintenance\b", text, re.IGNORECASE):
+            return clarification("What exact due date should I use for this maintenance schedule?")
+        return None
+
+    title = clean(match.group("title").strip().rstrip("."), 120)
+    if not title:
+        return clarification("What maintenance task should I schedule?")
+    lowered = title.casefold()
+    categories = (
+        ("safety", r"\bsmoke detector\b|\bcarbon monoxide\b|\bfire extinguisher\b"),
+        ("water", r"\bwater filter\b|\bwater softener\b"),
+        ("lawn", r"\blawn\b|\bgrass\b"),
+        ("gutters", r"\bgutter\b"),
+        ("generator", r"\bgenerator\b"),
+        ("septic", r"\bseptic\b"),
+        ("hvac", r"\bhvac\b|\bfurnace\b|\bair conditioner\b|\bair filter\b"),
+    )
+    category = next((name for name, expression in categories if re.search(expression, lowered)), "general")
+    count_text, unit_text = match.group("count"), match.group("unit")
+    frequency, interval = "once", 1
+    if count_text and unit_text:
+        interval = int(count_text)
+        unit = unit_text.casefold().rstrip("s")
+        frequency = {"day": "daily", "week": "weekly", "month": "monthly", "year": "yearly"}[unit]
+    try:
+        parsed = MaintenanceOutput(title=title, category=category, asset_title=title,
+            due_on=match.group("date").casefold(), frequency=frequency, interval_count=interval)
+        plan = prepare("maintenance", parsed, user)
+    except DomainError as error:
+        return clarification(error.public_message)
+    return {"state": "proposal", "result": plan, "processingMode": "deterministic"}
 
 
 def deterministic_calendar(text, user, source_text=None):
@@ -493,6 +574,8 @@ def deterministic_interpret(kind, text, user, image=None, source_text=None):
         return deterministic_grocery(text)
     if kind == "inventory":
         return deterministic_inventory(text)
+    if kind == "maintenance":
+        return deterministic_maintenance(text, user)
     if kind == "calendar":
         return deterministic_calendar(text, user, source_text)
     if kind == "chore":
@@ -696,6 +779,8 @@ def approve(connection, user, plan):
         meals.sync_meal_reminder(connection, user, entity)
     elif kind == "inventory":
         inventory.apply_proposal(connection, user, data)
+    elif kind == "maintenance":
+        property_care.apply_maintenance_proposal(connection, user, data)
     else:
         raise DomainError(409, "This result does not change the household.")
 
@@ -816,6 +901,8 @@ def validate_proposal_edit(connection, user, current, proposal):
                 "threshold": inventory.formatted(threshold),
                 "expiresOn": calendar_service.parse_date(expiry).isoformat() if expiry else "",
                 "barcode": barcode}
+    if kind == "maintenance":
+        return property_care.validate_maintenance_proposal(connection, user, data)
     raise DomainError(409, "This result does not support editing.")
 
 
