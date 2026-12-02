@@ -752,6 +752,12 @@ for (const engine of engines) {
   assert.equal(stockHistoryResponse.status(), 200, 'adult stock history filters should return household records');
   const matchedMovement = page.locator('.inventory-history-results article').filter({ hasText: stockName });
   await matchedMovement.getByText(/Used 1 /).waitFor();
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} inventory history view overflows at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-inventory.png`, fullPage: true });
   screenshots.push(`${engine.name()}-inventory.png`);
   await page.locator('button[data-nav=more]:visible').click();
