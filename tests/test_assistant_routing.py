@@ -5,6 +5,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from app import assistant, calendar_service, database
 from app.mutations import statement
@@ -220,6 +221,14 @@ March 15, 2027 | Spring Music Night"""
                 "attachment": base64.b64encode(fixture.read_bytes()).decode("ascii"),
                 "fileType": "image/png",
             })
+
+    def test_local_ocr_limits_openmp_threads_without_inheriting_application_secrets(self):
+        with patch.dict("os.environ", {"APP_SECRET": "test-secret"}), patch("app.assistant.subprocess.run") as run:
+            self.assertEqual(assistant.extract_file(b"synthetic-image", "jpg"), "")
+
+        child_environment = run.call_args.kwargs["env"]
+        self.assertEqual(child_environment["OMP_THREAD_LIMIT"], "1")
+        self.assertNotIn("APP_SECRET", child_environment)
 
     @unittest.skipUnless(shutil.which("tesseract"), "requires optional local OCR tools")
     def test_local_ocr_of_browser_sized_schedule_proposes_all_dates_deterministically(self):

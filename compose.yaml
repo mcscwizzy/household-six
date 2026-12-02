@@ -4,7 +4,7 @@ services:
       context: .
       args:
         WITH_MCP: ${WITH_MCP:-0}
-        WITH_LOCAL_OCR: ${WITH_LOCAL_OCR:-0}
+        WITH_LOCAL_OCR: ${WITH_LOCAL_OCR:-1}
     image: ${HOUSEHOLD_SIX_IMAGE:-household-six:local}
     restart: unless-stopped
     environment:

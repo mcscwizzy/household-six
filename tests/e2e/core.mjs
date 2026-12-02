@@ -117,6 +117,21 @@ async function selectShoppingList(page, label) {
   assert.equal((await refreshed).status(), 200, 'selected shopping list should finish loading before form input');
 }
 
+async function waitForSixJob(page, id, timeoutMs = 300_000) {
+  const deadline = Date.now() + timeoutMs;
+  let job;
+  while (Date.now() < deadline) {
+    const response = await page.request.get(`${baseURL}/api/six`);
+    assert.equal(response.status(), 200, 'Six job status should remain available while processing');
+    const { jobs } = await response.json();
+    job = jobs.find(item => item.id === id);
+    assert.ok(job, 'the queued Six job should remain visible to its owner');
+    if (!['queued', 'running'].includes(job.state)) return job;
+    await page.waitForTimeout(500);
+  }
+  assert.fail(`Six job should leave the single-worker queue within ${timeoutMs}ms; last state: ${job?.state || 'missing'}`);
+}
+
 async function initializeHousehold() {
   const response = await fetch(`${baseURL}/api/setup`, {
     method: 'POST',
@@ -178,13 +193,18 @@ for (const engine of engines) {
     const attachmentResponse = page.waitForResponse(response => response.url().endsWith('/api/six')
       && response.request().method() === 'POST');
     await page.locator('#six-form').getByRole('button', { name: 'Send to Six' }).click();
-    assert.equal((await attachmentResponse).status(), 202, `${engine.name()} resized image should reach Six`);
+    const attachmentEnqueue = await attachmentResponse;
+    assert.equal(attachmentEnqueue.status(), 202, `${engine.name()} resized image should reach Six`);
+    const attachmentJob = await attachmentEnqueue.json();
     page.off('request', captureAttachmentPost);
     await page.getByText('Request queued.').waitFor();
     assert.equal(attachedPayload?.fileType, 'image/jpeg', `${engine.name()} assistant images should be normalized to JPEG`);
     const resizedDimensions = jpegDimensions(attachedPayload?.attachment || '');
     assert.ok(resizedDimensions && Math.max(resizedDimensions.width, resizedDimensions.height) <= 640,
       `${engine.name()} assistant image should be capped at 640 pixels on its longest edge`);
+    const completedAttachmentJob = await waitForSixJob(page, attachmentJob.id);
+    assert.ok(['proposal', 'result', 'clarification', 'failed'].includes(completedAttachmentJob.state),
+      `${engine.name()} image job should reach a terminal state before the next request uses the single worker`);
     await page.locator('#six-form textarea[name=text]').fill('');
     await page.locator('#six-form input[name=attachment]').setInputFiles([]);
 

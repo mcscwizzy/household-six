@@ -3,7 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APP_PORT=3000 DATA_DIR=/app/dat
 WORKDIR /app
 RUN addgroup --system app && adduser --system --ingroup app app
 ARG WITH_MCP=0
-ARG WITH_LOCAL_OCR=0
+ARG WITH_LOCAL_OCR=1
 COPY requirements.lock requirements-optional.lock ./
 RUN if [ "$WITH_MCP" = 1 ]; then lock=requirements-optional.lock; else lock=requirements.lock; fi && \
     pip install --no-cache-dir --require-hashes -r "$lock"

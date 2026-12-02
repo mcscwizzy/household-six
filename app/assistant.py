@@ -210,8 +210,12 @@ def extract_file(raw, suffix):
         command = ["pdftotext", "-f", "1", "-l", "5", str(path), "-"] if suffix == "pdf" else [
             "tesseract", str(path), "stdout", "--psm", "6",
         ]
+        child_environment = {"PATH": os.environ.get("PATH", os.defpath), "OMP_THREAD_LIMIT": "1"}
+        if os.environ.get("TESSDATA_PREFIX"):
+            child_environment["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
         try:
             subprocess.run(command, check=True, timeout=30 if suffix in {"png", "jpg"} else 12,
+                           env=child_environment,
                            stdout=output, stderr=subprocess.DEVNULL)
         except (TypeError, OSError, subprocess.SubprocessError):
             raise DomainError(422, "The local text extractor could not read that file.") from None
