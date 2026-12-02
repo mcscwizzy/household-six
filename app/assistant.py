@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import calendar_service, chores, dashboard, inventory, meals, shopping
+from app import calendar_service, chores, dashboard, inventory, meals, property_care, shopping
 from app.ledger import ADULT_ROLES, point_value
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 from app.ollama import Ollama
@@ -59,7 +59,8 @@ class ChoreOutput(StrictOutput):
 
 
 class QuestionOutput(StrictOutput):
-    topic: Literal["calendar", "chores", "shopping", "meals", "rewards"]
+    topic: Literal["calendar", "chores", "shopping", "meals", "rewards", "inventory",
+                   "maintenance", "vehicles", "schedule"]
 
 
 class Ingredient(StrictOutput):
@@ -420,10 +421,150 @@ def deterministic_interpret(kind, text, user, image=None, source_text=None):
         return deterministic_chore(text, user)
     if kind == "recipe":
         return deterministic_recipe(text)
+    if kind == "question":
+        intent = deterministic_question(text, user)
+        if intent:
+            return {"state": "route", "result": intent, "processingMode": "deterministic"}
     return None
 
 
-def question_answer(database, user, topic):
+def deterministic_question(text, user):
+    lowered = text.casefold()
+    routes = (
+        ("inventory", r"\b(?:pantry|freezer|refrigerator|fridge|inventory|stock)\b"),
+        ("maintenance", r"\b(?:maintenance|hvac|filter|smoke detector|gutters|septic|lawn|generator)\b"),
+        ("vehicles", r"\b(?:vehicle|vehicles|car|truck|van|odometer|oil change|tire|battery|registration)\b"),
+        ("schedule", r"\b(?:schedule summary|household schedule|what(?:'s| is) (?:on (?:our |the )?|our )schedule|this week|next week|tomorrow's schedule|today's schedule)\b"),
+        ("shopping", r"\b(?:shopping list|groceries|grocery list)\b"),
+        ("meals", r"\b(?:meal plan|planned meals|what(?:'s| is) for (?:dinner|lunch|breakfast))\b"),
+        ("chores", r"\b(?:chores|tasks|to-do)\b"),
+        ("rewards", r"\b(?:rewards|points|allowance)\b"),
+        ("calendar", r"\b(?:calendar|event|appointment|appointments)\b"),
+    )
+    for topic, pattern in routes:
+        if re.search(pattern, lowered):
+            return {"topic": topic}
+    return None
+
+
+QUESTION_STOP_WORDS = {
+    "a", "about", "all", "and", "are", "do", "does", "for", "from", "give", "have", "how", "in",
+    "is", "it", "last", "me", "much", "many", "my", "of", "on", "our", "please", "records", "show",
+    "summary", "the", "this", "to", "today", "tomorrow", "upcoming", "was", "we", "week", "what", "when",
+    "where", "which", "with", "home", "household", "maintenance", "vehicle", "vehicles", "schedule", "stock",
+    "inventory", "service", "history", "due", "changed", "done", "for", "has", "been", "in", "the", "s",
+    "refrigerator", "fridge", "freezer", "pantry",
+}
+
+
+def _question_terms(text):
+    return [term for term in re.findall(r"[a-z0-9]+", text.casefold()) if term not in QUESTION_STOP_WORDS]
+
+
+def _contains_terms(text, terms):
+    normalized = re.sub(r"[^a-z0-9]+", " ", text.casefold())
+    return not terms or all(term in normalized.split() for term in terms)
+
+
+def _schedule_window(user, text):
+    zone = ZoneInfo(user["timezone"])
+    today = datetime.now(zone).date()
+    explicit = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+    if explicit:
+        selected = calendar_service.parse_date(explicit.group(1))
+        return selected, selected + timedelta(days=1)
+    lowered = text.casefold()
+    if re.search(r"\btomorrow\b", lowered):
+        selected = today + timedelta(days=1)
+        return selected, selected + timedelta(days=1)
+    if re.search(r"\btoday\b", lowered):
+        return today, today + timedelta(days=1)
+    if re.search(r"\bnext week\b", lowered):
+        monday = today + timedelta(days=(7 - today.weekday()))
+        return monday, monday + timedelta(days=7)
+    if re.search(r"\bthis week\b", lowered):
+        monday = today - timedelta(days=today.weekday())
+        return monday, monday + timedelta(days=7)
+    return today, today + timedelta(days=7)
+
+
+def _schedule_answer(database, user, text):
+    start, end = _schedule_window(user, text)
+    days = [start + timedelta(days=offset) for offset in range((end - start).days)]
+    start_text, end_text = start.isoformat(), end.isoformat()
+    events = calendar_service.load(database, user, start_text, end_text)["events"]
+    scheduled = chores.load_dates(database, user, days)["scheduled"]
+    meals_by_id = {}
+    week_starts = sorted({(day - timedelta(days=day.weekday())).isoformat() for day in days})
+    for week_start in week_starts:
+        for meal in meals.plan(database, user, week_start)["meals"]:
+            if start_text <= meal["day"] < end_text:
+                meals_by_id[meal["id"]] = meal
+    entries = []
+    for event in events:
+        exact_start = event["occurrenceLocalStart"]
+        event_start = exact_start[:16]
+        entries.append((exact_start, 0, f"{event_start.replace('T', ' ')} · {event['title']}"))
+    for task in scheduled:
+        entries.append((task["date"] + "T00:00", 1, f"{task['date']} · {task['title']}"))
+    for meal in meals_by_id.values():
+        entries.append((meal["day"] + "T23:59", 2, f"{meal['day']} {meal['slot']} · {meal['title']}"))
+    entries.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    return {"topic": "schedule", "date": start_text, "endDate": (end - timedelta(days=1)).isoformat(),
+            "lines": [entry[2] for entry in entries[:60]]}
+
+
+def question_answer(database, user, topic, text=""):
+    if topic == "inventory":
+        values = inventory.load(database, user, None)["items"]
+        lowered = text.casefold()
+        location = None
+        for name, match in (("pantry", r"\bpantry\b"), ("refrigerator", r"\b(?:refrigerator|fridge)\b"),
+                            ("freezer", r"\bfreezer\b")):
+            if re.search(match, lowered):
+                location = name
+                break
+        terms = _question_terms(text)
+        selected = [item for item in values if (not location or item["location"] == location)
+                    and _contains_terms(f"{item['title']} {item['details']}", terms)]
+        lines = [f"{item['title']} · {item['quantity']} {item['unit']} · {item['location']}"
+                 + (f" · expires {item['expires_on']}" if item["expires_on"] else "") for item in selected[:40]]
+        zone = ZoneInfo(user["timezone"])
+        return {"topic": topic, "date": datetime.now(zone).date().isoformat(), "lines": lines}
+    if topic == "maintenance":
+        values = property_care.load(database, user)["schedules"]
+        terms = _question_terms(text)
+        selected = [item for item in values if _contains_terms(
+            f"{item['title']} {item['assetTitle']} {item['category']} {item['location']}", terms)]
+        lines = [f"{item['dueOn']} · {item['title']} · {_maintenance_interval_label(item)}"
+                 + (f" · {item['season']}" if item["season"] else "") for item in selected[:40]]
+        zone = ZoneInfo(user["timezone"])
+        return {"topic": topic, "date": datetime.now(zone).date().isoformat(), "lines": lines}
+    if topic == "vehicles":
+        values = property_care.load(database, user)
+        by_id = {vehicle["id"]: vehicle for vehicle in values["vehicles"]}
+        terms = _question_terms(text)
+        matching = []
+        for service in values["services"]:
+            vehicle = by_id.get(service["vehicleId"])
+            if not vehicle:
+                continue
+            name = vehicle["nickname"] or f"{vehicle['make']} {vehicle['model']}"
+            searchable = f"{name} {vehicle['make']} {vehicle['model']} {service['serviceType']}"
+            if _contains_terms(searchable, terms):
+                matching.append((service["performedOn"],
+                                 f"{name} · {service['serviceType']} · performed {service['performedOn']}"))
+        for vehicle in values["vehicles"]:
+            name = vehicle["nickname"] or f"{vehicle['make']} {vehicle['model']}"
+            searchable = f"{name} {vehicle['make']} {vehicle['model']} registration renewal"
+            if vehicle["registrationDue"] and re.search(r"\bregistration\b", text, re.IGNORECASE) and _contains_terms(searchable, terms):
+                matching.append((vehicle["registrationDue"], f"{name} · registration due {vehicle['registrationDue']}"))
+        matching.sort(key=lambda entry: entry[0], reverse=True)
+        lines = [line for _, line in matching[:1 if re.search(r"\blast\b", text, re.IGNORECASE) else 40]]
+        zone = ZoneInfo(user["timezone"])
+        return {"topic": topic, "date": datetime.now(zone).date().isoformat(), "lines": lines}
+    if topic == "schedule":
+        return _schedule_answer(database, user, text)
     values = dashboard.load(database, user)
     if topic == "calendar":
         lines = [event["title"] for event in values["appointments"]]
@@ -437,6 +578,22 @@ def question_answer(database, user, topic):
     else:
         lines = [f"{entry['display_name']} · {entry['points']} points" for entry in values["balances"]]
     return {"topic": topic, "date": values["date"], "lines": lines[:40]}
+
+
+def _maintenance_interval_label(item):
+    frequency, count = item["frequency"], item["intervalCount"]
+    if frequency == "once":
+        return "one time"
+    if frequency == "quarterly":
+        months = 3 * count
+        return "every 3 months" if months == 3 else f"every {months} months"
+    if frequency == "yearly":
+        return "yearly" if count == 1 else f"every {count} years"
+    units = {"daily": "day", "weekly": "week", "monthly": "month"}
+    unit = units.get(frequency, frequency)
+    if count == 1:
+        return frequency
+    return f"every {count} {unit}s"
 
 
 def approve(connection, user, plan):
@@ -681,8 +838,12 @@ def run_once(database, client=None):
         payload = json.loads(job["payload"])
         routed = deterministic_interpret(kind, payload["text"], context, payload["image"], payload.get("source_text"))
         if routed:
-            state, result = routed["state"], routed["result"]
             processing_mode = routed["processingMode"]
+            if routed["state"] == "route":
+                state = "result"
+                result = question_answer(database, context, routed["result"]["topic"], payload["text"])
+            else:
+                state, result = routed["state"], routed["result"]
         elif kind == "document":
             processing_mode = "local_model"
             schema, directive = INTERPRETERS[kind]
@@ -701,7 +862,7 @@ def run_once(database, client=None):
             raw = (client or Ollama()).generate(schema.model_json_schema(), system_text, payload["text"], payload["image"])
             plan = prepare(kind, schema.model_validate_json(raw), context)
             if kind == "question":
-                state, result = "result", question_answer(database, context, plan["data"]["topic"])
+                state, result = "result", question_answer(database, context, plan["data"]["topic"], payload["text"])
             else:
                 state, result = "proposal", plan
         result["processingMode"] = processing_mode
