@@ -1691,11 +1691,12 @@ for (const engine of engines) {
   await queuePage.route(recoveryUrl, async route => {
     recoveryMutationIds.push(route.request().postDataJSON().mutationId);
     const response = await route.fetch();
-    recoveryResults.push(await response.json());
+    const responseBody = await response.body();
+    recoveryResults.push(JSON.parse(responseBody.toString()));
     if (recoveryMutationIds.length === 1) {
       await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"response was lost after commit"}' });
     }
-    else await route.fulfill({ response });
+    else await route.fulfill({ response, body: responseBody });
   });
   await queuePage.getByRole('button', { name: `Complete ${recoveryTitle}` }).click();
   try {
@@ -1745,9 +1746,14 @@ for (const engine of engines) {
     db.close();
     return operation.operationId;
   }, recoveryItemId);
-  const recoveryReplay = queuePage.waitForRequest(request => request.url().endsWith(`/api/items/${recoveryItemId}/complete`));
+  const recoveryReplayResponse = queuePage.waitForResponse(response =>
+    response.url().endsWith(`/api/items/${recoveryItemId}/complete`)
+      && response.request().postDataJSON().mutationId === recoveryOperationId);
   await queuePage.reload({ waitUntil: 'domcontentloaded' });
-  await recoveryReplay;
+  const replayReceipt = await recoveryReplayResponse;
+  assert.equal(replayReceipt.status(), 200, `${engine.name()} duplicate completion request returns success`);
+  assert.equal(recoveryResults[1]?.version, 2,
+    `${engine.name()} duplicate completion request returns its applied receipt`);
   await queuePage.waitForFunction(async ({ itemId, listId }) => {
     const response = await fetch(`/api/shopping?list=${encodeURIComponent(listId)}`);
     return response.ok && (await response.json()).items.some(item => item.id === itemId && item.completed);
