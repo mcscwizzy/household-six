@@ -65,10 +65,10 @@
 - On removed feed entries, soft-delete only rows owned by that subscription and cancel their source-linked reminders; leave user-created events untouched.
 - Persist `pending`, `synced` or generic `error` status, last/next sync, bounded failure count and validated ETag/Last-Modified. A 304 changes status/time only.
 
-- [ ] **Step 1: Write failing service tests** for initial sync, stable deduplication, changed UID content, detached instances, deleted source entries, 304, foreign-household isolation, read-only writes and bounded retry recovery.
-- [ ] **Step 2: Run the focused tests** and confirm the expected missing API/schema behavior.
-- [ ] **Step 3: Implement** the SQLite reconciliation and source-owned event guard.
-- [ ] **Step 4: Run calendar subscription and reminder service tests**; verify each refresh is idempotent and manual events are unchanged.
+- [x] **Step 1: Write failing service tests** for initial sync, stable deduplication, changed UID content, detached instances, deleted source entries, 304, foreign-household isolation, read-only writes and bounded retry recovery.
+- [x] **Step 2: Run the focused tests** and confirm the expected missing API/schema behavior.
+- [x] **Step 3: Implement** the SQLite reconciliation and source-owned event guard.
+- [x] **Step 4: Run calendar subscription and reminder service tests**; verify each refresh is idempotent and manual events are unchanged.
 - [ ] **Step 5: Commit** the durable sync service.
 
 ### Task 3: Adult API, default-off worker and runtime authorization

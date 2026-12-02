@@ -20,10 +20,12 @@ CALENDAR_COLORS = {"#233C32", "#78937D", "#C69A5D", "#54768C", "#9B6B72", "#7B6C
 RULE_FIELDS = {"FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"}
 EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i.created_by,u.display_name,u.color,
     c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone,c.category,
-    c.calendar_id,k.name AS calendar_name,k.color AS calendar_color,o.series_item_id,o.occurrence_date
+    c.calendar_id,k.name AS calendar_name,k.color AS calendar_color,o.series_item_id,o.occurrence_date,
+    se.subscription_id AS source_subscription_id
     FROM items i LEFT JOIN calendar_events c ON c.item_id=i.id AND c.household_id=i.household_id
     LEFT JOIN calendars k ON k.id=c.calendar_id AND k.household_id=c.household_id
     LEFT JOIN calendar_occurrence_overrides o ON o.override_item_id=i.id AND o.household_id=i.household_id
+    LEFT JOIN calendar_subscription_events se ON se.event_id=i.id AND se.household_id=i.household_id
     LEFT JOIN users u ON u.id=i.assigned_to AND u.household_id=i.household_id AND u.disabled_at IS NULL
     WHERE i.household_id=:h AND i.kind='event' AND i.deleted_at IS NULL"""
 
@@ -159,6 +161,7 @@ def event_data(record, zone):
         "start": start, "end": end, "allDay": all_day, "rule": record["recurrence_rule"],
         "exceptions": json.loads(record["exceptions"] or "[]"),
         "timezone": record["event_timezone"] or zone.key,
+        "readOnly": bool(record["source_subscription_id"]),
         "sourceSeriesId": record["series_item_id"], "sourceOccurrenceDate": record["occurrence_date"],
     }
 
@@ -476,6 +479,9 @@ def write(database, user, operation, target, data):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         mutation = Mutation(connection, user, operation, data, target)
         replay = mutation.replay_id
+        if target and row(connection, """SELECT 1 FROM calendar_subscription_events
+                WHERE household_id=:h AND event_id=:id""", h=household, id=target):
+            raise DomainError(403, "This subscribed calendar event is read-only.")
         if operation == "calendar.collection.create":
             if set(data) - {"name", "color", "mutationId", "csrf"}:
                 raise DomainError(422, "Check the calendar fields and try again.")
@@ -596,14 +602,17 @@ def write(database, user, operation, target, data):
         return 201 if operation == "calendar.create" else 200, event_data(record, zone), entity if not replay else None
 
 
-def read_ics(raw, zone):
-    if not isinstance(raw, str) or not raw or len(raw.encode("utf-8")) > 128_000:
-        raise DomainError(422, "Choose an iCalendar file up to 128 KB.")
+def read_ics(raw, zone, *, allow_empty=False, max_bytes=128_000):
+    if not isinstance(raw, str) or not raw or len(raw.encode("utf-8")) > max_bytes:
+        limit_kb = max(1, max_bytes // 1000)
+        raise DomainError(422, f"Choose an iCalendar file up to {limit_kb} KB.")
     try:
         calendar = Calendar.from_ical(raw)
         parts = calendar.walk("VEVENT")
-        if not 1 <= len(parts) <= 100:
+        if (not parts and not allow_empty) or len(parts) > 100:
             raise DomainError(422, "Import between 1 and 100 events at a time.")
+        if not parts:
+            return []
         records = {}
         for part in parts:
             recurrence_id = part.get("RECURRENCE-ID")

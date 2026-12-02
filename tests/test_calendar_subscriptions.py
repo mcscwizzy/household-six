@@ -2,9 +2,14 @@
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
+import uuid
 
 from app import database
-from app.calendar_subscriptions import MAX_FEED_BYTES, FeedFetchError, fetch_feed, validate_feed_url
+from app.calendar_subscriptions import (MAX_FEED_BYTES, FeedFetchError, FeedResponse, create_subscription,
+                                        fetch_feed, load_subscriptions, start_worker, sync_due,
+                                        sync_subscription, validate_feed_url)
+from app.mutations import DomainError
 
 
 class FakeResponse:
@@ -129,6 +134,242 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                             <= subscription_columns)
             self.assertTrue({"subscription_id", "external_uid", "recurrence_id", "event_id"} <= mapping_columns)
             database.engine.cache_clear()
+
+
+class CalendarSubscriptionServiceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app import calendar_service
+        cls.calendar = calendar_service
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="household-six-calendar-subscription-service-")
+        self.path = Path(self.temp.name) / "household.sqlite3"
+        database.migrate(self.path)
+        self.engine = database.engine(self.path)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('home','Home','America/Chicago'),('other','Other','UTC')")
+            connection.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role,disabled_at)
+                VALUES('owner','home','owner','unused','Owner','owner',NULL),
+                      ('adult','home','adult','unused','Adult','adult',NULL),
+                      ('child','home','child','unused','Child','child',NULL),
+                      ('display','home','display','unused','Display','display',NULL),
+                      ('foreign','other','foreign','unused','Foreign','owner',NULL)""")
+
+    def tearDown(self):
+        database.engine.cache_clear()
+        self.temp.cleanup()
+
+    def actor(self, member="owner"):
+        with self.engine.connect() as connection:
+            return dict(connection.exec_driver_sql("""SELECT u.id,u.household_id,u.role,h.timezone
+                FROM users u JOIN households h ON h.id=u.household_id WHERE u.id=?""", (member,)).mappings().one())
+
+    def feed_calendar(self, name="School feed"):
+        with self.engine.connect() as connection:
+            return connection.exec_driver_sql("SELECT id FROM calendars WHERE household_id='home' AND is_default=1").scalar_one()
+
+    def create_feed(self, name="School feed", *, actor=None):
+        data = {"name": name, "url": "https://calendar.example/feed.ics?secret=do-not-return",
+                "calendarId": self.feed_calendar(), "mutationId": str(uuid.uuid4())}
+        return create_subscription(self.engine, actor or self.actor(), data,
+                                   resolver=lambda _host: ["8.8.8.8"])
+
+    @staticmethod
+    def ics(*events):
+        return "\r\n".join(("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Household Six//Test//EN",
+                             *events, "END:VCALENDAR", ""))
+
+    @staticmethod
+    def event(uid, title, start="20261203T090000", end="20261203T100000"):
+        return "\r\n".join(("BEGIN:VEVENT", f"UID:{uid}", f"SUMMARY:{title}",
+                             f"DTSTART;TZID=America/Chicago:{start}", f"DTEND;TZID=America/Chicago:{end}",
+                             "END:VEVENT"))
+
+    def sync(self, subscription_id, body, *, now=None, etag='"v1"'):
+        return sync_subscription(self.engine, subscription_id, now=now or datetime(2026, 12, 2, 15, tzinfo=timezone.utc),
+                                 fetcher=lambda *_args: FeedResponse(200, body.encode(), etag, None))
+
+    def test_create_is_adult_only_idempotent_and_never_returns_url(self):
+        data = {"name": "School", "url": "https://calendar.example/feed.ics?private=secret",
+                "calendarId": self.feed_calendar(), "mutationId": str(uuid.uuid4())}
+        with self.assertRaises(DomainError) as denied:
+            create_subscription(self.engine, self.actor("child"), data, resolver=lambda _host: ["8.8.8.8"])
+        self.assertEqual(denied.exception.status, 403)
+
+        status, saved, entity = create_subscription(self.engine, self.actor(), data,
+                                                    resolver=lambda _host: ["8.8.8.8"])
+        self.assertEqual(status, 201)
+        self.assertEqual(entity, saved["id"])
+        self.assertNotIn("url", saved)
+        self.assertNotIn("secret", repr(saved))
+        replay_status, replayed, replay_id = create_subscription(self.engine, self.actor(), data,
+                                                                 resolver=lambda _host: ["8.8.8.8"])
+        self.assertEqual(replay_status, 201)
+        self.assertEqual(replayed["id"], entity)
+        self.assertIsNone(replay_id)
+        self.assertNotIn("source_url", load_subscriptions(self.engine, self.actor())["subscriptions"][0])
+
+    def test_sync_deduplicates_and_updates_changed_content_without_changing_event_id(self):
+        _, feed, _ = self.create_feed()
+        subscription_id = feed["id"]
+        self.sync(subscription_id, self.ics(self.event("school-night", "School dinner")))
+        with self.engine.connect() as connection:
+            first = dict(connection.exec_driver_sql("""SELECT m.event_id,i.version,i.title FROM calendar_subscription_events m
+                JOIN items i ON i.id=m.event_id WHERE m.subscription_id=?""", (subscription_id,)).mappings().one())
+
+        self.sync(subscription_id, self.ics(self.event("school-night", "School dinner")))
+        with self.engine.connect() as connection:
+            repeated = dict(connection.exec_driver_sql("""SELECT m.event_id,i.version,i.title FROM calendar_subscription_events m
+                JOIN items i ON i.id=m.event_id WHERE m.subscription_id=?""", (subscription_id,)).mappings().one())
+        self.assertEqual(repeated, first)
+
+        self.sync(subscription_id, self.ics(self.event("school-night", "School concert")))
+        with self.engine.connect() as connection:
+            changed = dict(connection.exec_driver_sql("""SELECT m.event_id,i.version,i.title FROM calendar_subscription_events m
+                JOIN items i ON i.id=m.event_id WHERE m.subscription_id=?""", (subscription_id,)).mappings().one())
+        self.assertEqual(changed["event_id"], first["event_id"])
+        self.assertEqual(changed["title"], "School concert")
+        self.assertEqual(changed["version"], first["version"] + 1)
+
+    def test_detached_recurrence_instance_has_stable_read_only_mapping(self):
+        _, feed, _ = self.create_feed()
+        subscription_id = feed["id"]
+        raw = self.ics(
+            "\r\n".join(("BEGIN:VEVENT", "UID:weekly-library", "SUMMARY:Library visit",
+                          "DTSTART;TZID=America/Chicago:20261208T090000", "DTEND;TZID=America/Chicago:20261208T100000",
+                          "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT")),
+            "\r\n".join(("BEGIN:VEVENT", "UID:weekly-library",
+                          "RECURRENCE-ID;TZID=America/Chicago:20261215T090000", "SUMMARY:Library visit moved",
+                          "DTSTART;TZID=America/New_York:20261216T103000", "DTEND;TZID=America/New_York:20261216T113000",
+                          "END:VEVENT"))
+        )
+        self.sync(subscription_id, raw)
+        with self.engine.connect() as connection:
+            first = [tuple(row) for row in connection.exec_driver_sql("""SELECT external_uid,recurrence_id,event_id
+                FROM calendar_subscription_events WHERE subscription_id=? ORDER BY recurrence_id""", (subscription_id,)).all()]
+        self.assertEqual(len(first), 2)
+        self.assertEqual(first[0][1], "")
+        self.assertEqual(first[1][1], "2026-12-15T09:00:00")
+
+        loaded = self.calendar.load(self.engine, self.actor(), "2026-12-08", "2026-12-24")
+        self.assertEqual([event["occurrenceDate"] for event in loaded["events"] if event["title"] == "Library visit"],
+                         ["2026-12-08", "2026-12-22"])
+        moved = next(event for event in loaded["events"] if event["title"] == "Library visit moved")
+        self.assertEqual((moved["start"], moved["end"], moved["readOnly"]),
+                         ("2026-12-16T10:30:00", "2026-12-16T11:30:00", True))
+        self.sync(subscription_id, raw)
+        with self.engine.connect() as connection:
+            repeated = [tuple(row) for row in connection.exec_driver_sql("""SELECT external_uid,recurrence_id,event_id
+                FROM calendar_subscription_events WHERE subscription_id=? ORDER BY recurrence_id""", (subscription_id,)).all()]
+        self.assertEqual(repeated, first)
+
+        master_only = self.ics("\r\n".join(("BEGIN:VEVENT", "UID:weekly-library", "SUMMARY:Library visit",
+                                            "DTSTART;TZID=America/Chicago:20261208T090000",
+                                            "DTEND;TZID=America/Chicago:20261208T100000",
+                                            "RRULE:FREQ=WEEKLY;COUNT=3", "END:VEVENT")))
+        self.sync(subscription_id, master_only)
+        with self.engine.connect() as connection:
+            old_override = connection.exec_driver_sql("SELECT deleted_at FROM items WHERE id=?", (first[1][2],)).scalar_one()
+            relation_count = connection.exec_driver_sql("SELECT count(*) FROM calendar_occurrence_overrides WHERE override_item_id=?",
+                                                         (first[1][2],)).scalar_one()
+        self.assertIsNotNone(old_override)
+        self.assertEqual(relation_count, 0)
+        restored = self.calendar.load(self.engine, self.actor(), "2026-12-14", "2026-12-17")
+        originals = [item for item in restored["events"] if item["title"] == "Library visit"]
+        self.assertEqual([item["occurrenceDate"] for item in originals], ["2026-12-15"])
+        self.assertTrue(originals[0]["readOnly"])
+
+    def test_removed_source_events_are_soft_deleted_without_touching_local_events(self):
+        _, feed, _ = self.create_feed()
+        local_start = "20261203T110000"
+        local_event = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            {"mutationId": str(uuid.uuid4()), "title": "Local appointment", "start": "2026-12-03T11:00",
+             "end": "2026-12-03T12:00", "timezone": "America/Chicago"})[1]
+        self.sync(feed["id"], self.ics(self.event("keep", "Keep"), self.event("remove", "Remove")))
+        self.sync(feed["id"], self.ics(self.event("keep", "Keep")))
+        with self.engine.connect() as connection:
+            removed = connection.exec_driver_sql("""SELECT i.deleted_at FROM calendar_subscription_events m
+                JOIN items i ON i.id=m.event_id WHERE m.subscription_id=? AND m.external_uid='remove'""", (feed["id"],)).scalar_one()
+            local_deleted = connection.exec_driver_sql("SELECT deleted_at FROM items WHERE id=?", (local_event["id"],)).scalar_one()
+        self.assertIsNotNone(removed)
+        self.assertIsNone(local_deleted)
+
+        self.sync(feed["id"], self.ics())
+        with self.engine.connect() as connection:
+            all_feed_deleted = connection.exec_driver_sql("""SELECT count(*) FROM calendar_subscription_events m
+                JOIN items i ON i.id=m.event_id WHERE m.subscription_id=? AND i.deleted_at IS NULL""", (feed["id"],)).scalar_one()
+            still_local = connection.exec_driver_sql("SELECT title FROM items WHERE id=?", (local_event["id"],)).scalar_one()
+        self.assertEqual(all_feed_deleted, 0)
+        self.assertEqual(still_local, "Local appointment")
+
+    def test_not_modified_preserves_events_and_success_resets_retry_state(self):
+        _, feed, _ = self.create_feed()
+        self.sync(feed["id"], self.ics(self.event("weekly", "School")))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE calendar_subscriptions SET failure_count=4,status='error',safe_error_code='network_error' WHERE id=?",
+                                       (feed["id"],))
+        response = FeedResponse(304, b"", None, None)
+        result = sync_subscription(self.engine, feed["id"], now=datetime(2026, 12, 2, 18, tzinfo=timezone.utc),
+                                   fetcher=lambda *_args: response)
+        with self.engine.connect() as connection:
+            state = connection.exec_driver_sql("""SELECT status,safe_error_code,failure_count,etag,last_sync_at,next_sync_at
+                FROM calendar_subscriptions WHERE id=?""", (feed["id"],)).mappings().one()
+            event_count = connection.exec_driver_sql("SELECT count(*) FROM calendar_subscription_events WHERE subscription_id=?",
+                                                      (feed["id"],)).scalar_one()
+        self.assertEqual((state["status"], state["safe_error_code"], state["failure_count"], state["etag"]),
+                         ("synced", None, 0, '"v1"'))
+        self.assertEqual(event_count, 1)
+        self.assertEqual(result["status"], "synced")
+
+    def test_fetch_failures_use_bounded_backoff_and_later_sync_recovers(self):
+        _, feed, _ = self.create_feed()
+        moment = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
+        for _ in range(15):
+            sync_subscription(self.engine, feed["id"], now=moment,
+                              fetcher=lambda *_args: (_ for _ in ()).throw(FeedFetchError("network_error")))
+        with self.engine.connect() as connection:
+            failed = connection.exec_driver_sql("SELECT status,safe_error_code,failure_count,next_sync_at FROM calendar_subscriptions WHERE id=?",
+                                                (feed["id"],)).mappings().one()
+        retry_at = datetime.fromisoformat(failed["next_sync_at"])
+        self.assertEqual((failed["status"], failed["safe_error_code"], failed["failure_count"]),
+                         ("error", "network_error", 12))
+        self.assertLessEqual(retry_at - moment, timedelta(hours=6))
+
+        result = self.sync(feed["id"], self.ics(self.event("recover", "Recovered")), now=moment + timedelta(minutes=1))
+        self.assertEqual(result["status"], "synced")
+        with self.engine.connect() as connection:
+            recovered = connection.exec_driver_sql("SELECT status,safe_error_code,failure_count FROM calendar_subscriptions WHERE id=?",
+                                                   (feed["id"],)).mappings().one()
+        self.assertEqual(tuple(recovered.values()), ("synced", None, 0))
+
+    def test_source_events_cannot_be_manually_edited_or_deleted(self):
+        _, feed, _ = self.create_feed()
+        self.sync(feed["id"], self.ics(self.event("source", "Managed event")))
+        with self.engine.connect() as connection:
+            event_id, version = connection.exec_driver_sql("""SELECT m.event_id,i.version FROM calendar_subscription_events m
+                JOIN items i ON i.id=m.event_id WHERE m.subscription_id=?""", (feed["id"],)).one()
+        for operation in ("calendar.update", "calendar.delete"):
+            with self.subTest(operation=operation), self.assertRaises(DomainError) as caught:
+                self.calendar.write(self.engine, self.actor(), operation, event_id,
+                                    {"mutationId": str(uuid.uuid4()), "expectedVersion": version,
+                                     "title": "Changed", "start": "2026-12-03T10:00", "end": "2026-12-03T11:00",
+                                     "timezone": "America/Chicago"})
+            self.assertEqual(caught.exception.status, 403)
+
+    def test_worker_is_opt_in_and_due_poll_is_bounded_to_two_feeds(self):
+        self.assertIsNone(start_worker(self.engine, enabled=False, poll_seconds=0.01))
+        feeds = [self.create_feed(f"Feed {index}")[1] for index in range(3)]
+        now = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE calendar_subscriptions SET next_sync_at=?", (now.isoformat(),))
+        calls = []
+        def fetcher(url, *_args):
+            calls.append(url)
+            return FeedResponse(304, b"", None, None)
+        processed = sync_due(self.engine, now=now, max_jobs=100, fetcher=fetcher)
+        self.assertEqual(len(processed), 2)
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,27 @@
 """Bounded, read-only HTTPS transport for household iCalendar subscriptions."""
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import http.client
 import ipaddress
+import json
+import os
 import socket
 import ssl
+import threading
+import uuid
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from app.mutations import DomainError, Mutation, clean, row, statement
 
 
 MAX_FEED_BYTES = 512 * 1024
 FETCH_TIMEOUT_SECONDS = 5
 MAX_URL_LENGTH = 2048
 MAX_VALIDATOR_LENGTH = 512
+SYNC_INTERVAL = timedelta(hours=6)
+MAX_FAILURE_COUNT = 12
+RETRY_DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
 
 
 class FeedFetchError(Exception):
@@ -66,7 +77,8 @@ def validate_feed_url(url, resolver=_system_resolver):
     """Validate the public HTTPS destination and return its pinned request tuple."""
     if not isinstance(url, str) or not 1 <= len(url) <= MAX_URL_LENGTH:
         raise FeedFetchError("invalid_url")
-    if any(ord(character) < 0x20 or ord(character) == 0x7f for character in url) or "\\" in url:
+    if (any(ord(character) < 0x20 or ord(character) == 0x7f or character.isspace() for character in url)
+            or "\\" in url):
         raise FeedFetchError("invalid_url")
     try:
         parsed = urlsplit(url)
@@ -95,11 +107,12 @@ def validate_feed_url(url, resolver=_system_resolver):
             target += "?" + parsed.query
         if len(target) > MAX_URL_LENGTH:
             raise FeedFetchError("invalid_url")
+        target.encode("ascii")
     except FeedFetchError:
         raise
     except Exception:
         raise FeedFetchError("invalid_url") from None
-    address = _resolved_addresses(host, resolver) if "literal" not in locals() else host
+    address = (host if "literal" in locals() else _resolved_addresses(host, resolver)) if resolver is not None else None
     return host, address, target
 
 
@@ -123,7 +136,7 @@ def _safe_validator(value):
     if value is None:
         return None
     if (not isinstance(value, str) or len(value) > MAX_VALIDATOR_LENGTH
-            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in value)):
+            or any(ord(character) < 0x20 or ord(character) > 0x7e for character in value)):
         raise FeedFetchError("invalid_response")
     return value
 
@@ -183,3 +196,346 @@ def fetch_feed(url, etag=None, last_modified=None, *, resolver=_system_resolver,
                 connection.close()
             except Exception:
                 pass
+
+
+def _utc_now(now=None):
+    point = now if now is not None else datetime.now(timezone.utc)
+    if not isinstance(point, datetime) or point.tzinfo is None:
+        raise ValueError("A timezone-aware sync time is required.")
+    return point.astimezone(timezone.utc)
+
+
+def _iso(point):
+    return point.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _serialize_subscription(record):
+    return {
+        "id": record["id"], "name": record["name"], "calendarId": record["calendar_id"],
+        "calendarName": record["calendar_name"], "status": record["status"],
+        "safeErrorCode": record["safe_error_code"], "lastSyncAt": record["last_sync_at"],
+        "nextSyncAt": record["next_sync_at"], "failureCount": record["failure_count"],
+    }
+
+
+def _subscription_record(connection, subscription_id, household=None):
+    condition = " AND s.household_id=:household" if household is not None else ""
+    return row(connection, """SELECT s.*,c.name AS calendar_name FROM calendar_subscriptions s
+        JOIN calendars c ON c.id=s.calendar_id AND c.household_id=s.household_id
+        WHERE s.id=:id AND s.archived_at IS NULL""" + condition,
+        id=subscription_id, household=household)
+
+
+def create_subscription(database, user, data, *, resolver=None):
+    """Create an adult-managed read-only feed; never return its source URL."""
+    if user["role"] not in {"owner", "admin", "adult"}:
+        raise DomainError(403, "Only an adult can manage calendar subscriptions.")
+    if not isinstance(data, dict) or set(data) - {"csrf", "mutationId", "name", "url", "calendarId"}:
+        raise DomainError(422, "Check the calendar subscription fields and try again.")
+    name = clean(data.get("name"), 80, required=True)
+    url = data.get("url")
+    try:
+        validate_feed_url(url, resolver=resolver)
+    except FeedFetchError:
+        raise DomainError(422, "Choose a public HTTPS calendar feed.") from None
+    calendar_id = clean(data.get("calendarId"), 64, required=True)
+    household = user["household_id"]
+    now = _utc_now()
+    subscription_id = str(uuid.uuid4())
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        calendar = row(connection, "SELECT id FROM calendars WHERE household_id=:h AND id=:id",
+                       h=household, id=calendar_id)
+        if not calendar:
+            raise DomainError(422, "Choose a calendar in this household.")
+        mutation = Mutation(connection, user, "calendar.subscription.create", data, None)
+        if mutation.replay_id:
+            existing = _subscription_record(connection, mutation.replay_id, household)
+            if not existing:
+                raise DomainError(409, "This calendar subscription request could not be replayed.")
+            connection.commit()
+            return 201, _serialize_subscription(existing), None
+        statement(connection, """INSERT INTO calendar_subscriptions
+            (id,household_id,calendar_id,name,source_url,status,next_sync_at,created_by)
+            VALUES(:id,:household,:calendar,:name,:url,'pending',:next_sync,:actor)""",
+            id=subscription_id, household=household, calendar=calendar_id, name=name, url=url,
+            next_sync=_iso(now), actor=user["id"])
+        mutation.finish(subscription_id, 1)
+        created = _subscription_record(connection, subscription_id, household)
+        connection.commit()
+    return 201, _serialize_subscription(created), subscription_id
+
+
+def load_subscriptions(database, user):
+    with database.connect() as connection:
+        records = statement(connection, """SELECT s.*,c.name AS calendar_name FROM calendar_subscriptions s
+            JOIN calendars c ON c.id=s.calendar_id AND c.household_id=s.household_id
+            WHERE s.household_id=:household AND s.archived_at IS NULL
+            ORDER BY c.name COLLATE NOCASE,s.name COLLATE NOCASE,s.id LIMIT 100""",
+            household=user["household_id"]).mappings().all()
+    return {"subscriptions": [_serialize_subscription(item) for item in records]}
+
+
+def _mark_failure(database, subscription_id, code, now):
+    allowed = {"invalid_url", "unsafe_destination", "dns_error", "network_error", "redirect",
+               "invalid_status", "too_large", "invalid_response", "parse_error"}
+    if code not in allowed:
+        code = "network_error"
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        current = row(connection, """SELECT failure_count FROM calendar_subscriptions
+            WHERE id=:id AND archived_at IS NULL""", id=subscription_id)
+        if not current:
+            connection.commit()
+            return {"id": subscription_id, "status": "missing"}
+        failures = min(MAX_FAILURE_COUNT, current["failure_count"] + 1)
+        delay = RETRY_DELAYS[min(failures - 1, len(RETRY_DELAYS) - 1)]
+        statement(connection, """UPDATE calendar_subscriptions SET status='error',safe_error_code=:error,
+            failure_count=:failures,next_sync_at=:next,updated_at=CURRENT_TIMESTAMP
+            WHERE id=:id AND archived_at IS NULL""",
+            error=code, failures=failures, next=_iso(now + timedelta(seconds=delay)), id=subscription_id)
+        connection.commit()
+    return {"id": subscription_id, "status": "error", "safeErrorCode": code, "failureCount": failures}
+
+
+def _event_fields(connection, subscription, raw_fields, calendar_service):
+    data = {**raw_fields, "calendarId": subscription["calendar_id"], "assignedTo": ""}
+    return calendar_service.validate(connection, subscription["household_id"], data,
+                                     ZoneInfo(subscription["timezone"]))
+
+
+def _current_source_event(connection, household, event_id):
+    from app import calendar_service
+    return row(connection, calendar_service.EVENTS_SQL + " AND i.id=:id", h=household, id=event_id)
+
+
+def _same_event(record, fields, uid):
+    if not record:
+        return False
+    return (
+        record["title"] == fields["title"] and record["details"] == fields["details"]
+        and record["assigned_to"] == fields["assigned"] and record["due_at"] == fields["starts"]
+        and record["starts_at"] == fields["starts"] and record["ends_at"] == fields["ends"]
+        and int(record["all_day"]) == fields["all_day"] and record["recurrence_rule"] == fields["rule"]
+        and json.loads(record["exceptions"] or "[]") == json.loads(fields["exceptions"] or "[]")
+        and record["ics_uid"] == uid and record["event_timezone"] == fields["event_timezone"]
+        and (record["category"] or "general") == fields["category"]
+        and record["calendar_id"] == fields["calendar_id"]
+    )
+
+
+def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, raw_fields, now):
+    from app import calendar_service
+    household = subscription["household_id"]
+    mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
+        WHERE subscription_id=:subscription AND external_uid=:uid AND recurrence_id=:recurrence""",
+        subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
+    entity = mapping["event_id"] if mapping else str(uuid.uuid4())
+    state = row(connection, "SELECT version,deleted_at FROM items WHERE id=:id AND household_id=:household AND kind='event'",
+                 id=entity, household=household)
+    if state and state["deleted_at"] is not None:
+        statement(connection, "UPDATE items SET deleted_at=NULL WHERE id=:id AND household_id=:household",
+                  id=entity, household=household)
+    fields = _event_fields(connection, subscription, raw_fields, calendar_service)
+    current = _current_source_event(connection, household, entity) if state and state["deleted_at"] is None else None
+    if state and state["deleted_at"] is not None:
+        version = state["version"] + 1
+        current = None
+    elif current:
+        version = current["version"] + (0 if _same_event(current, fields, uid) else 1)
+    else:
+        version = 1
+    if not _same_event(current, fields, uid):
+        calendar_service.save_event(connection, actor, entity, fields, version, uid)
+    if not mapping:
+        statement(connection, """INSERT INTO calendar_subscription_events
+            (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at)
+            VALUES(:subscription,:household,:uid,:recurrence,:event,:seen)""",
+            subscription=subscription["id"], household=household, uid=uid, recurrence=recurrence_id,
+            event=entity, seen=_iso(now))
+    else:
+        statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen
+            WHERE subscription_id=:subscription AND external_uid=:uid AND recurrence_id=:recurrence""",
+            seen=_iso(now), subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
+    return entity, fields
+
+
+def _reconcile(database, subscription_id, records, response, now):
+    from app import calendar_service
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        subscription = row(connection, """SELECT s.*,h.timezone,u.id AS actor_id,u.role AS actor_role
+            FROM calendar_subscriptions s JOIN households h ON h.id=s.household_id
+            JOIN users u ON u.id=s.created_by AND u.household_id=s.household_id
+            WHERE s.id=:id AND s.archived_at IS NULL""", id=subscription_id)
+        if not subscription:
+            raise DomainError(404, "That calendar subscription was not found.")
+        actor = {"id": subscription["actor_id"], "household_id": subscription["household_id"],
+                 "role": subscription["actor_role"], "timezone": subscription["timezone"]}
+        seen = set()
+        for uid, master_fields, overrides in records:
+            override_dates = {item["occurrenceDate"] for item in overrides}
+            source_exceptions = set(master_fields["exceptions"])
+            stored_master = {**master_fields, "exceptions": sorted(source_exceptions | override_dates)}
+            master_id, master_normalized = _upsert_source_event(
+                connection, actor, subscription, uid, "", stored_master, now)
+            seen.add((uid, ""))
+            master_row = _current_source_event(connection, subscription["household_id"], master_id)
+            if not master_row:
+                raise DomainError(422, "The subscribed event could not be stored.")
+            master = calendar_service.event_data(master_row, ZoneInfo(subscription["timezone"]))
+            # Detached instances replace the base occurrence. Validate their
+            # recurrence point against the feed's original exclusions first.
+            master["exceptions"] = sorted(source_exceptions - override_dates)
+            for override in overrides:
+                occurrence = calendar_service.parse_date(override["occurrenceDate"])
+                _, scheduled = calendar_service.recurrence_position(master, occurrence)
+                recurrence = override["recurrenceId"]
+                if master["allDay"]:
+                    if recurrence != occurrence.isoformat():
+                        raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
+                elif recurrence != scheduled.replace(tzinfo=None).isoformat():
+                    raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
+                override_fields = {**override["fields"], "repeat": "", "rule": None, "exceptions": []}
+                override_id, _ = _upsert_source_event(connection, actor, subscription, uid, recurrence,
+                                                       override_fields, now)
+                seen.add((uid, recurrence))
+                existing_override = row(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
+                    WHERE household_id=:household AND override_item_id=:id""",
+                    household=subscription["household_id"], id=override_id)
+                if existing_override:
+                    statement(connection, """UPDATE calendar_occurrence_overrides SET series_item_id=:series,
+                        occurrence_date=:occurrence WHERE household_id=:household AND override_item_id=:id""",
+                        series=master_id, occurrence=occurrence.isoformat(), household=subscription["household_id"],
+                        id=override_id)
+                else:
+                    statement(connection, """INSERT INTO calendar_occurrence_overrides
+                        (override_item_id,household_id,series_item_id,occurrence_date)
+                        VALUES(:override,:household,:series,:occurrence)""",
+                        override=override_id, household=subscription["household_id"], series=master_id,
+                        occurrence=occurrence.isoformat())
+        old = statement(connection, """SELECT external_uid,recurrence_id,event_id FROM calendar_subscription_events
+            WHERE subscription_id=:id""", id=subscription_id).mappings().all()
+        stale = [mapping for mapping in old if (mapping["external_uid"], mapping["recurrence_id"]) not in seen]
+        for mapping in stale:
+            if mapping["recurrence_id"]:
+                statement(connection, """DELETE FROM calendar_occurrence_overrides
+                    WHERE household_id=:household AND override_item_id=:event""",
+                    household=subscription["household_id"], event=mapping["event_id"])
+            statement(connection, """UPDATE items SET deleted_at=COALESCE(deleted_at,CURRENT_TIMESTAMP),
+                version=CASE WHEN deleted_at IS NULL THEN version+1 ELSE version END,
+                updated_at=CASE WHEN deleted_at IS NULL THEN CURRENT_TIMESTAMP ELSE updated_at END
+                WHERE id=:event AND household_id=:household AND kind='event'""",
+                event=mapping["event_id"], household=subscription["household_id"])
+            calendar_service.sync_event_reminder(connection, actor, mapping["event_id"], now=now)
+        statement(connection, """UPDATE calendar_subscriptions SET status='synced',safe_error_code=NULL,
+            etag=:etag,last_modified=:modified,last_sync_at=:synced,next_sync_at=:next,failure_count=0,
+            updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
+            etag=response.etag, modified=response.last_modified, synced=_iso(now),
+            next=_iso(now + SYNC_INTERVAL), id=subscription_id, household=subscription["household_id"])
+        record = _subscription_record(connection, subscription_id, subscription["household_id"])
+        connection.commit()
+    return {**_serialize_subscription(record), "eventCount": len(seen), "removed": len(stale)}
+
+
+def sync_subscription(database, subscription_id, *, fetcher=fetch_feed, now=None):
+    """Fetch and atomically reconcile one feed, preserving old events on failure."""
+    moment = _utc_now(now)
+    with database.connect() as connection:
+        subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
+            JOIN households h ON h.id=s.household_id WHERE s.id=:id AND s.archived_at IS NULL""",
+            id=subscription_id)
+    if not subscription:
+        raise DomainError(404, "That calendar subscription was not found.")
+    try:
+        response = fetcher(subscription["source_url"], subscription["etag"], subscription["last_modified"])
+        if not isinstance(response, FeedResponse) or type(response.status) is not int:
+            raise FeedFetchError("invalid_response")
+        response = FeedResponse(response.status, response.body,
+                                _safe_validator(response.etag), _safe_validator(response.last_modified))
+        if response.status == 304:
+            with database.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                current = _subscription_record(connection, subscription_id, subscription["household_id"])
+                if not current:
+                    raise DomainError(404, "That calendar subscription was not found.")
+                statement(connection, """UPDATE calendar_subscriptions SET status='synced',safe_error_code=NULL,
+                    etag=COALESCE(:etag,etag),last_modified=COALESCE(:modified,last_modified),last_sync_at=:synced,
+                    next_sync_at=:next,failure_count=0,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                    etag=_safe_validator(response.etag), modified=_safe_validator(response.last_modified),
+                    synced=_iso(moment), next=_iso(moment + SYNC_INTERVAL), id=subscription_id)
+                current = _subscription_record(connection, subscription_id, subscription["household_id"])
+                connection.commit()
+            return _serialize_subscription(current)
+        if response.status != 200 or not isinstance(response.body, bytes) or len(response.body) > MAX_FEED_BYTES:
+            raise FeedFetchError("invalid_response" if response.status == 200 else "invalid_status")
+        try:
+            raw = response.body.decode("utf-8", errors="strict")
+            records = calendar_service_read_ics(raw, subscription["timezone"])
+        except Exception:
+            return _mark_failure(database, subscription_id, "parse_error", moment)
+        try:
+            return _reconcile(database, subscription_id, records, response, moment)
+        except DomainError:
+            return _mark_failure(database, subscription_id, "parse_error", moment)
+    except FeedFetchError as error:
+        return _mark_failure(database, subscription_id, error.code, moment)
+    except DomainError:
+        raise
+    except Exception:
+        return _mark_failure(database, subscription_id, "network_error", moment)
+
+
+def calendar_service_read_ics(raw, timezone_name):
+    from app import calendar_service
+    try:
+        zone = ZoneInfo(timezone_name)
+    except Exception:
+        raise DomainError(422, "This household has an unsupported timezone.") from None
+    return calendar_service.read_ics(raw, zone, allow_empty=True, max_bytes=MAX_FEED_BYTES)
+
+
+def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed):
+    """Lease and process no more than two due feeds sequentially per poll."""
+    moment = _utc_now(now)
+    try:
+        limit = max(0, min(2, int(max_jobs)))
+    except (TypeError, ValueError, OverflowError):
+        limit = 0
+    if not limit:
+        return []
+    lease_expiry = _iso(moment + timedelta(minutes=2))
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        due = statement(connection, """SELECT id FROM calendar_subscriptions
+            WHERE archived_at IS NULL AND next_sync_at<=:now
+            ORDER BY next_sync_at,id LIMIT :limit""", now=_iso(moment), limit=limit).scalars().all()
+        for subscription_id in due:
+            statement(connection, """UPDATE calendar_subscriptions SET next_sync_at=:lease,
+                updated_at=CURRENT_TIMESTAMP WHERE id=:id AND archived_at IS NULL""",
+                lease=lease_expiry, id=subscription_id)
+        connection.commit()
+    return [sync_subscription(database, subscription_id, fetcher=fetcher, now=moment) for subscription_id in due]
+
+
+def start_worker(database, *, enabled, poll_seconds=None):
+    """Start the optional single-process feed worker only after explicit opt-in."""
+    if not enabled:
+        return None
+    try:
+        delay = float(poll_seconds if poll_seconds is not None else os.environ.get("CALENDAR_ICS_POLL_SECONDS", "30"))
+    except (TypeError, ValueError):
+        delay = 30.0
+    delay = max(5.0, min(300.0, delay))
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            try:
+                sync_due(database, max_jobs=2)
+            except Exception:
+                pass
+            stop.wait(delay)
+
+    threading.Thread(target=loop, name="household-calendar-feeds", daemon=True).start()
+    return stop
