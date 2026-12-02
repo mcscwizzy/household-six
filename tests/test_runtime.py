@@ -1831,6 +1831,7 @@ class RuntimeTest(unittest.TestCase):
         self.request(display, "/api/login", {"username": "display", "password": password})
         image = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
                  + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+        pdf = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
         event_status, event = self.request(owner, "/api/calendar", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "School visit",
             "start": "2026-12-10T15:00", "end": "2026-12-10T16:00",
@@ -1863,13 +1864,21 @@ class RuntimeTest(unittest.TestCase):
                          (201, "school.png", [{"type": "event", "targetId": event["id"], "targetTitle": "School visit"}]))
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/download")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/preview")[0], 404)
+        pdf_status, school_pdf = upload(owner, owner_auth, title="School PDF", scope="household",
+                                        name="school-record.pdf", content=pdf, content_type="application/pdf")
+        self.assertEqual(pdf_status, 201)
+        restricted_status, restricted_pdf = upload(owner, owner_auth, title="Medical PDF", scope="adults",
+            category="medical", name="medical-record.pdf", content=pdf, content_type="application/pdf")
+        self.assertEqual(restricted_status, 201)
+        self.assertEqual(self.request(foreign, f"/api/documents/{school_pdf['id']}/preview")[0], 404)
+        self.assertEqual(self.request(display, f"/api/documents/{school_pdf['id']}/preview")[0], 403)
         status, medical = upload(owner, owner_auth, title="Medical information", scope="adults", category="medical",
                                  name="medical.png")
         self.assertEqual(status, 201)
         owner_docs = self.request(owner, "/api/documents")[1]["documents"]
-        self.assertEqual({doc["id"] for doc in owner_docs}, {medical["id"], family["id"]})
+        self.assertEqual({doc["id"] for doc in owner_docs}, {medical["id"], family["id"], school_pdf["id"], restricted_pdf["id"]})
         child_docs = self.request(child, "/api/documents")[1]["documents"]
-        self.assertEqual([doc["id"] for doc in child_docs], [family["id"]])
+        self.assertEqual({doc["id"] for doc in child_docs}, {family["id"], school_pdf["id"]})
         search_status, filtered = self.request(owner, "/api/documents/search", {
             "q": "School letter", "category": "school",
         }, headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")
@@ -1879,9 +1888,11 @@ class RuntimeTest(unittest.TestCase):
         }, headers={"X-CSRF-Token": "invalid"}, method="POST")[0], 403)
         self.assertEqual(self.request(display, "/api/documents")[0], 403)
         self.assertEqual(self.request(child, f"/api/documents/{medical['id']}/download")[0], 404)
+        self.assertEqual(self.request(child, f"/api/documents/{restricted_pdf['id']}/preview")[0], 404)
         with child.open(self.base + f"/api/documents/{family['id']}/preview", timeout=5) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Content-Type"], "image/png")
+            self.assertEqual(response.headers["X-Frame-Options"], "DENY")
         self.assertEqual(self.request(child, "/api/documents/targets")[0], 403)
         self.assertEqual(self.request(child, "/api/documents", {
             "csrf": child_auth["csrf"], "title": "No upload",
@@ -1894,6 +1905,15 @@ class RuntimeTest(unittest.TestCase):
         with owner.open(self.base + f"/api/documents/{family['id']}/preview", timeout=5) as response:
             self.assertIn("inline", response.headers["Content-Disposition"])
             self.assertIn("sandbox", response.headers["Content-Security-Policy"])
+        with child.open(self.base + f"/api/documents/{school_pdf['id']}/preview", timeout=5) as response:
+            self.assertEqual(response.headers["Content-Type"], "application/pdf")
+            self.assertIn("inline", response.headers["Content-Disposition"])
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(response.headers["X-Frame-Options"], "SAMEORIGIN")
+            self.assertIn("sandbox", response.headers["Content-Security-Policy"])
+            self.assertIn("frame-ancestors 'self'", response.headers["Content-Security-Policy"])
+            self.assertEqual(response.read(), pdf)
         bad = upload(owner, owner_auth, title="Bad content", scope="household", name="bad.png",
                      content=b"not a PNG", content_type="image/png")
         self.assertEqual(bad[0], 422)

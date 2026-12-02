@@ -66,6 +66,28 @@ function householdPreviewPng() {
   ]);
 }
 
+function householdPreviewPdf() {
+  const stream = 'BT /F1 16 Tf 20 55 Td (Household Six PDF preview) Tj ET\n';
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+    `4 0 obj\n<< /Length ${Buffer.byteLength(stream, 'ascii')} >>\nstream\n${stream}endstream\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+  const parts = [Buffer.from('%PDF-1.4\n', 'ascii')];
+  const offsets = [0];
+  for (const object of objects) {
+    offsets.push(Buffer.concat(parts).length);
+    parts.push(Buffer.from(object, 'ascii'));
+  }
+  const xrefOffset = Buffer.concat(parts).length;
+  parts.push(Buffer.from(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1)
+    .map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}\n`, 'ascii'));
+  parts.push(Buffer.from(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii'));
+  return Buffer.concat(parts);
+}
+
 async function captureOfflineScreen(page, engine, name) {
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -1335,6 +1357,38 @@ for (const engine of engines) {
     const image = document.querySelector('article.document-card img.document-preview');
     return image?.complete && image.naturalWidth >= 100 && image.naturalHeight >= 50;
   });
+  const pdfTitle = `School PDF ${engine.name()}`;
+  await page.locator('#document-upload input[name=file]').setInputFiles({
+    name: `school-${engine.name()}.pdf`, mimeType: 'application/pdf', buffer: householdPreviewPdf(),
+  });
+  await page.locator('#document-upload input[name=title]').fill(pdfTitle);
+  const pdfPreviewResponse = page.waitForResponse(response => /\/api\/documents\/[^/]+\/preview$/.test(response.url()));
+  await page.getByRole('button', { name: 'Upload document' }).click();
+  await page.getByText('Document uploaded.').waitFor();
+  const pdfPreview = await pdfPreviewResponse;
+  assert.equal(pdfPreview.status(), 200, `${engine.name()} PDF preview should be authorized and load`);
+  assert.equal(pdfPreview.headers()['content-type'], 'application/pdf');
+  assert.match(pdfPreview.headers()['cache-control'], /no-store/);
+  assert.equal(pdfPreview.headers()['x-frame-options'], 'SAMEORIGIN');
+  assert.match(pdfPreview.headers()['content-security-policy'], /sandbox/);
+  const pdfCard = page.locator('article.document-card').filter({ hasText: pdfTitle });
+  const pdfFrame = pdfCard.locator('iframe.document-pdf-preview');
+  await pdfFrame.waitFor();
+  await pdfFrame.scrollIntoViewIfNeeded();
+  assert.equal(await pdfFrame.getAttribute('sandbox'), '');
+  assert.ok(await pdfFrame.isVisible(), `${engine.name()} PDF preview frame should be visible`);
+  const restrictedPdfTitle = `Adult medical PDF ${engine.name()}`;
+  await page.locator('#document-upload input[name=file]').setInputFiles({
+    name: `medical-${engine.name()}.pdf`, mimeType: 'application/pdf', buffer: householdPreviewPdf(),
+  });
+  await page.locator('#document-upload input[name=title]').fill(restrictedPdfTitle);
+  await page.locator('#document-upload select[name=category]').selectOption('medical');
+  await page.locator('#document-upload select[name=accessScope]').selectOption('adults');
+  await page.getByRole('button', { name: 'Upload document' }).click();
+  await page.getByText('Document uploaded.').waitFor();
+  const restrictedPdfCard = page.locator('article.document-card').filter({ hasText: restrictedPdfTitle });
+  await restrictedPdfCard.waitFor();
+  const restrictedPdfPreviewPath = await restrictedPdfCard.locator('iframe.document-pdf-preview').getAttribute('src');
   const medicalDocumentTitle = `Adult medical note ${engine.name()}`;
   await page.locator('#document-upload input[name=file]').setInputFiles({
     name: `medical-${engine.name()}.png`, mimeType: 'image/png', buffer: png,
@@ -1524,8 +1578,11 @@ for (const engine of engines) {
   await documentChildPage.locator('button[data-nav=more]:visible').click();
   await documentChildPage.locator('button[data-nav=documents]:visible').click();
   await documentChildPage.getByText(documentTitle, { exact: true }).waitFor();
+  await documentChildPage.getByText(pdfTitle, { exact: true }).waitFor();
   assert.equal(await documentChildPage.getByText(medicalDocumentTitle, { exact: true }).count(), 0,
     `${engine.name()} child must not see adult-only documents`);
+  assert.equal(await documentChildPage.getByText(restrictedPdfTitle, { exact: true }).count(), 0,
+    `${engine.name()} child must not see adult-only PDF records`);
   assert.equal(await documentChildPage.locator('#document-upload').count(), 0,
     `${engine.name()} child must not receive the upload form`);
   const familyDownload = await documentChildPage.request.get(`${baseURL}${familyDownloadPath}`);
@@ -1534,6 +1591,8 @@ for (const engine of engines) {
     `${engine.name()} child cannot enumerate linkable records`);
   assert.equal((await documentChildPage.request.get(`${baseURL}${medicalDownloadPath}`)).status(), 404,
     `${engine.name()} child cannot directly download adult-only documents`);
+  assert.equal((await documentChildPage.request.get(`${baseURL}${restrictedPdfPreviewPath}`)).status(), 404,
+    `${engine.name()} child cannot directly preview adult-only PDFs`);
   await documentChildPage.locator('button[data-nav=more]:visible').click();
   await documentChildPage.locator('button[data-nav=notifications]:visible').click();
   const childReminderTitle = `Browser child reminder ${engine.name()}`;

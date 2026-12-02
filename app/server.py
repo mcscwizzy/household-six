@@ -838,7 +838,10 @@ async def security_headers(request, call_next):
     response.headers.setdefault("Cache-Control", "no-store")
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["X-Frame-Options"] = "DENY"
+    pdf_preview = (request.method == "GET" and response.status_code == 200
+        and request.url.path.startswith("/api/documents/") and request.url.path.endswith("/preview")
+        and response.headers.get("Content-Type", "").split(";", 1)[0] == "application/pdf")
+    response.headers["X-Frame-Options"] = "SAMEORIGIN" if pdf_preview else "DENY"
     response.headers.setdefault("Content-Security-Policy", (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
         "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
@@ -1505,8 +1508,9 @@ def document_preview(request: Request, target: str):
     extension = record["extension"]
     return FileResponse(record["path"], media_type=record["contentType"],
         headers={"Content-Disposition": f'inline; filename="preview{extension}"',
-                 "Cache-Control": "no-store, private", "Content-Security-Policy": "default-src 'none'; sandbox",
-                 "X-Frame-Options": "DENY"})
+                 "Cache-Control": "no-store, private",
+                 "Content-Security-Policy": "default-src 'none'; sandbox; frame-ancestors 'self'",
+                 "X-Frame-Options": "SAMEORIGIN"})
 
 
 @app.get("/api/documents/{target}/download")

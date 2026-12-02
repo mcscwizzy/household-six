@@ -307,8 +307,8 @@ def read_file(database, user, identifier, file_root, *, preview):
         raise DomainError(403, "This account cannot access household documents.")
     with database.connect() as connection:
         record = _visible_record(connection, user, identifier)
-        if preview and not record["content_type"].startswith("image/"):
-            raise DomainError(415, "A preview is only available for supported images.")
+        if preview and not (record["content_type"].startswith("image/") or record["content_type"] == "application/pdf"):
+            raise DomainError(415, "A preview is not available for this file type.")
         path = _stored_path(file_root, record["storage_key"])
         content = path.read_bytes()
         if len(content) != record["size_bytes"] or hashlib.sha256(content).hexdigest() != record["sha256"]:

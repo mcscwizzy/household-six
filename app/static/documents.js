@@ -41,7 +41,7 @@ export function documentsView(data, targets, canManage, query = '', category = '
     <section class="document-list"><h2>Saved documents</h2>${documents.length ? `<div class="list">${documents.map(document => `<article class="card domain-row document-card">
       <div class="actions"><div><h3>${h(document.title)}</h3><div class="actions"><span class="badge">${h(categoryName(document.category))}</span><span class="badge">${document.accessScope === 'adults' ? 'Adults only' : 'Household'}</span></div></div>
         <a class="secondary button-link" href="${h(document.downloadUrl)}">Download</a></div>
-      ${document.contentType.startsWith('image/') ? `<img class="document-preview" src="${h(document.previewUrl)}" alt="Preview of ${h(document.title)}" loading="lazy">` : '<p class="item-detail document-pdf">PDF · opens as a download for safe viewing.</p>'}
+      ${document.contentType.startsWith('image/') ? `<img class="document-preview" src="${h(document.previewUrl)}" alt="Preview of ${h(document.title)}" loading="lazy">` : `<iframe class="document-pdf-preview" src="${h(document.previewUrl)}" title="Preview of ${h(document.title)}" sandbox="" loading="lazy" referrerpolicy="no-referrer"></iframe>`}
       <p class="item-detail">${h(document.originalName)} · ${Math.ceil(document.sizeBytes / 1024)} KB</p>
       ${document.description ? `<p class="document-description">${h(document.description)}</p>` : ''}
       ${document.attachments?.length ? `<p class="item-detail">Attached to ${document.attachments.map(link => `${h({event:'Event',maintenance:'Maintenance',vehicle:'Vehicle'}[link.type])}: ${h(link.targetTitle)}`).join(' · ')}</p>` : ''}

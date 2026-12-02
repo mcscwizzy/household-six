@@ -9,6 +9,7 @@ from app import database
 
 PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
        + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+PDF = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
 
 
 class DocumentsTest(unittest.TestCase):
@@ -94,6 +95,15 @@ class DocumentsTest(unittest.TestCase):
         with self.assertRaises(self.service.DomainError):
             self.service.write(self.engine, self.actor(), "document.create", None, mismatched,
                 file_bytes=b"not image", file_root=self.files)
+
+    def test_pdf_is_available_to_authorized_members_as_a_preview(self):
+        fields = self.mutation(14, title="School record", description="", category="school",
+            accessScope="household", originalName="school-record.pdf", contentType="application/pdf",
+            fileSize=len(PDF))
+        _, document, _ = self.service.write(self.engine, self.actor(), "document.create", None, fields,
+            file_bytes=PDF, file_root=self.files)
+        preview = self.service.read_file(self.engine, self.actor("child"), document["id"], self.files, preview=True)
+        self.assertEqual((preview["content"], preview["contentType"]), (PDF, "application/pdf"))
 
     def test_upload_replay_is_bound_to_the_uploaded_file_bytes(self):
         fields = self.mutation(10, title="Bound upload", description="", category="other",

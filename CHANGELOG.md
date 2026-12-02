@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added authenticated inline PDF previews for household-visible documents. Preview files keep the existing per-record household and adult checks, are served with no-store headers inside a script-disabled same-origin sandbox, and only the PDF preview route permits same-origin framing. Chromium and WebKit cover household access, adult-only medical PDFs, response headers and responsive document screens. Their headless runs do not render PDF pages; physical iPhone/iPad viewer behavior remains unverified.
+
 - Added versioned per-member Today dashboard section ordering. Accessible up/down controls reorder the full allowlisted set, preferences persist across devices, and the responsive dashboard follows the saved order. Migration 044 preserves existing visibility and version data; HTTP and Chromium/WebKit tests cover validation, migration, save/reload, defaults and role scope.
 
 - Corrected the desktop navigation grid so the main screen begins below the top bar instead of after the full-height side rail. Added browser assertions at 768, 1024 and 1440 px.
