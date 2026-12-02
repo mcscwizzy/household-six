@@ -9,7 +9,7 @@ import secrets
 import uuid
 from zoneinfo import ZoneInfo
 
-from app import assistant, calendar_service, chores, database, inventory, meals, property_care, rewards, shopping
+from app import assistant, calendar_service, chores, database, inventory, meals, mcp_rate_limits, property_care, rewards, shopping
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, clean, row, statement
 
@@ -293,6 +293,15 @@ def scoped_summary(engine, raw):
     return summary
 
 
+def _request_token(context):
+    headers = context.headers or {}
+    authorization = next((value for name, value in headers.items() if name.casefold() == "authorization"), "")
+    scheme, separator, token = authorization.partition(" ")
+    if not separator or scheme.casefold() != "bearer" or not token or len(token) > 256:
+        raise DomainError(403, "This MCP credential was not accepted.")
+    return token
+
+
 def create_server(engine, raw):
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
@@ -417,6 +426,231 @@ def create_server(engine, raw):
                 raise ToolError("The household proposal could not be submitted.") from None
 
     return server
+
+
+def create_http_server(engine):
+    from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.server.mcpserver import Context
+
+    server = MCPServer("Household Six")
+    read_scopes = READ_SCOPES
+    proposal_scopes = {f"propose_{kind}" for kind in PROPOSAL_SCOPES}
+
+    def request_token(context):
+        return _request_token(context)
+
+    for topic in sorted(read_scopes):
+        def make_reader(section):
+            def reader(ctx: Context) -> dict:
+                """Read current household records allowed by this credential's section scope."""
+                try:
+                    return read_section(engine, request_token(ctx), section)
+                except DomainError as error:
+                    raise ToolError(str(error)) from None
+                except Exception:
+                    raise ToolError("The household summary could not be read.") from None
+            return reader
+
+        server.tool(name=f"household_{topic}")(make_reader(topic))
+
+    if read_scopes:
+        @server.tool(name="household_summary")
+        def household_summary_tool(ctx: Context) -> dict:
+            """Return counts for only the household sections this credential can read."""
+            try:
+                return scoped_summary(engine, request_token(ctx))
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household summary could not be read.") from None
+
+    if "propose_grocery" in proposal_scopes:
+        @server.tool()
+        def propose_grocery(title: str, quantity: str = "", category: str = "", ctx: Context = None) -> dict:
+            """Submit one grocery item for the associated household member to review in Six."""
+            try:
+                return proposed_grocery(engine, request_token(ctx), title, quantity, category)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_calendar" in proposal_scopes:
+        @server.tool()
+        def propose_event(title: str, start: str, end: str, all_day: bool = False, details: str = "",
+                          category: str = "general", calendar_id: str = "", ctx: Context = None) -> dict:
+            """Submit one calendar event for this household to review in Six."""
+            try:
+                return proposed_event(engine, request_token(ctx), title, start, end, all_day=all_day, details=details,
+                                      category=category, calendar_id=calendar_id)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_chore" in proposal_scopes:
+        @server.tool(name="propose_chore")
+        def propose_chore_tool(title: str, start: str, assignee: str = "", repeat: str = "once",
+                               routine: str = "anytime", details: str = "", ctx: Context = None) -> dict:
+            """Submit one household chore assignment for an adult to review in Six."""
+            try:
+                return proposed_chore(engine, request_token(ctx), title, start, assignee=assignee, repeat=repeat,
+                                      routine=routine, details=details)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_meal" in proposal_scopes:
+        @server.tool(name="propose_meal")
+        def propose_meal_tool(title: str, day: str, slot: str, recipe_id: str = "", servings: int = 2,
+                              details: str = "", ctx: Context = None) -> dict:
+            """Submit a planned meal for the associated household adult to review in Six."""
+            try:
+                return proposed_meal(engine, request_token(ctx), title, day, slot, recipe_id=recipe_id,
+                                     servings=servings, details=details)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_recipe" in proposal_scopes:
+        @server.tool(name="propose_recipe")
+        def propose_recipe_tool(title: str, servings: int, ingredients_json: str, instructions: str = "",
+                                details: str = "", tags_json: str = "[]", ctx: Context = None) -> dict:
+            """Submit a structured recipe for the associated household adult to review in Six.
+
+            Pass ingredients_json as an array of objects with name, quantity, unit and category fields.
+            Leave quantity blank if it is unknown. Pass tags_json as an array of strings.
+            """
+            if (not isinstance(ingredients_json, str) or not isinstance(tags_json, str)
+                    or len(ingredients_json) > 24000 or len(tags_json) > 2000):
+                raise ToolError("The household proposal could not be submitted.")
+            try:
+                ingredients = json.loads(ingredients_json)
+                tags = json.loads(tags_json)
+                if not isinstance(ingredients, list) or not isinstance(tags, list):
+                    raise DomainError(422, "Check the recipe ingredients and tags.")
+                return proposed_recipe(engine, request_token(ctx), title, servings, ingredients,
+                                       instructions=instructions, details=details, tags=tags)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except (json.JSONDecodeError, TypeError):
+                raise ToolError("Check the recipe ingredients and tags.") from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_inventory" in proposal_scopes:
+        @server.tool(name="propose_inventory")
+        def propose_inventory_tool(title: str, location: str, quantity: str, unit: str = "",
+                                   threshold: str = "0", expires_on: str = "", details: str = "",
+                                   barcode: str = "", ctx: Context = None) -> dict:
+            """Submit one pantry, refrigerator or freezer item for adult review in Six."""
+            try:
+                return proposed_inventory(engine, request_token(ctx), title, location, quantity, unit=unit,
+                                          threshold=threshold, expires_on=expires_on,
+                                          details=details, barcode=barcode)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    return server
+
+
+class _McpHttpGuard:
+    """Bearer authorization and per-grant rate limiting before MCP dispatch."""
+    def __init__(self, app, engine, path, requests_per_minute):
+        self.app = app
+        self.engine = engine
+        self.path = Path(engine.url.database)
+        self.requests_per_minute = requests_per_minute
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return
+        path = scope.get("path", "")
+        if path not in ("", "/", "/mcp"):
+            return await _send_http_error(scope, receive, send, 404, "MCP endpoint not found.")
+        authorization_values = [value.decode("latin-1") for key, value in scope.get("headers", [])
+                                if key.decode("latin-1").casefold() == "authorization"]
+        authorization = authorization_values[0] if len(authorization_values) == 1 else ""
+        scheme, separator, raw = authorization.partition(" ")
+        if not separator or scheme.casefold() != "bearer" or not raw or len(raw) > 256:
+            if not self._limit_invalid_address(scope):
+                return await _send_http_error(scope, receive, send, 429, "MCP request rate limit reached.")
+            return await _send_http_error(scope, receive, send, 401, "A valid MCP bearer credential is required.")
+        try:
+            with self.engine.connect() as connection:
+                actor = grant(connection, raw)
+        except DomainError:
+            if not self._limit_invalid_address(scope):
+                return await _send_http_error(scope, receive, send, 429, "MCP request rate limit reached.")
+            return await _send_http_error(scope, receive, send, 401, "A valid MCP bearer credential is required.")
+        if not mcp_rate_limits.allow(self.path, f"grant:{actor['grant_id']}",
+                                    limit=self.requests_per_minute):
+            return await _send_http_error(scope, receive, send, 429, "MCP request rate limit reached.")
+        forwarded = dict(scope)
+        forwarded["path"] = "/"
+        forwarded["raw_path"] = b"/"
+        return await self.app(forwarded, receive, send)
+
+    def _limit_invalid_address(self, scope):
+        client = scope.get("client")
+        address = client[0] if isinstance(client, (tuple, list)) and client else "unknown"
+        return mcp_rate_limits.allow(self.path, f"invalid-client:{address}", limit=30)
+
+
+async def _send_http_error(scope, receive, send, status, message):
+    from starlette.responses import JSONResponse
+    headers = {"Cache-Control": "no-store"}
+    if status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    response = JSONResponse({"error": message}, status_code=status, headers=headers)
+    await response(scope, receive, send)
+
+
+def create_http_application(engine, *, allowed_hosts, allowed_origins, requests_per_minute=120):
+    """Build an optional stateless Streamable HTTP endpoint protected by household grants."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from urllib.parse import urlsplit
+
+    def valid_host(host):
+        return (isinstance(host, str) and bool(host) and not any(
+            character in host for character in ("/", "\\", "*", "@", " ", "\t", "\r", "\n")
+        ))
+
+    def valid_origin(origin):
+        if not isinstance(origin, str) or not origin or any(character.isspace() for character in origin):
+            return False
+        try:
+            parsed = urlsplit(origin)
+            parsed.port  # Reject malformed port syntax in deployment configuration.
+        except ValueError:
+            return False
+        return (parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+                and parsed.username is None and parsed.password is None and parsed.path == ""
+                and not parsed.query and not parsed.fragment and "*" not in origin)
+    if (not isinstance(requests_per_minute, int) or not 10 <= requests_per_minute <= 1000
+            or not isinstance(allowed_hosts, (list, tuple)) or not allowed_hosts
+            or any(not valid_host(host) for host in allowed_hosts)
+            or not isinstance(allowed_origins, (list, tuple))
+            or any(not valid_origin(origin) for origin in allowed_origins)):
+        raise ValueError("MCP HTTP requires bounded request limits and explicit host/origin lists.")
+    server = create_http_server(engine)
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(allowed_hosts),
+        allowed_origins=list(allowed_origins),
+    )
+    app = server.streamable_http_app(
+        streamable_http_path="/", json_response=True, stateless_http=True,
+        max_request_body_size=1024 * 1024, session_idle_timeout=300, max_sessions=64,
+        transport_security=transport_security,
+    )
+    return server, _McpHttpGuard(app, engine, Path(engine.url.database), requests_per_minute)
 
 
 def main():

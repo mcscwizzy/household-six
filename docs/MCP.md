@@ -1,17 +1,59 @@
 # Private MCP
 
-The optional MCP server is launched as a local stdio subprocess by a compatible local MCP client. It uses the same SQLite database and domain services as the web application. Network transports, including Streamable HTTP, are not implemented or registered. MCP remains disabled by default.
+MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 
-Install the optional SDK and create an expiring, scoped credential for an existing adult member from a trusted local shell. Supported read scopes are `calendar`, `chores`, `shopping`, `meals`, `rewards`, `recipes`, `inventory`, `maintenance` and `vehicles`. The credential also receives a `household_summary` tool whose counts are limited to the scopes granted to that credential.
+## Credentials and scopes
+
+Install the optional locked SDK and issue credentials for an enabled adult from a trusted local shell. Read scopes are `calendar`, `chores`, `shopping`, `meals`, `rewards`, `recipes`, `inventory`, `maintenance` and `vehicles`. `household_summary` returns counts only for the sections on that credential.
 
 ```sh
 python -m pip install --require-hashes -r requirements-optional.lock
 MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp issue <adult-username> --scopes calendar,shopping
 ```
 
-Configure the local client to launch `python -m app.private_mcp serve` with the same `DATA_DIR`, `MCP_ENABLED=true`, and the issued `MCP_TOKEN` from its secret configuration. Read tools expose the granted household section: calendar returns events for the next 31 days and calendar metadata; chores returns schedules and history; shopping returns the default grocery list; meals returns this week's planned meals; recipes returns the recipe library; property maintenance returns schedules, history and inert templates; vehicle scope returns profiles and service records; inventory returns stock and history. The summary reports counts only for granted sections. The meal scope omits the recipe library and shopping-list collection. Credentials expire in 1–90 days (30 by default). The database stores the token hash, expiry and revocation state. Tool calls and grant changes are audited without recording request text. MCP does not expose uploaded documents, emergency details, budgets, unrestricted files, SQL or administrative secrets.
+Credentials expire after 1–90 days (30 by default); SQLite stores a token hash, scope list, expiry and revocation state. Disabled members and revoked or expired credentials are rejected on every request. Tool calls and credential changes are audited without request text. Revoke a credential with:
 
-To allow proposals, issue only the scopes needed and add matching opt-in flags. For example:
+```sh
+MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp revoke <adult-username> <credential-id>
+```
+
+## Local stdio
+
+Configure a compatible local MCP client to launch `python -m app.private_mcp serve` with `MCP_ENABLED=true`, the same `DATA_DIR`, and the issued `MCP_TOKEN` in the client's secret configuration. stdio tools are limited to the granted read scopes and proposal flags.
+
+Calendar returns events for the next 31 days and calendar metadata; chores returns schedules and history; shopping returns the default grocery list; meals returns this week's planned meals; recipes returns the recipe library; maintenance returns schedules, history and inert templates; vehicles returns profiles and service records; inventory returns stock and history. Meal scope does not include the recipe library or shopping lists.
+
+## Optional Streamable HTTP
+
+The LAN endpoint is mounted at `/mcp`. Enable it only after installing the optional SDK and setting a trusted `APP_URL` for the household site. `MCP_HTTP_ENABLED` is an additional switch; enabling general MCP alone does not open the HTTP route. Configure the reverse proxy to pass the original `Host` and `Origin` headers and terminate trusted HTTPS. No router changes, public tunnel or cloud endpoint is created.
+
+Example `.env` values for a trusted local HTTPS address:
+
+```dotenv
+WITH_MCP=1
+MCP_ENABLED=true
+MCP_HTTP_ENABLED=true
+APP_URL=https://householdsix.home.arpa:8443
+MCP_HTTP_ALLOWED_HOSTS=householdsix.home.arpa:8443
+MCP_HTTP_ALLOWED_ORIGINS=https://householdsix.home.arpa:8443
+MCP_HTTP_REQUESTS_PER_MINUTE=120
+```
+
+Rebuild the Compose image with the optional SDK, then issue a credential inside the running container:
+
+```sh
+docker compose build --build-arg WITH_MCP=1 household-six
+docker compose up -d household-six
+docker compose exec -T household-six python -m app.private_mcp issue <adult-username> --scopes calendar,shopping
+```
+
+Configure a **local** MCP client that supports Streamable HTTP and bearer authorization with the URL `https://householdsix.home.arpa:8443/mcp` and header `Authorization: Bearer <issued-token>`. Native local clients may omit `Origin`; requests that send an Origin must match `MCP_HTTP_ALLOWED_ORIGINS` exactly. The host must match `MCP_HTTP_ALLOWED_HOSTS`. If omitted, both lists are derived from the `APP_URL` origin. Set comma-separated exact values when trusted reverse proxy routing uses additional hostnames. Do not put credentials in URLs.
+
+The optional transport accepts only the app's scoped bearer credentials. It does not run an OAuth authorization server. It checks expiry, revocation, account state and scope for each tool action. Read-only scopes remain the default; proposal tools require separate capability flags. HTTP requests are limited to 120 per credential per 60-second window by default (configurable from 10 to 1,000); invalid bearer attempts are also bounded by client address. Rate-limit keys are hashed in migration 042 and the table is bounded.
+
+## Confirmation and proposal permissions
+
+To allow proposals, issue only the scopes needed and add the matching flags:
 
 ```sh
 MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp issue <adult-username> \
@@ -20,6 +62,8 @@ MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp issue <adult-username
   --allow-meal-proposals --allow-recipe-proposals --allow-inventory-proposals
 ```
 
-Flags expose matching tools: `propose_event`, `propose_chore`, `propose_grocery`, `propose_meal`, `propose_recipe` and `propose_inventory`. Event calendars and recipe links must belong to the credential's household; chore assignees resolve to one active member by exact display name. Recipe tools accept a JSON array of ingredient objects and a JSON array of tags; unknown amounts can stay blank. Inventory proposals validate pantry, refrigerator or freezer location, decimal stock, thresholds and optional expiry dates. Meal proposals validate their date, slot and optional household recipe. Each action stays a one-day, versioned Six proposal. Adults can edit the supported proposal fields and must apply each proposal in **More → Six** before the calendar, chore schedule, grocery list, meal plan, recipe library or inventory changes. Proposal creation and review work with local AI inference disabled.
+Flags expose `propose_event`, `propose_chore`, `propose_grocery`, `propose_meal`, `propose_recipe` and `propose_inventory`. Event calendars and recipe links must belong to the credential's household; chore assignees resolve to one active member by exact display name. Recipe tools accept JSON ingredient and tag arrays; unknown ingredient amounts can stay blank. Inventory proposals validate pantry, refrigerator or freezer location, decimal stock, thresholds and optional expiry dates. Meal proposals validate date, slot and an optional household recipe. Every write creates a one-day, versioned Six proposal. Adults can edit supported fields and must confirm the current proposal in **More → Six** before any household record changes. Proposal actions still require application-level adult authorization when confirmed, including when local inference is disabled.
 
-Use `python -m app.private_mcp revoke <adult-username> <credential-id>` under the same environment to revoke a credential. Compose users can build with `WITH_MCP=1` and launch the local stdio process using `docker compose exec -T` with the associated token in its environment. No public tunnel or LAN listener is supported. Authenticated Streamable HTTP, origin validation, MCP-specific rate limiting and multi-client network access remain unimplemented. Cloud-hosted ChatGPT cannot directly reach an isolated LAN service; use compatible local stdio clients only. All available writes remain proposals requiring adult approval in the household app.
+## Client and network limits
+
+Use a local MCP client with stdio support for the subprocess transport, or Streamable HTTP plus bearer-header support for the LAN endpoint. Run the real-Uvicorn transport regression after installing the optional SDK with `HOUSEHOLD_SIX_MCP_HTTP_LIVE=1 PYTHONPATH=tests:. python -m unittest test_mcp_http.McpHttpTransportTest.test_real_streamable_http_tool_calls_enforce_grant_scopes -v`. It checks allowed and denied tool calls plus revocation over loopback. Cloud-hosted ChatGPT cannot directly reach an isolated LAN service. Do not create a public tunnel to make it reachable. The HTTP endpoint is stateless and designed for the current single-Uvicorn deployment; multi-worker operation has not been validated. Authentication, origin, revocation, rate-limit and scope behavior are covered by local tests, but no third-party client or physical NAS reverse-proxy setup has been acceptance-tested.

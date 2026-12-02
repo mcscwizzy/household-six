@@ -2,7 +2,7 @@
 
 Create timestamped archives in the persistent backup volume with `docker compose run --rm household-six python3 /app/scripts/backup.py` (or `docker-compose` on a host using Compose v1). Schedule it with DSM Task Scheduler. Copy those archives to a second protected NAS share or other independent backup target. A Docker volume survives app-container replacement, but a second copy is still needed for NAS failure.
 
-The backup contains `household.sqlite3`, `documents/`, `photos/` and `configuration.json`. The script uses SQLite's online backup API, checks that the database did not change before it locks writes for the short file-copy phase, then verifies every document, photo original and thumbnail against its opaque database key, size and SHA-256. Uploads and database commits share a SQLite writer lock, so a changing household triggers a bounded retry instead of pairing mismatched files and rows. Photo preferences and metadata are in the database snapshot. The configuration snapshot is an allowlist of non-secret environment settings; secrets are deliberately excluded, and the app does not load this file automatically.
+The backup contains `household.sqlite3`, `documents/`, `photos/` and `configuration.json`. The script uses SQLite online backup, checks for concurrent changes before its bounded file-copy phase, then verifies every document, photo original and thumbnail against its opaque database key, size and SHA-256. The configuration snapshot includes allowlisted non-secret settings, including the optional MCP HTTP enablement, exact host/origin lists and request limit; tokens and other secrets are excluded, and the app does not load this file automatically.
 
 Restore to a new, empty data path while the app is stopped:
 

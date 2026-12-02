@@ -217,7 +217,7 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 42)))
+                self.assertEqual(versions, set(range(1, 43)))
                 self.assertIn("auth_rate_limits", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
@@ -225,6 +225,9 @@ class HouseholdServiceTest(unittest.TestCase):
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
                 self.assertIn("dashboard_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("mcp_http_rate_limits", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })
                 self.assertIn("calendar_occurrence_overrides", {

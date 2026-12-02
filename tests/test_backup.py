@@ -37,7 +37,10 @@ class BackupRestoreTest(unittest.TestCase):
             (photos/video_key).write_bytes(video_content)
             (photos/video_thumb_key).write_bytes(video_thumb)
             env=dict(os.environ,DATA_DIR=str(data),BACKUP_DIR=str(backup),DOCUMENTS_DIR=str(documents),PHOTOS_DIR=str(photos),
-                     HOUSEHOLD_TIMEZONE="America/Chicago",AI_ENABLED="false",HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
+                     HOUSEHOLD_TIMEZONE="America/Chicago",AI_ENABLED="false",MCP_ENABLED="true",
+                     MCP_HTTP_ENABLED="true",MCP_HTTP_ALLOWED_HOSTS="householdsix.home.arpa:8443",
+                     MCP_HTTP_ALLOWED_ORIGINS="https://householdsix.home.arpa:8443",
+                     MCP_HTTP_REQUESTS_PER_MINUTE="120",HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
             command = (
                 "from app.server import migrate,connect;migrate();c=connect();"
                 "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
@@ -65,6 +68,10 @@ class BackupRestoreTest(unittest.TestCase):
             self.assertEqual((restored/"photos"/video_thumb_key).read_bytes(), video_thumb)
             config=json.loads((restored/"configuration.json").read_text())
             self.assertEqual(config["environment"]["HOUSEHOLD_TIMEZONE"], "America/Chicago")
+            self.assertEqual(config["environment"]["MCP_HTTP_ENABLED"], "true")
+            self.assertEqual(config["environment"]["MCP_HTTP_ALLOWED_HOSTS"], "householdsix.home.arpa:8443")
+            self.assertEqual(config["environment"]["MCP_HTTP_ALLOWED_ORIGINS"], "https://householdsix.home.arpa:8443")
+            self.assertEqual(config["environment"]["MCP_HTTP_REQUESTS_PER_MINUTE"], "120")
             self.assertNotIn("HOUSEHOLD_SECRET_FOR_TEST", config["environment"])
             self.assertNotEqual((restored/"documents"/storage_key).stat().st_mode & 0o777, 0o644)
             self.assertNotEqual((restored/"photos"/photo_key).stat().st_mode & 0o777, 0o644)

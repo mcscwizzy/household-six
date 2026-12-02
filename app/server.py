@@ -772,7 +772,11 @@ async def lifespan(_):
     allowance_stop = await run_in_threadpool(allowance.start_worker, database.engine(DB_PATH),
         on_credit=lambda household: EVENTS.publish(household, {"kind": "allowance", "action": "credited"}))
     try:
-        yield
+        if MCP_HTTP_SERVER is None:
+            yield
+        else:
+            async with MCP_HTTP_SERVER.session_manager.run():
+                yield
     finally:
         if stop:
             stop.set()
@@ -781,6 +785,29 @@ async def lifespan(_):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+MCP_HTTP_SERVER = None
+
+if os.environ.get("MCP_ENABLED", "false").lower() == "true" and os.environ.get(
+        "MCP_HTTP_ENABLED", "false").lower() == "true":
+    from starlette.routing import Route
+    from app import private_mcp
+
+    site = urlparse(os.environ.get("APP_URL", "https://localhost"))
+    if (site.scheme not in {"http", "https"} or not site.netloc or site.username is not None
+            or site.password is not None or site.path not in ("", "/") or site.query or site.fragment):
+        raise ValueError("APP_URL must provide the trusted origin for the optional MCP HTTP endpoint.")
+    default_host = site.netloc
+    default_origin = f"{site.scheme}://{site.netloc}"
+    hosts_value = os.environ.get("MCP_HTTP_ALLOWED_HOSTS", "").strip() or default_host
+    origins_value = os.environ.get("MCP_HTTP_ALLOWED_ORIGINS", "").strip() or default_origin
+    hosts = [item.strip() for item in hosts_value.split(",") if item.strip()]
+    origins = [item.strip() for item in origins_value.split(",") if item.strip()]
+    request_limit = int(os.environ.get("MCP_HTTP_REQUESTS_PER_MINUTE", "120"))
+    MCP_HTTP_SERVER, mcp_http_endpoint = private_mcp.create_http_application(
+        database.engine(DB_PATH), allowed_hosts=hosts, allowed_origins=origins,
+        requests_per_minute=request_limit,
+    )
+    app.router.routes.insert(0, Route("/mcp", mcp_http_endpoint, methods=["GET", "POST", "DELETE"]))
 
 
 @app.middleware("http")

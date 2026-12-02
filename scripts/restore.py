@@ -23,7 +23,9 @@ archive = Path(sys.argv[1])
 document_key = re.compile(r"^[0-9a-f]{32}\.(?:pdf|png|jpg|webp)$")
 photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp|mp4|webm)$")
 config_keys = {"APP_URL", "APP_PORT", "HOST_PORT", "BIND_ADDRESS", "HOUSEHOLD_TIMEZONE", "SESSION_DAYS",
-               "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "PHOTOS_DIR"}
+               "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "MCP_HTTP_ENABLED",
+               "MCP_HTTP_ALLOWED_HOSTS", "MCP_HTTP_ALLOWED_ORIGINS", "MCP_HTTP_REQUESTS_PER_MINUTE",
+               "PHOTOS_DIR"}
 if not archive.is_file() or not tarfile.is_tarfile(archive):
     raise SystemExit("Backup archive was not found or is not a tar archive")
 with tempfile.TemporaryDirectory(prefix="household-six-restore-") as tmp:
