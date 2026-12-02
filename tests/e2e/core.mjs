@@ -79,29 +79,24 @@ async function captureOfflineScreen(page, engine, name) {
 }
 
 async function addShoppingItem(page, title, engine) {
-  const created = page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return url.pathname.startsWith('/api/shopping/lists/') && url.pathname.endsWith('/items')
-      && response.request().method() === 'POST';
-  });
-  await page.locator('#shopping-item-form input[name=title]').fill(title);
-  await page.getByRole('button', { name: 'Add to list' }).click();
-  let response;
-  try {
-    response = await created;
-  } catch (error) {
-    console.error(`${engine.name()} shopping item creation timed out`, await page.evaluate(() => ({
-      url: location.href, online: navigator.onLine,
-      list: document.querySelector('#shopping-list')?.value || null,
-      form: document.querySelector('#shopping-item-form')?.outerHTML || null,
-      text: document.body.innerText.slice(0, 600),
-    })));
-    throw error;
-  }
+  // These items are fixtures for the offline queue state machine. The shopping form
+  // is exercised earlier; direct authenticated creation avoids coupling queue setup
+  // to background SSE refresh timing after an offline/re-authentication cycle.
+  const identityResponse = await page.request.get(`${baseURL}/api/me`);
+  assert.equal(identityResponse.status(), 200, `${engine.name()} queue fixture requires an authenticated session`);
+  const identity = await identityResponse.json();
+  const listId = await page.locator('#shopping-list').inputValue();
+  const response = await page.request.post(
+    `${baseURL}/api/shopping/lists/${encodeURIComponent(listId)}/items`,
+    { data: { csrf: identity.csrf, mutationId: crypto.randomUUID(), title, quantity: '1', category: 'Queue test' } },
+  );
   assert.equal(response.status(), 201, `${engine.name()} shopping item should be created for queue coverage`);
+  const created = await response.json();
   const completeButton = page.getByRole('button', { name: `Complete ${title}` });
   await completeButton.waitFor();
-  return completeButton.getAttribute('data-complete');
+  assert.equal(await completeButton.getAttribute('data-complete'), created.id,
+    `${engine.name()} rendered queue fixture should match the authenticated creation receipt`);
+  return created.id;
 }
 
 async function selectShoppingList(page, label) {
