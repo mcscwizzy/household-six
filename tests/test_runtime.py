@@ -1483,6 +1483,10 @@ class RuntimeTest(unittest.TestCase):
             "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child", "role": "child", "password": password,
         })
         _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        status, own_sessions = self.request(child, "/api/sessions")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(own_sessions["sessions"]), 1)
+        self.assertTrue(own_sessions["sessions"][0]["current"])
         status, sessions = self.request(owner, "/api/sessions/list", {
             "csrf": owner_auth["csrf"], "targetId": member["id"],
         }, method="POST")
@@ -1493,6 +1497,16 @@ class RuntimeTest(unittest.TestCase):
             "csrf": child_auth["csrf"], "targetId": owner_auth["user"]["id"],
         }, method="POST")
         self.assertEqual(denied[0], 403)
+        changed = self.request(child, "/api/password", {
+            "csrf": child_auth["csrf"], "currentPassword": password,
+            "newPassword": "A child changed passphrase",
+        })
+        self.assertEqual(changed[0], 200)
+        revoked = self.request(child, "/api/sessions/revoke", {
+            "csrf": child_auth["csrf"], "deviceId": own_sessions["sessions"][0]["id"],
+        })
+        self.assertEqual(revoked, (200, {"revoked": True, "current": True}))
+        self.assertIsNone(self.request(child, "/api/me")[1]["user"])
 
     def test_budget_http_is_adult_only_and_csv_is_authorized(self):
         owner, child = self.client(), self.client()

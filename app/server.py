@@ -284,6 +284,7 @@ class RequestContext:
                     rows = con.execute("SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?" + disabled_clause + " ORDER BY created_at", (user["household_id"],)).fetchall()
                 return self.json(200, {"members": [dict(r) for r in rows]})
             if path == "/api/sessions":
+                require_permission(user, "sessions.manage.self")
                 target_id = self.request.path_params.get("target_id")
                 return self.json(200, {"sessions": accounts.list_sessions(
                     database.engine(DB_PATH), user, current_id=user["device_id"]
@@ -512,6 +513,7 @@ class RequestContext:
                 EVENTS.publish(user["household_id"], {"kind": "member", "action": "password.reset"})
                 return self.json(200, result)
             if operation == "sessions.revoke":
+                require_permission(user, "sessions.manage.self")
                 result = accounts.revoke_session(database.engine(DB_PATH), user,
                                                  data.get("deviceId"), user["device_id"])
                 response = self.json(200, result)
@@ -523,6 +525,9 @@ class RequestContext:
                                                 target_id=data.get("targetId"), current_id=user["device_id"])
                 return self.json(200, {"sessions": result})
             if path == "/api/password":
+                require_permission(user, "password.change.self")
+                if user["managed_profile"]:
+                    raise DomainError(403, "Managed child passwords are controlled by an adult.")
                 return self.change_password(user, data)
             return self.json(404, {"error": "That action is not available."})
         except DomainError as exc:

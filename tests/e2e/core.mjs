@@ -474,6 +474,13 @@ for (const engine of engines) {
   assert.equal(childLogin.status(), 200);
   const childSession = (await childSessionContext.request.get(`${baseURL}/api/sessions`).then(r => r.json())).sessions[0];
   assert.equal(childSession.current, true);
+  const childSettingsPage = await childSessionContext.newPage();
+  await childSettingsPage.goto(baseURL);
+  await childSettingsPage.locator('.shell').waitFor();
+  await childSettingsPage.locator('button[data-nav=more]:visible').click();
+  await childSettingsPage.locator('button[data-nav=settings]:visible').click();
+  await childSettingsPage.locator('#password-form').waitFor();
+  await childSettingsPage.getByText('This device', { exact: false }).waitFor();
   await memberCard.locator('details').nth(2).locator('summary').click();
   await memberCard.getByRole('button', { name: 'Load active sessions' }).click();
   await memberCard.getByText('Household device', { exact: true }).waitFor();
