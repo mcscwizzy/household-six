@@ -342,6 +342,19 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return result
 
+    def setup_foreign_owner(self, client):
+        household_id, user_id = f"foreign-{uuid.uuid4()}", f"foreign-owner-{uuid.uuid4()}"
+        username = f"foreign-{uuid.uuid4().hex}"
+        password = "A separate synthetic password"
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("INSERT INTO households(id,name,timezone) VALUES(?, 'Separate', 'UTC')", (household_id,))
+            connection.execute("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES(?,?,?,?, 'Foreign owner','owner')""",
+                               (user_id, household_id, username, hash_password(password)))
+        status, login = self.request(client, "/api/login", {"username": username, "password": password})
+        self.assertEqual(status, 200)
+        return login
+
     def test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version(self):
         owner, child, other = self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
@@ -920,6 +933,85 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(first, "/api/items", {**replay, "title": "Changed content"})[0], 409)
         self.assertEqual(self.request(second, "/api/items?kind=task")[1]["items"], [])
 
+    def test_cross_household_http_scopes_calendar_property_budget_and_emergency_records(self):
+        import sqlite3
+
+        from app.server import pw_hash
+
+        first, second = self.client(), self.client()
+        first_auth = self.setup_owner(first)
+        password = "A separate synthetic password"
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("INSERT INTO households(id,name,timezone) VALUES('separate','Separate','UTC')")
+            connection.execute("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('second','separate','second',?,'Second','owner')""", (pw_hash(password),))
+        second_login = self.request(second, "/api/login", {"username": "second", "password": password})[1]
+
+        event_status, event = self.request(first, "/api/calendar", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private calendar entry",
+            "start": "2035-04-06T15:00", "end": "2035-04-06T16:00",
+        })
+        self.assertEqual(event_status, 201)
+        event_range = "/api/calendar?from=2035-04-06&to=2035-04-07"
+        self.assertEqual(self.request(second, event_range)[1]["events"], [])
+        self.assertEqual(self.request(second, f"/api/calendar/{event['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "title": "Cross-household edit", "start": "2035-04-06T15:00", "end": "2035-04-06T16:00",
+        }, method="PUT")[0], 404)
+
+        inventory_status, inventory = self.request(first, "/api/inventory", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private pantry item",
+            "location": "pantry", "quantity": "2", "unit": "cans", "threshold": "0",
+        })
+        self.assertEqual(inventory_status, 201)
+        self.assertEqual(self.request(second, "/api/inventory")[1]["items"], [])
+        self.assertEqual(self.request(second, f"/api/inventory/{inventory['id']}/stock", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "direction": "use",
+            "amount": "1", "expectedVersion": 1,
+        })[0], 404)
+
+        maintenance_status, schedule = self.request(first, "/api/maintenance", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private HVAC filter",
+            "category": "hvac", "dueOn": "2035-04-06", "frequency": "once",
+        })
+        self.assertEqual(maintenance_status, 201)
+        self.assertEqual(self.request(second, "/api/maintenance")[1]["schedules"], [])
+        self.assertEqual(self.request(second, f"/api/maintenance/{schedule['id']}/complete", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "performedOn": "2035-04-06", "costCents": 0,
+        })[0], 404)
+
+        vehicle_status, vehicle = self.request(first, "/api/vehicles", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "make": "Toyota", "model": "Prius",
+            "year": 2022, "fuel": "hybrid", "odometer": 28000,
+        })
+        self.assertEqual(vehicle_status, 201)
+        self.assertEqual(self.request(second, "/api/vehicles")[1]["vehicles"], [])
+        self.assertEqual(self.request(second, "/api/vehicles/services", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "vehicleId": vehicle["id"],
+            "serviceType": "Tire rotation", "performedOn": "2035-04-06", "odometer": 28000,
+            "costCents": 0,
+        })[0], 404)
+
+        income_status, _ = self.request(first, "/api/budget/income", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "month": "2035-04",
+            "source": "Private paycheck", "amount": "250.00",
+        })
+        self.assertEqual(income_status, 201)
+        self.assertEqual(self.request(second, "/api/budget?month=2035-04")[1]["summary"]["incomeCents"], 0)
+
+        contact_status, contact = self.request(first, "/api/emergency", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "category": "emergency_contact",
+            "title": "Private emergency contact", "contactName": "Synthetic contact", "phone": "555-0182",
+        })
+        self.assertEqual(contact_status, 201)
+        self.assertEqual(self.request(second, "/api/emergency")[1]["records"], [])
+        self.assertEqual(self.request(second, f"/api/emergency/{contact['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "category": "emergency_contact", "title": "Cross-household edit", "contactName": "Changed",
+            "phone": "555-0182",
+        }, method="PUT")[0], 404)
+
     def test_announcements_expire_and_acknowledge_per_member(self):
         owner, child = self.client(), self.client()
         auth = self.setup_owner(owner)
@@ -1493,8 +1585,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((status, changed["version"]), (200, 2))
 
     def test_document_upload_visibility_preview_download_and_attachment_routes(self):
-        owner, child, display = self.client(), self.client(), self.client()
+        owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
+        self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         for name, role in (("child", "child"), ("display", "display")):
             self.assertEqual(self.request(owner, "/api/members", {
@@ -1535,6 +1628,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201, f"document upload failed: {family}")
         self.assertEqual((status, family["originalName"], family["attachments"]),
                          (201, "school.png", [{"type": "event", "targetId": event["id"], "targetTitle": "School visit"}]))
+        self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/download")[0], 404)
+        self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/preview")[0], 404)
         status, medical = upload(owner, owner_auth, title="Medical information", scope="adults", category="medical",
                                  name="medical.png")
         self.assertEqual(status, 201)
@@ -1571,8 +1666,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(bad[0], 422)
 
     def test_photo_upload_album_visibility_display_approval_and_slideshow_settings(self):
-        owner, child, display = self.client(), self.client(), self.client()
+        owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
+        self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         for name, role in (("child", "child"), ("display", "display")):
             self.assertEqual(self.request(owner, "/api/members", {
@@ -1610,6 +1706,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual({photo["id"] for photo in self.request(owner, "/api/photos")[1]["photos"]},
                          {family["id"], private["id"]})
         self.assertEqual([photo["id"] for photo in self.request(child, "/api/photos")[1]["photos"]], [family["id"]])
+        self.assertEqual(self.request(foreign, "/api/photos")[1]["photos"], [])
+        self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/image")[0], 404)
+        self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/thumbnail")[0], 404)
         self.assertEqual(self.request(display, "/api/photos")[0], 403)
         self.assertEqual([photo["id"] for photo in self.request(display, "/api/photos/display")[1]["photos"]], [family["id"]])
         self.assertEqual(self.request(child, f"/api/photos/{private['id']}/image")[0], 404)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added live HTTP coverage for foreign-household collection reads and identified writes across calendar, inventory, maintenance, vehicles, budget and emergency records, and direct document/photo file denial. This narrows the remaining authorization gap; it does not replace a full endpoint-by-endpoint audit.
+
 - Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. These scans are configured but have not run against this continuation commit yet.
 
 - Hardened offline chore and shopping completion synchronization. IndexedDB rows are household/member scoped and keep a stable operation UUID, expected version and minimal retry state. Authenticated startup/login recovers interrupted attempts; replay checks both `/api/me` identity fields, 401 waits for the same profile, transient failures stop after three tries, and conflicts remain reviewable until cancelled. The queue UI now refreshes on status changes. Chromium and WebKit cover scope isolation, cancellation, ambiguous committed-response replay, reload recovery, 401 reauthentication, stale conflicts and bounded retries.
