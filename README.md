@@ -35,7 +35,7 @@ Open <http://localhost:8088> on the host. By default, Compose binds the app to `
 docker compose --profile caddy up -d --build
 ```
 
-Caddy serves on `https://householdsix.home.arpa:8443` by default using its internal certificate authority. Trust that CA on household devices as described in [local HTTPS](docs/LOCAL_HTTPS.md). If you change `CADDY_HTTPS_PORT`, update the port in `APP_URL` too. When using Synology Reverse Proxy instead, set `BIND_ADDRESS=0.0.0.0`, keep `HOST_PORT` unused, set `APP_URL` to the trusted HTTPS URL, and run:
+Caddy serves on `https://householdsix.home.arpa:8443` by default using its internal certificate authority. Trust that CA on household devices as described in [local HTTPS](docs/LOCAL_HTTPS.md). If you change `CADDY_HTTPS_PORT`, update the port in `APP_URL` too. When using Synology Reverse Proxy instead, set `APP_URL` to the trusted HTTPS URL and keep the default loopback bind. Point DSM's HTTP destination at `127.0.0.1:HOST_PORT` (8088 by default). Only change `BIND_ADDRESS` to `0.0.0.0` if DSM cannot reach loopback, and then restrict the port with NAS firewall rules to the proxy and trusted LAN. See the [Synology deployment guide](docs/SYNOLOGY_DEPLOYMENT.md). Start the app with:
 
 ```sh
 docker compose up -d --build

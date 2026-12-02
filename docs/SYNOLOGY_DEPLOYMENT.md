@@ -1,47 +1,59 @@
 # Synology deployment guide
 
-Household Six currently uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. Docker Compose runs the same web runtime. This guide describes a deployment procedure; the current branch has not been installed or accepted on a physical Synology NAS.
+Household Six uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. This is a deployment procedure, not a physical-device acceptance report: the current branch has not been installed on a Synology NAS or accepted on an iPhone/iPad.
 
 ## Before installing
 
-1. Confirm the NAS CPU architecture is supported by the pinned `python:3.12.8-slim-bookworm` image and that the model (if enabled) fits available memory. The app container is limited to one CPU and 512 MB; optional Ollama uses two CPUs and 4 GB, one loaded model and one concurrent inference.
-2. Create protected local NAS folders for application data, document/photo files and backups. Document and photo directories default under `/app/data` in the persistent `DATA_PATH` volume. Keep SQLite and uploaded files on the NAS's local filesystem, not an SMB/NFS mount. Restrict access to the data and backup folders.
-3. Clone the reviewed commit or pin the image you intend to run. Create a private `.env` based on `.env.example` and set `DATA_PATH`, `BACKUP_PATH`, `HOST_PORT`, `BIND_ADDRESS`, `APP_URL` and `HOUSEHOLD_TIMEZONE`. Keep `APP_URL` consistent with the HTTPS origin used by family devices.
-4. Keep AI and MCP disabled unless deliberately configured. Ollama is on the private Compose network and does not publish a host port. Do not expose database or model services.
+1. Check the NAS CPU architecture against the pinned Python image and confirm that Container Manager can run the Compose file. The app is limited to one CPU and 512 MiB. Optional Ollama uses two CPUs and 4 GiB, one loaded model and one concurrent inference.
+2. Keep `DATA_PATH` and `BACKUP_PATH` on protected local NAS storage. SQLite/WAL and uploaded files must not live on SMB/NFS. The defaults are named Docker volumes; a bind mount to a NAS-local folder is also supported. Restrict NAS permissions on these folders.
+3. Review a pinned commit, copy `.env.example` to `.env`, and set the household timezone, trusted `APP_URL`, data/backup paths and host port. Protect `.env` with NAS permissions and never commit it. `APP_URL` must exactly match the HTTPS origin families use.
+4. Leave AI and MCP disabled unless you deliberately configure them. Ollama has no published host port. Do not expose the database or model service.
 
 ## Trusted LAN access
 
-The app binds to loopback by default. For Synology Reverse Proxy, configure DSM to terminate HTTPS with a trusted certificate, set `BIND_ADDRESS=0.0.0.0`, and proxy to the chosen `HOST_PORT`. Preserve the original Host and forwarded HTTPS scheme, and configure the app's `APP_URL` to the HTTPS origin. Do not publish the app's HTTP port on the router. Verify the browser address is HTTPS and the session cookie is Secure before creating household data.
+In DSM, create a Reverse Proxy rule under **Control Panel → Login Portal → Advanced → Reverse Proxy**. Set the source to the household HTTPS hostname and certificate, then set the destination protocol to HTTP, hostname to `127.0.0.1` and destination port to `HOST_PORT` (8088 by default). The Compose default publishes the app only on host loopback (`BIND_ADDRESS=127.0.0.1`). Keep that setting when the DSM proxy can reach loopback. If the NAS configuration requires a non-loopback bind, set `BIND_ADDRESS=0.0.0.0` only with DSM firewall rules that restrict the port to the NAS reverse proxy and trusted LAN; do not add router port forwarding. Synology documents the source and destination host/port fields and optional access-control profiles in its [DSM Reverse Proxy settings](https://kb.synology.com/en-us/DSM/help/DSM/AdminCenter/system_login_portal_advanced).
 
-The optional Caddy profile can serve trusted local HTTPS after household devices trust its local certificate. It is optional and can use a configurable HTTPS port. Follow [LOCAL_HTTPS.md](LOCAL_HTTPS.md). Do not forward public router ports or automatically change router/firewall configuration.
+Set `APP_URL=https://<trusted-household-hostname>` in `.env`. Uvicorn proxy-header interpretation is disabled, so the app does not rely on `X-Forwarded-Proto`; `APP_URL` controls secure-cookie and trusted-origin behavior. Preserve the original `Host` header. Verify the browser address is HTTPS and the session cookie is Secure before adding household data. Synology’s reverse proxy rules use an explicit source/destination host and port and can be paired with an access-control profile; the exact menu labels vary by DSM version.
+
+The optional Caddy profile can provide local HTTPS on `CADDY_HTTPS_PORT` (8443 by default). It talks to the app over the private Compose network. Its internal certificate authority must be installed and explicitly trusted on each personal device; see [Local HTTPS](LOCAL_HTTPS.md). Do not open router ports or create a public tunnel.
 
 ## Start and check
 
-On a system with the Compose v2 plugin:
+The locally tested command-line workflow used `docker-compose` v1.29.2. A Compose v2 plugin can use the same file with `docker compose`; the installed Synology Compose version still needs target-device verification.
 
 ```sh
-docker compose config
-docker compose up -d --build household-six
-docker compose ps
-docker compose logs --tail=100 household-six
+docker-compose config
+docker-compose up -d --build household-six
+docker-compose ps
+docker-compose logs --tail=100 household-six
+curl --fail http://127.0.0.1:8088/api/health
 ```
 
-Migration 030 was built with Docker Compose v1.29.2 through `docker-compose` on a local x86_64 Docker Engine. The app reached healthy status, preserved an authenticated session and synthetic household records, retained the inventory expiry job, delivered a low-stock notice, and retained adult-only maintenance and vehicle reminders after container restart. The synthetic child received a generic announcement notification, and the owner received an alert for the child's pending chore review. The schema-30 restart check confirmed the habit interval columns exist; unit tests cover anchor-date calculations and reminder reconciliation. Migration 029 also provides durable authentication throttling. A previous separate named-volume restore passed `PRAGMA integrity_check` at schema 28 and retained seven source-linked reminders, an uploaded file and the configuration snapshot. One post-restart sample read 0.24% CPU and 73.7 MiB / 512 MiB; this is not a sustained capacity test. Compose v2 and a physical NAS are not established by these local runs.
+Use `docker-compose restart household-six` to restart without changing the container configuration. After changing `.env` or the Compose file, use `docker-compose up -d --build household-six` to apply the new settings. Review `docker-compose config` before starting to confirm the expected loopback bind, host port, data volumes and disabled integrations. Do not use `down -v` for routine upgrades; it removes persistent named volumes. Open the trusted HTTPS URL and create the first owner account during setup. There is no default password.
 
-The service uses a non-root user, read-only container filesystem, dropped capabilities, `no-new-privileges`, health check, restart policy, bounded CPU/memory, and rotated JSON logs. Persistent data and backups use separate named volumes by default. Review port and volume names before deploying alongside existing NAS applications.
+The app container runs as non-root with a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, a health check, restart policy, one CPU/512 MiB limits, a 32 MiB temporary filesystem and rotated JSON logs. Data, backups, Caddy state and optional model data use separate named volumes by default. Check port and volume names before installing alongside other NAS applications.
+
+### Locally verified deployment behavior
+
+On December 2, 2026, the base Compose image built with `docker-compose` v1.29.2, migrated and health-checked schema 42, and retained synthetic accounts, sessions, planner records, reminders, notifications, documents and photos across a container restart. A separate optional-MCP image reached healthy status and passed scoped SDK calls. The app container ran within its configured non-root/read-only/1 CPU/512 MiB settings. One sample reported 77.84 MiB memory and 2.13% CPU; this is not a workload benchmark. A schema-42 archive restored to a separate empty volume and passed SQLite integrity, Alembic revision, file-hash, configuration and authenticated-read checks. These are local Linux results, not Synology acceptance.
+
+Compose v1.29.2 once returned `KeyError: ContainerConfig` during forced container replacement. The isolated project recovered by bringing it down without deleting volumes and starting it again. The successful persistence rehearsal used `restart`. Validate the installed Compose implementation and its upgrade behavior on the target NAS before relying on it.
 
 ## Backups, migrations and rollback
 
-Schedule the instructions in [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md) with DSM Task Scheduler, then copy protected backups to an independent location. Before an upgrade, stop writes, capture a backup, note the current image/commit and test restoration into a new disposable volume. Migrations are additive; retain the old image and a verified backup until the upgraded app is accepted. Never point a rollback at a database already modified by a newer schema without first restoring a compatible snapshot.
+Schedule [Backup and restore](BACKUP_AND_RESTORE.md) with DSM Task Scheduler. Copy archives to a second protected location independent of the app’s data volume. Before upgrading, stop writes, create a backup, record the commit/image and test the archive in a new empty volume. The archive includes the SQLite snapshot, documents, photo/video originals and thumbnails, and allowlisted non-secret configuration. It excludes credentials. Manually review and apply configuration after restore.
 
-Migrations 018 and 035 store uploaded documents and photos inside the persistent data volume; migration 036 adds household chore reminder times, migration 037 adds durable household revision tracking for SSE reconnects; migration 038 adds recurring calendar occurrence overrides; migration 039 adds event categories; migration 040 assigns existing events to each household Family calendar; migration 041 preserves photo rows and their revision triggers while allowing MP4/WebM files up to 25 MB; migration 042 adds bounded hashed rate counters for the optional Streamable HTTP endpoint. A local Compose v1.29.2 run migrated and health-checked schema 42, preserved synthetic household records and uploaded files across restart, and a separately built optional-MCP image passed real SDK scoped tool calls. A schema-42 archive restored to a separately named empty volume; SQLite integrity and revision 042 passed, document/photo original/thumbnail hashes matched, the allowlisted configuration validated, and authenticated smoke checks loaded restored records through the app. This is local Linux evidence, not Synology acceptance. Repeat upgrade, backup and restore rehearsal on the target NAS before relying on the deployment.
+Migrations are additive. Retain the old image and a verified backup until the upgrade is accepted. Never point an older image at a database already migrated to a newer schema. Restore to a separate empty path; do not overwrite live data. Before switching over, check owner login, a downloaded document, an approved display photo and `PRAGMA integrity_check`.
 
 ## Production readiness checklist
 
-- Verify CPU architecture, local data/document volume behavior, available memory, restart after DSM reboot and health status on the target NAS.
-- Verify trusted HTTPS and Secure cookies through the actual Synology Reverse Proxy on each household device; document trusted LAN hostnames and certificate renewal.
-- Configure scheduled backups, an independent encrypted copy, and a restore rehearsal that validates database rows and a downloaded document.
-- Review local firewall and proxy access; leave router port forwarding disabled.
-- Complete the current security, feature and physical-device acceptance checklists before household production use.
+- Confirm architecture, Container Manager/Compose version, local volume behavior, health status and automatic restart after a DSM reboot.
+- Verify trusted HTTPS, Secure cookies, correct reverse-proxy `Host`, certificate renewal and firewall rules on the actual NAS and household devices.
+- Keep router port forwarding disabled. Confirm the app port is loopback-only unless the NAS firewall restricts it to the reverse proxy and trusted LAN.
+- Complete first-run owner setup, then check owner, adult, child and read-only display access from separate household sessions.
+- Schedule backups, copy one archive to independent storage and restore it into a new volume. Verify the database, documents, photos, thumbnails, configuration and login before switching over.
+- Exercise ordinary app restart and NAS reboot; record memory/CPU during household use and optional local AI inference.
+- Test Safari installation, portrait/landscape layouts, camera access, screen wake/fullscreen behavior and session revocation on the actual iPhone/iPad. iOS can limit screen wake and browser fullscreen; see [Known limitations](KNOWN_LIMITATIONS.md).
+- Keep optional provider integrations, MCP, Ollama and network access disabled unless deliberately configured and separately tested.
 
-No physical Synology, iPhone or iPad verification is claimed. The current continuation branch is not a final production release; see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+Physical Synology, iPhone and iPad checks remain outstanding. This branch is not a final production release; see [Feature parity](FEATURE_PARITY.md) and [Known limitations](KNOWN_LIMITATIONS.md).

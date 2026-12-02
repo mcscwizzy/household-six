@@ -4,6 +4,8 @@
 
 - Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed. Chromium and WebKit cover the populated search at all seven required viewport widths.
 
+- Refreshed the Synology and local HTTPS instructions around the actual Compose loopback port mapping, secure `APP_URL`, current schema-42 local restart/restore evidence, and a physical NAS/iPhone/iPad acceptance checklist. The guide keeps LAN reverse-proxy access loopback-first and documents firewall restrictions if a non-loopback bind is required.
+
 - Added bounded, household-scoped adult history searches for home-maintenance completions and vehicle services, with date, category/asset or vehicle/service-name filters and older-page loading.
 - Rehearsed the current schema-42 backup with the local Compose image. A separately named empty volume restored successfully, passed SQLite integrity and Alembic revision checks, verified the document and photo-original/thumbnail hashes and allowlisted configuration, and passed the existing authenticated persistence smoke through the restored app. The disposable project and volumes were removed; this does not establish physical NAS recovery.
 
@@ -17,7 +19,7 @@
 
 - Added live HTTP coverage for foreign-household collection reads and identified writes across calendar, inventory, maintenance, vehicles, budget and emergency records, and direct document/photo file denial. This narrows the remaining authorization gap; it does not replace a full endpoint-by-endpoint audit.
 
-- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. GitHub Actions run #23 on `01e43e7` passed all five jobs for the property-history increment; the current inventory-history increment is pending its own workflow run.
+- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. GitHub Actions run #25 on `90f7a39` passed all five jobs, including inventory-history search at all seven required Chromium/WebKit viewport widths.
 
 - Hardened offline chore and shopping completion synchronization. IndexedDB rows are household/member scoped and keep a stable operation UUID, expected version and minimal retry state. Authenticated startup/login recovers interrupted attempts; replay checks both `/api/me` identity fields, 401 waits for the same profile, transient failures stop after three tries, and conflicts remain reviewable until cancelled. The queue UI now refreshes on status changes. Chromium and WebKit cover scope isolation, cancellation, ambiguous committed-response replay, reload recovery, 401 reauthentication, stale conflicts and bounded retries.
 
