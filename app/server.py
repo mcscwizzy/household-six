@@ -471,6 +471,12 @@ class RequestContext:
                     {key: value for key, value in data.items() if key != "csrf"})
                 EVENTS.publish(user["household_id"], {"kind": "notification", "action": "reminder.cancelled"})
                 return self.json(200, result)
+            if operation == "reminders.update":
+                result = notifications.update_reminder(database.engine(DB_PATH), user,
+                    self.request.path_params.get("reminder_id"),
+                    {key: value for key, value in data.items() if key != "csrf"})
+                EVENTS.publish(user["household_id"], {"kind": "notification", "action": "reminder.updated"})
+                return self.json(200, result)
             if operation == "notifications.preferences.update":
                 result = notifications.set_preferences(database.engine(DB_PATH), user,
                     {key: value for key, value in data.items() if key != "csrf"})
@@ -866,6 +872,7 @@ app.add_api_route("/api/parent-pin", write_api, methods=["PUT"], name="parent-pi
 app.add_api_route("/api/profiles/switch", write_api, methods=["POST"], name="profiles.switch")
 app.add_api_route("/api/reminders", write_api, methods=["POST"], name="reminders.create")
 app.add_api_route("/api/reminders/{reminder_id}", write_api, methods=["DELETE"], name="reminders.cancel")
+app.add_api_route("/api/reminders/{reminder_id}", write_api, methods=["PUT"], name="reminders.update")
 app.add_api_route("/api/notifications/preferences", write_api, methods=["PUT"], name="notifications.preferences.update")
 app.add_api_route("/api/notifications/{notification_id}/read", write_api, methods=["POST"], name="notifications.read")
 

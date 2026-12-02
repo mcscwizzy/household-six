@@ -237,6 +237,84 @@ class RuntimeTest(unittest.TestCase):
         })[0], 403)
         self.assertNotEqual(child_member["id"], display_member["id"])
 
+    def test_manual_reminder_edit_http_is_versioned_and_enforces_household_roles(self):
+        from datetime import datetime, timedelta, timezone
+        from app import database, notifications
+
+        owner, adult, child = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        _, adult_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Adult", "username": "adult",
+            "role": "adult", "password": password,
+        })
+        _, child_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child",
+            "role": "child", "password": password,
+        })
+        _, adult_auth = self.request(adult, "/api/login", {"username": "adult", "password": password})
+        _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
+        due = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+
+        status, reminder = self.request(owner, "/api/reminders", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "School pickup", "body": "Use the south gate", "category": "calendar",
+            "dueAt": due, "memberIds": [adult_member["id"]], "recurrence": "once", "interval": 1,
+        })
+        self.assertEqual(status, 201)
+        path = f"/api/reminders/{reminder['id']}"
+        changes = {"csrf": adult_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": reminder["version"], "title": "Pickup from the library",
+            "body": "Wait by the west entrance", "category": "calendar", "dueAt": due,
+            "memberIds": [adult_member["id"], child_member["id"]], "recurrence": "weekly", "interval": 2}
+        status, updated = self.request(adult, path, changes, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual((updated["title"], updated["version"], updated["recurrence"], updated["interval"]),
+                         ("Pickup from the library", reminder["version"] + 1, "weekly", 2))
+        self.assertEqual(updated["memberIds"], sorted([adult_member["id"], child_member["id"]]))
+
+        self.assertEqual(self.request(child, path, {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": updated["version"],
+            "title": "Child changed adult reminder", "category": "routine", "dueAt": due,
+            "memberIds": [child_member["id"]],
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(adult, path, {
+            **changes, "mutationId": str(uuid.uuid4()), "expectedVersion": reminder["version"],
+        }, method="PUT")[0], 409)
+        self.assertEqual(self.request(adult, path, {
+            **changes, "csrf": "invalid-csrf", "mutationId": str(uuid.uuid4()),
+        }, method="PUT")[0], 403)
+
+        _, personal = self.request(child, "/api/reminders", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Pack my lunch", "category": "habit", "dueAt": due,
+            "memberIds": [child_member["id"]],
+        })
+        self.assertTrue(personal["id"])
+        own_update = self.request(child, f"/api/reminders/{personal['id']}", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": personal["version"],
+            "title": "Pack my lunch and water", "category": "habit", "dueAt": due,
+            "memberIds": [child_member["id"]],
+        }, method="PUT")
+        self.assertEqual((own_update[0], own_update[1]["title"]), (200, "Pack my lunch and water"))
+        self.assertEqual(self.request(child, f"/api/reminders/{personal['id']}", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": own_update[1]["version"], "title": "Retargeted", "category": "habit",
+            "dueAt": due, "memberIds": [adult_member["id"]],
+        }, method="PUT")[0], 403)
+
+        with database.engine(self.database_path).begin() as connection:
+            notifications.sync_source_reminder(connection,
+                {"household_id": owner_auth["user"]["householdId"], "id": owner_auth["user"]["id"]},
+                key="test.generated:calendar", category="calendar", signature="event-v1",
+                title="Calendar event", body="", due_at=due, recipient_ids=[adult_member["id"]])
+        with database.engine(self.database_path).connect() as connection:
+            generated = connection.exec_driver_sql("""SELECT id,version FROM scheduled_reminders
+                WHERE source_key='test.generated:calendar'""").mappings().one()
+        self.assertEqual(self.request(adult, f"/api/reminders/{generated['id']}", {
+            **changes, "mutationId": str(uuid.uuid4()), "expectedVersion": generated["version"],
+        }, method="PUT")[0], 409)
+
 
     def setup_owner(self, client):
         status, result = self.request(client, "/api/setup", {

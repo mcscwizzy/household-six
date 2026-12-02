@@ -87,6 +87,7 @@ let photoAlbum = '';
 let photoFavoritesOnly = false;
 let wallSlideshowTimer = null;
 let notificationsData = null;
+let reminderEditingId = null;
 let choreStepSaving = false;
 let routineOrderEditing = false;
 let settingsLoading = false;
@@ -131,6 +132,7 @@ function resetPrivateViews() {
   clearInterval(wallSlideshowTimer);
   wallSlideshowTimer = null;
   notificationsData = null;
+  reminderEditingId = null;
   choreStepSaving = false;
   routineOrderEditing = false;
   settingsLoading = false;
@@ -324,7 +326,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
   :screen==='documents'?documentsView(documentData,documentTargets,['owner','admin','adult'].includes(me.role),documentQuery,documentCategory)
   :screen==='photos'?photosView(photoData,['owner','admin','adult'].includes(me.role),photoQuery,photoAlbum,photoFavoritesOnly)
-  :screen==='notifications'?notificationsView(notificationsData,me.role,members,me.id)
+  :screen==='notifications'?notificationsView(notificationsData,me.role,members,me.id,reminderEditingId)
   :screen==='maintenance-form'?maintenanceForm(domainDraft,members,propertyCareData?.templates)
   :screen==='maintenance-complete-form'?maintenanceCompleteForm(domainDraft,householdDate(me.timezone))
   :screen==='vehicles'?vehiclesView(propertyCareData,['owner','admin','adult'].includes(me.role))
@@ -1941,6 +1943,29 @@ app.addEventListener('submit',async e=>{const form=e.target;if(form.id==='item-f
 
 app.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.id === 'reminder-edit-form') {
+    event.preventDefault();
+    document.activeElement?.blur();
+    const source = new FormData(form);
+    const payload = Object.fromEntries(source);
+    payload.expectedVersion = Number(form.dataset.version);
+    payload.dueAt = new Date(payload.dueAt).toISOString();
+    payload.interval = Number(payload.interval);
+    payload.memberIds = ['owner', 'admin', 'adult'].includes(me.role) ? source.getAll('memberIds') : [me.id];
+    payload.csrf = csrf;
+    payload.mutationId = crypto.randomUUID();
+    try {
+      const response = await api(`/api/reminders/${encodeURIComponent(form.dataset.reminderId)}`,
+        { method: 'PUT', body: JSON.stringify(payload) });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'The reminder could not be updated.');
+      reminderEditingId = null;
+      message = 'Reminder updated.';
+      error = '';
+      await loadData();
+    } catch (err) { error = err.message; render(); }
+    return;
+  }
   if (form.id === 'reminder-form') {
     event.preventDefault();
     document.activeElement?.blur();
@@ -1948,7 +1973,7 @@ app.addEventListener('submit', async event => {
     const payload = Object.fromEntries(source);
     payload.dueAt = new Date(payload.dueAt).toISOString();
     payload.interval = Number(payload.interval);
-    payload.memberIds = source.getAll('memberIds');
+    payload.memberIds = ['owner', 'admin', 'adult'].includes(me.role) ? source.getAll('memberIds') : [me.id];
     payload.csrf = csrf;
     payload.mutationId = crypto.randomUUID();
     try {
@@ -1980,7 +2005,17 @@ app.addEventListener('submit', async event => {
 app.addEventListener('click', async event => {
   const read = event.target.closest('[data-notification-read]');
   const cancel = event.target.closest('[data-reminder-cancel]');
-  if (read) {
+  const edit = event.target.closest('[data-reminder-edit]');
+  const cancelEdit = event.target.closest('[data-reminder-edit-cancel]');
+  if (edit) {
+    reminderEditingId = edit.dataset.reminderEdit;
+    error = '';
+    render();
+  } else if (cancelEdit) {
+    reminderEditingId = null;
+    error = '';
+    render();
+  } else if (read) {
     try {
       const response = await api(`/api/notifications/${encodeURIComponent(read.dataset.notificationRead)}/read`,
         { method: 'POST', body: JSON.stringify({ csrf }) });

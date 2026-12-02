@@ -256,6 +256,95 @@ class NotificationSchedulerTest(unittest.TestCase):
                 memberIds=["foreign"]))
         self.assertEqual(foreign.exception.status, 404)
 
+    def test_manual_reminder_update_changes_schedule_and_replays_idempotently(self):
+        created = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            30, title="Water the herbs", body="Use the side hose", category="routine",
+            dueAt="2027-03-05T10:00:00+00:00", memberIds=["owner"]))[1]
+        changes = self.reminder(31, expectedVersion=created["version"], title="Water seedlings",
+            body="Use the greenhouse can", category="chore", dueAt="2027-03-06T09:30:00+00:00",
+            memberIds=["adult", "owner"], recurrence="weekly", interval=2)
+
+        updated = self.notifications.update_reminder(self.engine, self.actor(), created["id"], changes)
+
+        self.assertEqual(updated["id"], created["id"])
+        self.assertEqual(updated["title"], "Water seedlings")
+        self.assertEqual(updated["body"], "Use the greenhouse can")
+        self.assertEqual(updated["category"], "chore")
+        self.assertEqual(updated["dueAt"], "2027-03-06T09:30:00+00:00")
+        self.assertEqual(updated["recurrence"], "weekly")
+        self.assertEqual(updated["interval"], 2)
+        self.assertEqual(updated["memberIds"], ["adult", "owner"])
+        self.assertTrue(updated["editable"], "manual reminders carry a user-visible editability flag")
+        self.assertEqual(updated["version"], created["version"] + 1)
+        self.assertEqual(updated["createdBy"], "owner")
+        self.assertEqual(self.notifications.update_reminder(
+            self.engine, self.actor(), created["id"], changes), updated)
+
+        conflicting_replay = {**changes, "title": "Different content"}
+        with self.assertRaises(self.notifications.DomainError) as conflict:
+            self.notifications.update_reminder(self.engine, self.actor(), created["id"], conflicting_replay)
+        self.assertEqual(conflict.exception.status, 409)
+
+    def test_manual_reminder_update_rejects_stale_version_without_changing_row(self):
+        created = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
+            32, title="Put bins out", body="", category="routine",
+            dueAt="2027-03-05T10:00:00+00:00", memberIds=["owner"]))[1]
+        with self.assertRaises(self.notifications.DomainError) as stale:
+            self.notifications.update_reminder(self.engine, self.actor(), created["id"], self.reminder(
+                33, expectedVersion=created["version"] + 1, title="Move bins", body="", category="routine",
+                dueAt="2027-03-06T10:00:00+00:00", memberIds=["owner"]))
+        self.assertEqual(stale.exception.status, 409)
+        with self.engine.connect() as con:
+            title, version = con.exec_driver_sql(
+                "SELECT title,version FROM scheduled_reminders WHERE id=?", (created["id"],)).one()
+        self.assertEqual((title, version), ("Put bins out", created["version"]))
+
+    def test_manual_reminder_update_enforces_personal_adult_and_source_scope(self):
+        child_reminder = self.notifications.create_reminder(self.engine, self.actor("child"), self.reminder(
+            34, title="Pack my bag", body="", category="routine",
+            dueAt="2027-03-05T10:00:00+00:00"))[1]
+        child_update = self.notifications.update_reminder(self.engine, self.actor("child"), child_reminder["id"],
+            self.reminder(35, expectedVersion=child_reminder["version"], title="Pack my lunch", body="",
+                category="routine", dueAt="2027-03-06T10:00:00+00:00", memberIds=["child"]))
+        self.assertEqual(child_update["memberIds"], ["child"])
+
+        adult_reminder = self.notifications.create_reminder(self.engine, self.actor("adult"), self.reminder(
+            36, title="Take out bins", body="", category="chore",
+            dueAt="2027-03-05T10:00:00+00:00", memberIds=["adult"]))[1]
+        denied_updates = [
+            ("child", adult_reminder["id"], self.reminder(37, expectedVersion=1, title="Changed", body="",
+                category="routine", dueAt="2027-03-06T10:00:00+00:00", memberIds=["child"])),
+            ("child", child_reminder["id"], self.reminder(38, expectedVersion=child_update["version"], title="Retarget",
+                body="", category="habit", dueAt="2027-03-07T10:00:00+00:00", memberIds=["adult"])),
+            ("display", adult_reminder["id"], self.reminder(39, expectedVersion=1, title="No edit", body="",
+                category="routine", dueAt="2027-03-06T10:00:00+00:00", memberIds=["display"])),
+            ("foreign", child_reminder["id"], self.reminder(40, expectedVersion=1, title="Foreign edit", body="",
+                category="routine", dueAt="2027-03-06T10:00:00+00:00", memberIds=["foreign"])),
+            ("owner", adult_reminder["id"], self.reminder(41, expectedVersion=1, title="Foreign target", body="",
+                category="routine", dueAt="2027-03-06T10:00:00+00:00", memberIds=["foreign"])),
+        ]
+        for member, reminder_id, data in denied_updates:
+            with self.subTest(member=member, reminder_id=reminder_id):
+                with self.assertRaises(self.notifications.DomainError) as denied:
+                    self.notifications.update_reminder(self.engine, self.actor(member), reminder_id, data)
+                self.assertIn(denied.exception.status, (403, 404))
+
+        with self.engine.begin() as con:
+            self.notifications.sync_source_reminder(con, self.actor(), key="test.generated:calendar",
+                category="calendar", signature="event-v1", title="Calendar event", body="",
+                due_at="2027-03-05T10:00:00+00:00", recipient_ids=["owner"])
+        with self.engine.connect() as con:
+            generated = con.exec_driver_sql(
+                "SELECT id,version FROM scheduled_reminders WHERE source_key='test.generated:calendar'").mappings().one()
+        generated_view = next(item for item in self.notifications.load(self.engine, self.actor())["reminders"]
+                              if item["id"] == generated["id"])
+        self.assertFalse(generated_view["editable"], "source-linked reminders are not editable from this screen")
+        with self.assertRaises(self.notifications.DomainError) as source_linked:
+            self.notifications.update_reminder(self.engine, self.actor(), generated["id"], self.reminder(
+                42, expectedVersion=generated["version"], title="Changed source", body="", category="calendar",
+                dueAt="2027-03-06T10:00:00+00:00", memberIds=["owner"]))
+        self.assertEqual(source_linked.exception.status, 409)
+
     def test_recurring_job_advances_from_due_time_and_deduplicates_occurrences(self):
         self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
             6, title="Refill water filter", body="", category="maintenance",

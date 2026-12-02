@@ -1141,6 +1141,29 @@ for (const engine of [chromium, webkit]) {
     `${engine.name()} child cannot enumerate linkable records`);
   assert.equal((await documentChildPage.request.get(`${baseURL}${medicalDownloadPath}`)).status(), 404,
     `${engine.name()} child cannot directly download adult-only documents`);
+  await documentChildPage.locator('button[data-nav=more]:visible').click();
+  await documentChildPage.locator('button[data-nav=notifications]:visible').click();
+  const childReminderTitle = `Browser child reminder ${engine.name()}`;
+  const childReminderForm = documentChildPage.locator('#reminder-form');
+  await childReminderForm.locator('input[name=title]').fill(childReminderTitle);
+  await childReminderForm.locator('select[name=category]').selectOption('habit');
+  const childReminderTime = new Date(Date.now() + 2 * 24 * 60 * 60_000
+    - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await childReminderForm.locator('input[name=dueAt]').fill(childReminderTime);
+  const childReminderCreated = documentChildPage.waitForResponse(response => response.url().endsWith('/api/reminders')
+    && response.request().method() === 'POST');
+  await childReminderForm.getByRole('button', { name: 'Save reminder' }).click();
+  assert.equal((await childReminderCreated).status(), 201, `${engine.name()} child can create a self-only personal reminder`);
+  const childReminderRow = documentChildPage.locator('article.card.row.notification-row').filter({ hasText: childReminderTitle });
+  await childReminderRow.waitFor();
+  await childReminderRow.locator('[data-reminder-edit]').click();
+  const childReminderEdit = documentChildPage.locator('#reminder-edit-form');
+  await childReminderEdit.locator('[name=title]').fill(`${childReminderTitle} revised`);
+  const childReminderUpdated = documentChildPage.waitForResponse(response => response.url().includes('/api/reminders/')
+    && response.request().method() === 'PUT');
+  await childReminderEdit.getByRole('button', { name: 'Save reminder changes' }).click();
+  assert.equal((await childReminderUpdated).status(), 200, `${engine.name()} child can edit their own reminder`);
+  await documentChildPage.getByText(`${childReminderTitle} revised`, { exact: true }).waitFor();
   await documentChildContext.close();
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=notifications]:visible').click();
@@ -1165,6 +1188,32 @@ for (const engine of [chromium, webkit]) {
   const unreadReminder = page.locator('.notification-row.unread').filter({ hasText: reminderTitle });
   await unreadReminder.waitFor({ timeout: 10_000 });
   await unreadReminder.getByRole('button', { name: 'Mark read' }).click();
+  await page.locator('article.notification-row.read').filter({ hasText: reminderTitle }).waitFor();
+  const editableTitle = `Browser editable reminder ${engine.name()}`;
+  await reminderForm.locator('input[name=title]').fill(editableTitle);
+  const editDueAt = new Date(Date.now() + 2 * 24 * 60 * 60_000
+    - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await reminderForm.locator('input[name=dueAt]').fill(editDueAt);
+  const editableReminderCreated = page.waitForResponse(response => response.url().endsWith('/api/reminders')
+    && response.request().method() === 'POST');
+  await reminderForm.getByRole('button', { name: 'Save reminder' }).click();
+  assert.equal((await editableReminderCreated).status(), 201, `${engine.name()} editable reminder should persist`);
+  const editableReminderRow = page.locator('article.card.row.notification-row').filter({ hasText: editableTitle });
+  await editableReminderRow.waitFor();
+  assert.equal(await editableReminderRow.locator('[data-reminder-edit]').count(), 1,
+    `${engine.name()} manual reminder should expose an edit action`);
+  await editableReminderRow.locator('[data-reminder-edit]').click();
+  const reminderEditForm = page.locator('#reminder-edit-form');
+  await reminderEditForm.locator('[name=title]').fill(`${editableTitle} updated`);
+  const billReminderRow = page.locator('article.card.row.notification-row')
+    .filter({ hasText: `Bill due: Water ${engine.name()}` });
+  assert.equal(await billReminderRow.locator('[data-reminder-edit]').count(), 0,
+    `${engine.name()} source-linked bill reminders are edited from their bill record`);
+  const editableReminderUpdated = page.waitForResponse(response => response.url().includes('/api/reminders/')
+    && response.request().method() === 'PUT');
+  await reminderEditForm.getByRole('button', { name: 'Save reminder changes' }).click();
+  assert.equal((await editableReminderUpdated).status(), 200, `${engine.name()} manual reminder edit should persist`);
+  await page.getByText(`${editableTitle} updated`, { exact: true }).waitFor();
   await page.getByText('Notification preferences', { exact: true }).waitFor();
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });

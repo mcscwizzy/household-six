@@ -3,7 +3,9 @@ import importlib
 import json
 import tempfile
 import unittest
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from app import database
 
@@ -156,11 +158,16 @@ class DevotionalTest(unittest.TestCase):
                 self.mutation(13, title="Bad visibility", scriptureReference="Genesis 1:1", content="Text", visibility="everyone"))
 
     def test_family_plan_reminder_is_generic_daily_and_ends_after_final_reading(self):
+        household_zone = ZoneInfo("America/Chicago")
+        first_day = datetime.now(household_zone).date() + timedelta(days=5)
+        first_due = datetime.combine(first_day, time(8, 15), tzinfo=household_zone).astimezone(timezone.utc)
+        second_due = datetime.combine(first_day + timedelta(days=1), time(8, 15),
+                                      tzinfo=household_zone).astimezone(timezone.utc)
         with self.engine.begin() as con:
             con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
         plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
             self.mutation(14, title="Private title should not be in a notification", visibility="family",
-                startOn="2026-12-01", reminderTime="08:15", days=[
+                startOn=first_day.isoformat(), reminderTime="08:15", days=[
                     {"scriptureReference": "Psalm 1", "content": "Read."},
                     {"scriptureReference": "Psalm 2", "content": "Reflect."},
                 ]))[1]
@@ -169,7 +176,7 @@ class DevotionalTest(unittest.TestCase):
             reminder = con.exec_driver_sql("""SELECT * FROM scheduled_reminders
                 WHERE source_key=?""", (f"devotional.plan:{plan['id']}",)).mappings().one()
         self.assertEqual(reminder["category"], "announcement")
-        self.assertEqual(reminder["due_at"], "2026-12-01T14:15:00+00:00")
+        self.assertEqual(reminder["due_at"], first_due.isoformat(timespec="seconds"))
         self.assertEqual(set(json.loads(reminder["member_ids"])), {"owner", "adult", "child", "sibling"})
         self.assertEqual(reminder["title"], "Family reading time")
         self.assertNotIn("Private title", reminder["title"] + reminder["body"])
@@ -178,22 +185,23 @@ class DevotionalTest(unittest.TestCase):
             self.mutation(15, planId=plan["id"], dayNumber=1, completed=True))
         self.assertTrue(first[1]["completed"])
         from app import notifications
-        sent = notifications.process_due(self.engine, now="2026-12-01T14:15:01+00:00")
+        sent = notifications.process_due(self.engine, now=(first_due + timedelta(seconds=1)).isoformat())
         self.assertEqual(sent["notificationsCreated"], 3)
-        child_inbox = notifications.load(self.engine, self.actor("child"), now="2026-12-01T15:00:00+00:00")
+        after_first_due = (first_due + timedelta(minutes=45)).isoformat()
+        child_inbox = notifications.load(self.engine, self.actor("child"), now=after_first_due)
         self.assertEqual(child_inbox["notifications"][0]["title"], "Family reading time")
-        sibling_inbox = notifications.load(self.engine, self.actor("sibling"), now="2026-12-01T15:00:00+00:00")
+        sibling_inbox = notifications.load(self.engine, self.actor("sibling"), now=after_first_due)
         self.assertEqual(sibling_inbox["notifications"], [])
-        adult_inbox = notifications.load(self.engine, self.actor("adult"), now="2026-12-01T15:00:00+00:00")
+        adult_inbox = notifications.load(self.engine, self.actor("adult"), now=after_first_due)
         self.assertEqual(adult_inbox["notifications"][0]["category"], "devotional")
         self.assertEqual(adult_inbox["notifications"][0]["title"], "Family reading time")
 
-        notifications.process_due(self.engine, now="2026-12-02T14:15:01+00:00")
+        notifications.process_due(self.engine, now=(second_due + timedelta(seconds=1)).isoformat())
         with self.engine.connect() as con:
             reminder = con.exec_driver_sql("""SELECT state,due_at FROM scheduled_reminders
                 WHERE source_key=?""", (f"devotional.plan:{plan['id']}",)).mappings().one()
         self.assertEqual(reminder["state"], "complete")
-        self.assertEqual(reminder["due_at"], "2026-12-02T14:15:00+00:00")
+        self.assertEqual(reminder["due_at"], second_due.isoformat(timespec="seconds"))
 
     def test_private_plan_reminder_is_author_only_and_schedule_changes_are_versioned(self):
         from app import notifications

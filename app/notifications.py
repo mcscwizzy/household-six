@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
 
-from app.mutations import DomainError, Mutation, clean, row, statement
+from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 from app.permissions import allowed
 
 ADULT_ROLES = {"owner", "admin", "adult"}
@@ -167,6 +167,7 @@ def _serialize_reminder(record):
             "recurrence": record["recurrence"], "interval": record["interval_count"],
             "memberIds": json.loads(record["member_ids"]), "state": record["state"],
             "version": record["version"], "createdBy": record["created_by"],
+            "editable": record["source_key"] is None,
             "createdAt": record["created_at"]}
 
 
@@ -471,6 +472,101 @@ def create_reminder(database, actor, data):
         mutation.finish(identifier, 1)
         connection.commit()
     return 201, _serialize_reminder(record)
+
+
+def update_reminder(database, actor, reminder_id, data):
+    adult = actor["role"] in ADULT_ROLES
+    if adult:
+        _require(actor, "reminders.manage", "You are not allowed to edit household reminders.")
+    else:
+        _require(actor, "reminder.create.self", "This account cannot edit reminders.")
+    allowed_fields = {"mutationId", "expectedVersion", "title", "body", "category", "dueAt",
+                      "memberIds", "recurrence", "interval"}
+    if set(data) - allowed_fields:
+        raise DomainError(422, "Check the reminder fields and try again.")
+    expected = expected_version(data)
+    title = clean(data.get("title"), 120, required=True)
+    body = clean(data.get("body", ""), 700)
+    category = data.get("category")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        raise DomainError(422, "Choose an available reminder category.")
+    if not adult and category not in CHILD_CATEGORIES:
+        raise DomainError(403, "This account can only create personal routine reminders.")
+    due = _parse_time(data.get("dueAt"))
+    now = datetime.now(timezone.utc)
+    if due < now - timedelta(days=3650) or due > now + timedelta(days=3650):
+        raise DomainError(422, "Choose a reminder time within the supported ten-year range.")
+    recurrence = data.get("recurrence", "once")
+    if not isinstance(recurrence, str) or recurrence not in RECURRENCES:
+        raise DomainError(422, "Choose a supported reminder frequency.")
+    interval = data.get("interval", 1)
+    if type(interval) is not int or not 1 <= interval <= 52:
+        raise DomainError(422, "Reminder frequency interval must be from 1 to 52.")
+    if recurrence == "once" and interval != 1:
+        raise DomainError(422, "One-time reminders use an interval of one.")
+    requested_members = data.get("memberIds")
+    if requested_members is None:
+        if adult:
+            with database.connect() as connection:
+                requested_members = [record[0] for record in statement(connection, """SELECT id FROM users
+                    WHERE household_id=:household AND disabled_at IS NULL AND role!='display' ORDER BY id""",
+                    household=actor["household_id"]).all()]
+        else:
+            requested_members = [actor["id"]]
+    if not isinstance(requested_members, list) or len(requested_members) > MAX_RECIPIENTS or any(
+        not isinstance(member, str) or not member for member in requested_members
+    ):
+        raise DomainError(422, "Choose household members for this reminder.")
+    recipient_ids = sorted(set(requested_members))
+    if not recipient_ids:
+        raise DomainError(422, "Choose at least one household member.")
+    if not adult and recipient_ids != [actor["id"]]:
+        raise DomainError(403, "This account can only create reminders for itself.")
+
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        record = row(connection, """SELECT * FROM scheduled_reminders
+            WHERE id=:id AND household_id=:household""",
+            id=reminder_id, household=actor["household_id"])
+        if not record:
+            raise DomainError(404, "This reminder was not found.")
+        if not adult and record["created_by"] != actor["id"]:
+            raise DomainError(404, "This reminder was not found.")
+        if record["source_key"] is not None:
+            raise DomainError(409, "Edit this reminder from its household record.")
+        if record["state"] != "active":
+            raise DomainError(409, "This reminder is no longer active.")
+        mutation = Mutation(connection, actor, "reminder.update", data, reminder_id)
+        if mutation.replay_id:
+            replay = row(connection, """SELECT * FROM scheduled_reminders
+                WHERE id=:id AND household_id=:household""",
+                id=mutation.replay_id, household=actor["household_id"])
+            if not replay:
+                raise DomainError(409, "This reminder request could not be replayed.")
+            connection.commit()
+            return _serialize_reminder(replay)
+        if record["version"] != expected:
+            raise DomainError(409, "This reminder changed. Refresh and try again.")
+        eligible = {member[0] for member in statement(connection, """SELECT id FROM users
+            WHERE household_id=:household AND disabled_at IS NULL AND role!='display'""",
+            household=actor["household_id"]).all()}
+        if not set(recipient_ids).issubset(eligible):
+            raise DomainError(404, "A selected household member was not found.")
+        statement(connection, """UPDATE scheduled_reminders SET title=:title,body=:body,category=:category,
+            due_at=:due,recurrence=:recurrence,interval_count=:interval,member_ids=:members,
+            attempts=0,retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP
+            WHERE id=:id AND household_id=:household AND source_key IS NULL AND state='active' AND version=:version""",
+            title=title, body=body, category=category, due=_iso(due), recurrence=recurrence,
+            interval=interval, members=json.dumps(recipient_ids, separators=(",", ":")),
+            id=reminder_id, household=actor["household_id"], version=expected)
+        updated = row(connection, """SELECT * FROM scheduled_reminders
+            WHERE id=:id AND household_id=:household""",
+            id=reminder_id, household=actor["household_id"])
+        if not updated or updated["version"] != expected + 1:
+            raise DomainError(409, "This reminder changed. Refresh and try again.")
+        mutation.finish(reminder_id, expected + 1)
+        connection.commit()
+    return _serialize_reminder(updated)
 
 
 def load(database, actor, *, now=None):
