@@ -117,12 +117,25 @@ def update_wall_preferences(database, user, data):
 
 
 def _read_preferences(connection, household, member):
-    record = statement(connection, """SELECT visible_sections,version FROM dashboard_preferences
+    record = statement(connection, """SELECT visible_sections,section_order,version FROM dashboard_preferences
         WHERE household_id=:household AND member_id=:member""",
         household=household, member=member).mappings().first()
     if not record:
-        return {"visibleSections": TODAY_SECTIONS.copy(), "version": 0}
-    return {"visibleSections": json.loads(record["visible_sections"]), "version": record["version"]}
+        return {"visibleSections": TODAY_SECTIONS.copy(), "sectionOrder": TODAY_SECTIONS.copy(), "version": 0}
+    try:
+        order = json.loads(record["section_order"])
+    except (TypeError, json.JSONDecodeError):
+        order = TODAY_SECTIONS.copy()
+    if not _valid_section_order(order):
+        order = TODAY_SECTIONS.copy()
+    return {"visibleSections": json.loads(record["visible_sections"]),
+            "sectionOrder": order, "version": record["version"]}
+
+
+def _valid_section_order(order):
+    return (isinstance(order, list) and len(order) == len(TODAY_SECTIONS)
+            and all(isinstance(section, str) and section in TODAY_SECTIONS for section in order)
+            and len(order) == len(set(order)) and set(order) == set(TODAY_SECTIONS))
 
 
 def get_preferences(database, user):
@@ -135,14 +148,17 @@ def get_preferences(database, user):
 def update_preferences(database, user, data):
     if not allowed(user["role"], "dashboard.preferences.update.self"):
         raise DomainError(403, "This account cannot change Today dashboard preferences.")
-    if not isinstance(data, dict) or set(data) - {"visibleSections", "expectedVersion", "mutationId"}:
+    if not isinstance(data, dict) or set(data) - {"visibleSections", "sectionOrder", "expectedVersion", "mutationId"}:
         raise DomainError(422, "Check the Today dashboard preferences and try again.")
     visible = data.get("visibleSections")
+    section_order = data.get("sectionOrder")
     expected = data.get("expectedVersion")
     if (not isinstance(visible, list) or len(visible) > len(TODAY_SECTIONS)
             or any(not isinstance(section, str) or section not in TODAY_SECTIONS for section in visible)
             or len(visible) != len(set(visible))):
         raise DomainError(422, "Choose valid Today dashboard sections.")
+    if section_order is not None and not _valid_section_order(section_order):
+        raise DomainError(422, "Choose a valid Today dashboard section order.")
     if type(expected) is not int or expected < 0:
         raise DomainError(422, "Refresh the Today dashboard preferences and try again.")
     selected = [section for section in TODAY_SECTIONS if section in set(visible)]
@@ -154,22 +170,27 @@ def update_preferences(database, user, data):
             result = _read_preferences(connection, user["household_id"], user["id"])
             connection.commit()
             return result
-        existing = statement(connection, """SELECT version FROM dashboard_preferences
+        existing = statement(connection, """SELECT version,section_order FROM dashboard_preferences
             WHERE household_id=:household AND member_id=:member""",
             household=user["household_id"], member=user["id"]).mappings().first()
         current = existing["version"] if existing else 0
         if current != expected:
             raise DomainError(409, "Today dashboard preferences changed. Refresh and try again.")
+        if section_order is None:
+            section_order = _read_preferences(connection, user["household_id"], user["id"])["sectionOrder"]
         if existing:
             statement(connection, """UPDATE dashboard_preferences SET visible_sections=:visible,
+                section_order=:section_order,
                 version=version+1,updated_at=CURRENT_TIMESTAMP
                 WHERE household_id=:household AND member_id=:member AND version=:version""",
-                visible=encoded, household=user["household_id"], member=user["id"], version=expected)
+                visible=encoded, section_order=json.dumps(section_order, separators=(",", ":")),
+                household=user["household_id"], member=user["id"], version=expected)
         else:
             statement(connection, """INSERT INTO dashboard_preferences
-                (household_id,member_id,visible_sections,version)
-                VALUES(:household,:member,:visible,1)""",
-                household=user["household_id"], member=user["id"], visible=encoded)
+                (household_id,member_id,visible_sections,section_order,version)
+                VALUES(:household,:member,:visible,:section_order,1)""",
+                household=user["household_id"], member=user["id"], visible=encoded,
+                section_order=json.dumps(section_order, separators=(",", ":")))
         result = _read_preferences(connection, user["household_id"], user["id"])
         mutation.finish(user["id"], result["version"])
         connection.commit()

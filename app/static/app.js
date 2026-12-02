@@ -304,10 +304,20 @@ function offlineAccessSettings(){
   const status=trustedOfflineInfo?`<p class="item-detail">This personal device can unlock an encrypted household snapshot.</p><p class="item-detail">Expires ${esc(new Date(trustedOfflineInfo.expiresAt).toLocaleString())}.</p><button class="secondary" type="button" data-action="forget-offline">Forget encrypted offline data</button>`:`<p class="item-detail">Offline household records are off in this browser.</p>`;
   return `<section class="card form"><h2>Trusted-device offline access</h2>${status}<p class="item-detail">Opt in only on a personal device. The encrypted snapshot includes shopping lists, calendar events, chores, and planned meals for offline viewing. Financial records, emergency information, medical notes, private documents, photos, and recipes are never included. Your offline passphrase is kept only in memory while you enroll or unlock.</p><form id="offline-vault-form" class="form"><label class="checkbox-field"><input type="checkbox" name="personalDevice" required> This is my personal device, and I understand its browser storage can be read by someone with full access to an unlocked device.</label><label class="field">Offline passphrase<input type="password" name="passphrase" minlength="12" maxlength="200" autocomplete="new-password" required><span class="item-detail">Use at least 12 characters. You will need it each time you unlock.</span></label><label class="field">Confirm offline passphrase<input type="password" name="passphraseConfirm" minlength="12" maxlength="200" autocomplete="new-password" required></label><label class="field">Keep the snapshot for<select name="expiryDays"><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></label><button class="primary">Save offline access</button></form><p class="item-detail">Offline snapshots do not sign you into the server and cannot make changes. Server-side session revocation or account disabling takes effect in this browser when it reconnects.</p></section>`;
 }
+function updateTodayOrderButtons(list){
+  const rows=[...list.querySelectorAll('[data-today-order]')];
+  rows.forEach((row,index)=>{
+    for(const button of row.querySelectorAll('[data-today-move]')){
+      button.disabled=button.dataset.todayMove==='up'?index===0:index===rows.length-1;
+    }
+  });
+}
 function settingsView(){
   if(settingsLoading)return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1></div></div><section class="card" role="status">Loading current household settings…</section>`;
   if(settingsLoadFailed)return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1></div></div><section class="card"><p>Current settings could not be loaded, so edits are paused.</p><button class="secondary" type="button" data-settings-retry>Retry</button></section>`;
   const visible=new Set(dashboardPreferences?.visibleSections||TODAY_SECTIONS);
+  const sectionOrder=dashboardPreferences?.sectionOrder||TODAY_SECTIONS;
+  const todaySectionControls=`<ol class="today-section-order" aria-label="Today dashboard section order">${sectionOrder.map((id,index)=>{const label=TODAY_SECTION_OPTIONS.find(([key])=>key===id)?.[1]||id;return `<li data-today-order="${esc(id)}"><label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label><div class="today-order-actions"><button class="secondary" type="button" data-today-move="up" aria-label="Move ${esc(label)} up" ${index===0?'disabled':''}>↑</button><button class="secondary" type="button" data-today-move="down" aria-label="Move ${esc(label)} down" ${index===sectionOrder.length-1?'disabled':''}>↓</button></div></li>`}).join('')}</ol>`;
   const display=wallDisplayPreferences||{enabledWidgets:['appointments','chores','meals','announcements'],showClock:true,showCalendar:true,screensaverEnabled:true,displayStart:null,displayEnd:null,quietStart:null,quietEnd:null,version:0};
   const displayAdmin=['owner','admin','adult'].includes(me.role);
   const passwordForm=me.managedProfile?'':`<form id="password-form" class="form"><div class="section-head"><h2>Change password</h2></div><label class="field">Current password<input type="password" name="currentPassword" required autocomplete="current-password"></label><label class="field">New password<input type="password" name="newPassword" minlength="12" required autocomplete="new-password"></label><button class="primary">Update password</button></form>`;
@@ -323,7 +333,7 @@ function settingsView(){
     <fieldset class="form"><legend>Quiet hours</legend><div class="form-grid"><label class="field">Start<input type="time" name="quietStart" value="${esc(display.quietStart||'')}"></label><label class="field">End<input type="time" name="quietEnd" value="${esc(display.quietEnd||'')}"></label></div><p class="item-detail">Leave both blank for no quiet hours. Quiet hours show only the screensaver.</p></fieldset>
     <div class="actions"><button class="primary">Save display settings</button></div></form>`:'';
   const sessionsPanel=ownSessions?`<div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`:'';
-  return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details>${passwordForm}<button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div>${offlineAccessSettings()}<form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today. This preference is saved to your profile and follows you across devices.</p><fieldset class="form">${TODAY_SECTION_OPTIONS.map(([id,label])=>`<label class="checkbox-field"><input type="checkbox" name="visibleSections" value="${esc(id)}" ${visible.has(id)?'checked':''}> ${esc(label)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore all sections</button></div></form>${wallSettings}${sessionsPanel}`
+  return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details>${passwordForm}<button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div>${offlineAccessSettings()}<form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today and arrange them in the order you prefer. This preference is saved to your profile and follows you across devices.</p><fieldset class="form"><legend>Sections, from first to last</legend>${todaySectionControls}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore defaults</button></div></form>${wallSettings}${sessionsPanel}`
 }
 function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){renderAuth();return}
   if (screen === 'wall') {
@@ -1927,7 +1937,8 @@ app.addEventListener('submit', async event => {
   if (form.id === 'today-preferences-form') {
     const payload = { csrf, mutationId: crypto.randomUUID(),
       expectedVersion: dashboardPreferences?.version || 0,
-      visibleSections: new FormData(form).getAll('visibleSections') };
+      visibleSections: new FormData(form).getAll('visibleSections'),
+      sectionOrder: [...form.querySelectorAll('[data-today-order]')].map(row => row.dataset.todayOrder) };
     try {
       const response = await api('/api/dashboard/preferences', { method: 'PUT', body: JSON.stringify(payload) });
       const result = await response.json();
@@ -2427,7 +2438,24 @@ app.addEventListener('click', event => {
     const form = document.querySelector('#today-preferences-form');
     if (form) {
       for (const checkbox of form.querySelectorAll('[name="visibleSections"]')) checkbox.checked = true;
+      const list = form.querySelector('.today-section-order');
+      if (list) {
+        const rows = new Map([...list.querySelectorAll('[data-today-order]')]
+          .map(row => [row.dataset.todayOrder, row]));
+        for (const id of TODAY_SECTIONS) if (rows.has(id)) list.append(rows.get(id));
+        updateTodayOrderButtons(list);
+      }
       form.requestSubmit();
+    }
+    return;
+  }
+  if (action.todayMove) {
+    const row = event.target.closest('[data-today-order]');
+    const neighbor = action.todayMove === 'up' ? row?.previousElementSibling : row?.nextElementSibling;
+    if (row && neighbor) {
+      if (action.todayMove === 'up') neighbor.before(row);
+      else neighbor.after(row);
+      updateTodayOrderButtons(row.parentElement);
     }
     return;
   }

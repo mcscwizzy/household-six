@@ -534,16 +534,28 @@ for (const engine of engines) {
   await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
   await secondOwnerPage.getByText('This device', { exact: false }).waitFor();
   const todayPrefs = secondOwnerPage.locator('#today-preferences-form');
-  await todayPrefs.getByLabel('Upcoming events').uncheck();
+  await todayPrefs.getByRole('checkbox', { name: 'Upcoming events' }).uncheck();
+  const choresOrder = todayPrefs.locator('[data-today-order="chores"]');
+  for (let step = 0; step < 3; step++) {
+    await choresOrder.getByRole('button', { name: "Move Today's chores up" }).click();
+  }
   await todayPrefs.getByRole('button', { name: 'Save sections' }).click();
   await secondOwnerPage.getByText('Today dashboard sections saved.').waitFor();
   await secondOwnerPage.locator('.nav-item[data-nav=today]:visible').click();
+  await secondOwnerPage.getByRole('heading', { name: 'Today’s chores', exact: true }).waitFor();
+  const orderedHeadings = await secondOwnerPage.locator('.dashboard-columns > section h2').allTextContents();
+  assert.equal(orderedHeadings[0], 'Today’s chores', 'Today uses the saved member section order');
   await secondOwnerPage.getByRole('heading', { name: 'Upcoming events', exact: true }).waitFor({ state: 'detached' });
   await secondOwnerPage.locator('button[data-nav=more]:visible').click();
   await secondOwnerPage.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await secondOwnerPage.locator('button[data-nav=settings]:visible').click();
   await secondOwnerPage.locator('#today-preferences-form [data-restore-today]').click();
   await secondOwnerPage.getByText('Today dashboard sections saved.').waitFor();
+  const restoredTodayPrefs = await secondOwnerContext.request.get(`${baseURL}/api/dashboard/preferences`);
+  assert.equal(restoredTodayPrefs.status(), 200);
+  assert.deepEqual((await restoredTodayPrefs.json()).sectionOrder,
+    ['appointments', 'upcoming', 'meals', 'chores', 'overdue', 'unscheduled', 'maintenance', 'vehicles', 'shopping', 'rewards'],
+    'restore defaults persists the original supported order');
   await secondOwnerPage.getByText('This device', { exact: false }).waitFor();
   const wallSettings = secondOwnerPage.locator('#wall-display-preferences-form');
   await wallSettings.getByLabel('Appointments').uncheck();
@@ -684,8 +696,15 @@ for (const engine of engines) {
   await page.getByLabel('Reward name').fill(rewardName);
   await page.getByLabel('Point price').fill('5');
   await page.getByRole('button', { name: 'Save reward' }).click();
+  await page.getByText('Reward saved.').waitFor();
+  const ownerRewardRefresh = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/rewards' && response.request().method() === 'GET';
+  });
   await childPage.getByRole('button', { name: `Request reward ${rewardName}` }).click();
   await childPage.getByText('Reward requested.').waitFor();
+  assert.equal((await ownerRewardRefresh).status(), 200,
+    `${engine.name()} owner view should refresh reward requests after the household revision changes`);
   await page.getByRole('button', { name: `Approve reward ${rewardName}` }).click();
   await childPage.getByText('Your balance · 3 points').waitFor();
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-rewards.png`, fullPage: true });
@@ -870,6 +889,7 @@ for (const engine of engines) {
   await displayContext.close();
 
   await page.locator('button[data-nav=more]:visible').click();
+  await page.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await page.locator('button[data-nav=members]:visible').click();
   await memberCard.getByRole('button', { name: 'Reactivate account' }).click();
   await page.getByText('Account reactivated.').waitFor();
@@ -1406,8 +1426,12 @@ for (const engine of engines) {
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=wall]:visible').click();
   await page.getByRole('heading', { name: 'Family photos', exact: true }).waitFor();
-  await page.locator('.wall-photo-stage img').first().waitFor();
-  await page.waitForFunction(() => document.querySelector('.wall-photo-stage img')?.naturalWidth > 0);
+  const visibleWallPhoto = page.locator('.wall-photo-stage figure:not([hidden]) img');
+  await visibleWallPhoto.waitFor();
+  await page.waitForFunction(() => {
+    const image = document.querySelector('.wall-photo-stage figure:not([hidden]) img');
+    return image?.naturalWidth > 0;
+  });
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     for (const height of [900, 430]) {
       await page.setViewportSize({ width, height });

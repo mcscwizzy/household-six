@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+import json
 
 from app import dashboard, database
 from app.mutations import DomainError
@@ -35,19 +36,24 @@ class DashboardPreferencesTest(unittest.TestCase):
     def test_defaults_include_every_supported_section_without_preinserting_rows(self):
         preferences = dashboard.get_preferences(self.engine, self.actor())
         self.assertEqual(preferences["visibleSections"], dashboard.TODAY_SECTIONS)
+        self.assertEqual(preferences["sectionOrder"], dashboard.TODAY_SECTIONS)
         self.assertEqual(preferences["version"], 0)
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql(
                 "SELECT count(*) FROM dashboard_preferences").scalar_one(), 0)
 
     def test_update_is_versioned_and_member_scoped(self):
+        order = ["chores", "appointments", "upcoming", "meals", "overdue", "unscheduled",
+                 "maintenance", "vehicles", "shopping", "rewards"]
         owner = dashboard.update_preferences(self.engine, self.actor(), {
             "visibleSections": ["appointments", "chores", "shopping"], "expectedVersion": 0,
-            "mutationId": str(uuid.uuid4()),
+            "sectionOrder": order, "mutationId": str(uuid.uuid4()),
         })
         child = dashboard.get_preferences(self.engine, self.actor("child"))
-        self.assertEqual(owner, {"visibleSections": ["appointments", "chores", "shopping"], "version": 1})
+        self.assertEqual(owner, {"visibleSections": ["appointments", "chores", "shopping"],
+                                 "sectionOrder": order, "version": 1})
         self.assertEqual(child["visibleSections"], dashboard.TODAY_SECTIONS)
+        self.assertEqual(child["sectionOrder"], dashboard.TODAY_SECTIONS)
 
         with self.assertRaises(DomainError) as conflict:
             dashboard.update_preferences(self.engine, self.actor(), {
@@ -85,12 +91,100 @@ class DashboardPreferencesTest(unittest.TestCase):
             })
         self.assertEqual(foreign_target.exception.status, 422)
 
+    def test_section_order_must_be_a_complete_permutation(self):
+        invalid_orders = (
+            ["chores"],
+            [*dashboard.TODAY_SECTIONS[:-1], "chores"],
+            [*dashboard.TODAY_SECTIONS[:-1], "unknown"],
+            "chores",
+            [*dashboard.TODAY_SECTIONS[:-1], None],
+        )
+        for order in invalid_orders:
+            with self.subTest(order=order), self.assertRaises(DomainError) as rejected:
+                dashboard.update_preferences(self.engine, self.actor(), {
+                    "visibleSections": dashboard.TODAY_SECTIONS,
+                    "sectionOrder": order,
+                    "expectedVersion": 0,
+                    "mutationId": str(uuid.uuid4()),
+                })
+            self.assertEqual(rejected.exception.status, 422)
+
+    def test_visibility_update_from_older_client_preserves_saved_order(self):
+        order = ["chores", "appointments", "upcoming", "meals", "overdue", "unscheduled",
+                 "maintenance", "vehicles", "shopping", "rewards"]
+        dashboard.update_preferences(self.engine, self.actor(), {
+            "visibleSections": ["chores"], "sectionOrder": order,
+            "expectedVersion": 0, "mutationId": str(uuid.uuid4()),
+        })
+        saved = dashboard.update_preferences(self.engine, self.actor(), {
+            "visibleSections": ["chores", "shopping"],
+            "expectedVersion": 1, "mutationId": str(uuid.uuid4()),
+        })
+        self.assertEqual(saved["sectionOrder"], order)
+
+    def test_preference_change_advances_durable_household_revision(self):
+        with self.engine.connect() as connection:
+            before = connection.exec_driver_sql(
+                "SELECT COALESCE((SELECT revision FROM household_revisions WHERE household_id='home'),0)"
+            ).scalar_one()
+        dashboard.update_preferences(self.engine, self.actor(), {
+            "visibleSections": ["appointments", "chores"],
+            "sectionOrder": ["chores", "appointments", "upcoming", "meals", "overdue", "unscheduled",
+                             "maintenance", "vehicles", "shopping", "rewards"],
+            "expectedVersion": 0,
+            "mutationId": str(uuid.uuid4()),
+        })
+        with self.engine.connect() as connection:
+            after = connection.exec_driver_sql(
+                "SELECT revision FROM household_revisions WHERE household_id='home'"
+            ).scalar_one()
+        self.assertEqual(after, before + 1)
+
     def test_dashboard_response_includes_only_actor_preferences(self):
         dashboard.update_preferences(self.engine, self.actor("child"), {
             "visibleSections": ["meals"], "expectedVersion": 0, "mutationId": str(uuid.uuid4()),
         })
         result = dashboard.load(self.engine, self.actor("child"))
         self.assertEqual(result["preferences"]["visibleSections"], ["meals"])
+
+    def test_order_migration_preserves_existing_visibility_and_version(self):
+        from alembic import command, config
+
+        with tempfile.TemporaryDirectory(prefix="household-six-today-order-migration-") as temp:
+            path = Path(temp) / "legacy.sqlite3"
+            settings = config.Config()
+            settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+            engine = database.engine(path)
+            try:
+                with engine.connect() as connection:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    settings.attributes["connection"] = connection
+                    command.upgrade(settings, "043_calendar_subscriptions")
+                    connection.commit()
+                with engine.begin() as connection:
+                    connection.exec_driver_sql("INSERT INTO households(id,name) VALUES('home','Home')")
+                    connection.exec_driver_sql("""INSERT INTO users
+                        (id,household_id,username,password_hash,display_name,role)
+                        VALUES('owner','home','owner','unused','Owner','owner')""")
+                    connection.exec_driver_sql("""INSERT INTO dashboard_preferences
+                        (household_id,member_id,visible_sections,version)
+                        VALUES('home','owner','[\"shopping\",\"chores\"]',7)""")
+                with engine.connect() as connection:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    settings.attributes["connection"] = connection
+                    command.upgrade(settings, "head")
+                    connection.commit()
+                with engine.connect() as connection:
+                    migrated = connection.exec_driver_sql("""SELECT visible_sections,section_order,version
+                        FROM dashboard_preferences WHERE household_id='home' AND member_id='owner'""").mappings().one()
+                    versions = {row[0] for row in connection.exec_driver_sql(
+                        "SELECT version FROM schema_migrations").all()}
+                self.assertEqual(json.loads(migrated["visible_sections"]), ["shopping", "chores"])
+                self.assertEqual(json.loads(migrated["section_order"]), dashboard.TODAY_SECTIONS)
+                self.assertEqual(migrated["version"], 7)
+                self.assertIn(44, versions)
+            finally:
+                database.engine.cache_clear()
 
 
     def test_defaults_are_shared_by_household_and_do_not_preinsert_rows(self):

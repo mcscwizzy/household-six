@@ -111,6 +111,12 @@
 
 .dashboard-columns { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
 .dashboard-shopping { text-align:start; color:var(--ink); justify-content:space-between; }
+.today-section-order { list-style:none; display:grid; gap:8px; padding:0; margin:0; }
+.today-section-order > li { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; border:1px solid var(--line); border-radius:13px; background:var(--card); padding:6px 8px; }
+.today-section-order .checkbox-field { display:flex; align-items:center; gap:9px; flex:1; min-width:0; min-height:44px; overflow-wrap:anywhere; }
+.today-section-order input { width:20px; height:20px; flex:none; }
+.today-order-actions { display:flex; gap:6px; flex:none; }
+.today-order-actions button { min-width:44px; min-height:44px; padding:7px; }
 @media(min-width:965px) { .dashboard-columns { grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; } }
 
 .chore-card .check { min-width:44px; min-height:44px; }

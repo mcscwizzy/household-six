@@ -1466,14 +1466,19 @@ class RuntimeTest(unittest.TestCase):
             "maintenance", "vehicles", "shopping", "rewards",
         ]
         self.assertEqual(defaults["visibleSections"], all_sections)
+        self.assertEqual(defaults["sectionOrder"], all_sections)
         selection = ["appointments", "chores", "shopping"]
+        section_order = ["chores", "appointments", "upcoming", "meals", "overdue", "unscheduled",
+                         "maintenance", "vehicles", "shopping", "rewards"]
         status, saved = self.request(owner, "/api/dashboard/preferences", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": defaults["version"],
-            "visibleSections": selection,
+            "visibleSections": selection, "sectionOrder": section_order,
         }, method="PUT")
-        self.assertEqual((status, saved["visibleSections"], saved["version"]), (200, selection, 1))
-        self.assertEqual(self.request(owner, "/api/dashboard")[1]["preferences"]["visibleSections"], selection)
+        self.assertEqual((status, saved["visibleSections"], saved["sectionOrder"], saved["version"]),
+                         (200, selection, section_order, 1))
+        self.assertEqual(self.request(owner, "/api/dashboard")[1]["preferences"]["sectionOrder"], section_order)
         self.assertEqual(self.request(child, "/api/dashboard/preferences")[1]["visibleSections"], all_sections)
+        self.assertEqual(self.request(child, "/api/dashboard/preferences")[1]["sectionOrder"], all_sections)
         self.assertEqual(self.request(child, "/api/dashboard/preferences", {
             "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
             "expectedVersion": 0, "visibleSections": ["meals"],
