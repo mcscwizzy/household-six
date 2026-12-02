@@ -336,6 +336,34 @@ for (const engine of engines) {
   await page.getByLabel('Calendar name').fill(calendarName);
   await page.getByRole('button', { name: 'Create calendar' }).click();
   await page.locator('#calendar-collection').selectOption({ label: calendarName });
+  const subscriptionStatus = await page.request.get(`${baseURL}/api/calendar/subscriptions`);
+  if (subscriptionStatus.status() === 200) {
+    const feedName = `Read-only school feed ${engine.name()}`;
+    const secretUrl = `https://calendar.example/${engine.name()}.ics?secret=do-not-render-${engine.name()}`;
+    await page.getByLabel('Feed name').fill(feedName);
+    await page.getByLabel('Public HTTPS feed URL').fill(secretUrl);
+    await page.getByLabel('Add events to').selectOption({ label: calendarName });
+    await page.getByRole('button', { name: 'Add read-only feed' }).click();
+    await page.getByText(feedName, { exact: true }).waitFor();
+    assert.ok(!(await page.locator('body').innerText()).includes('do-not-render'),
+      `${engine.name()} saved feed URL must not be displayed`);
+    await page.locator('.calendar-subscriptions').screenshot({
+      path: `${artifactDir}/${engine.name()}-calendar-subscriptions.png`,
+    });
+    screenshots.push(`${engine.name()}-calendar-subscriptions.png`);
+    for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `${engine.name()} subscription panel overflow at ${width}px`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Remove feed' }).click();
+    await page.getByText(feedName, { exact: true }).waitFor({ state: 'detached' });
+  } else {
+    assert.equal(subscriptionStatus.status(), 404, 'disabled feed management stays hidden');
+    assert.equal(await page.locator('#calendar-subscription-form').count(), 0);
+  }
   await page.getByRole('button', { name: 'New event' }).click();
   const eventTitle = `Library visit ${engine.name()}`;
   await page.getByLabel('Event title').fill(eventTitle);
@@ -354,6 +382,12 @@ for (const engine of engines) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       `${engine.name()} calendar overflow at ${width}px`);
+    if (width >= 760) {
+      assert.ok(await page.evaluate(() => {
+        const main = document.querySelector('.main');
+        return main && main.getBoundingClientRect().top >= 64 && main.getBoundingClientRect().top <= 120;
+      }), `${engine.name()} desktop content should start below the top bar at ${width}px`);
+    }
   }
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-calendar-desktop.png`, fullPage: true });
   screenshots.push(`${engine.name()}-calendar-desktop.png`);

@@ -33,6 +33,10 @@ let shoppingMode = false;
 let editingShoppingItem = null;
 let loadSequence = 0;
 let calendarData = null;
+let calendarSubscriptionData = null;
+let calendarSubscriptionsEnabled = false;
+let calendarSubscriptionSaving = false;
+let calendarSubscriptionBusy = '';
 let dashboardData = null;
 let dashboardPreferences = null;
 let wallDisplayPreferences = null;
@@ -64,6 +68,7 @@ let renderedMarkup = null;
 let refreshTimer = null;
 let latestInteraction = 0;
 let queueReplay = null;
+let queueReplayRequested = false;
 let queueRetryTimer = null;
 let queueRetryAt = 0;
 let announcementData = null;
@@ -173,6 +178,10 @@ function resetPrivateViews() {
   rewardData = null;
   domainDraft = null;
   calendarData = null;
+  calendarSubscriptionData = null;
+  calendarSubscriptionsEnabled = false;
+  calendarSubscriptionSaving = false;
+  calendarSubscriptionBusy = '';
   dashboardData = null;
   calendarState = { anchor: null, view: 'month', member: '', category: '', calendarId: '' };
   calendarDraft = null;
@@ -211,6 +220,9 @@ function markFormClean(form) {
 }
 function formHasDraft(){
   if (['calendar-form', 'chore-form', 'reward-form', 'meal-form', 'recipe-form','inventory-form','announcement-form','habit-form','maintenance-form','vehicle-form','vehicle-service-form','budget-bill-form','budget-goal-form'].includes(screen) || document.querySelector('#calendar-import input')?.files?.length) return true;
+  const subscriptionForm = document.querySelector('#calendar-subscription-form');
+  if (screen === 'calendar' && subscriptionForm
+      && (document.activeElement?.closest('#calendar-subscription-form') || changedFromDefault(subscriptionForm))) return true;
   if (screen === 'devotional') {
     const devotionalForms = [...document.querySelectorAll('.devotional-form')];
     if (document.activeElement?.closest('.devotional-form') || devotionalForms.some(changedFromDefault)) return true;
@@ -329,7 +341,10 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
     : new Set();
   renderedScreen = screen;
   let content=screen==='today'?dashboardView(dashboardData, me.household, canCreateKind('task'),
-    entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'))
+    entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'), {
+      enabled: calendarSubscriptionsEnabled, subscriptions: calendarSubscriptionData?.subscriptions || [],
+      saving: calendarSubscriptionSaving, busyId: calendarSubscriptionBusy,
+    })
   :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving, {historySearch:choreHistorySearch,members})
   :screen==='chore-form'?choreForm(domainDraft, members, householdDate(me.timezone))
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData,members,domainSaving):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
@@ -731,6 +746,18 @@ async function loadData({ background = false } = {}) {
       items = [...dashboardData.chores, ...dashboardData.overdue, ...dashboardData.unscheduled];
     } else if (view === 'calendar') {
       calendarData = records[0];
+      calendarSubscriptionData = null;
+      calendarSubscriptionsEnabled = false;
+      if (['owner', 'admin', 'adult'].includes(me.role)) {
+        const subscriptionResponse = await api('/api/calendar/subscriptions');
+        if (!current()) return;
+        if (subscriptionResponse.status === 401) return expireLocalSession();
+        if (subscriptionResponse.status !== 404) {
+          if (!subscriptionResponse.ok) throw Error('Calendar subscription status could not be refreshed.');
+          calendarSubscriptionData = await subscriptionResponse.json();
+          calendarSubscriptionsEnabled = true;
+        }
+      }
       items = [];
     } else if (view === 'habits') {
       [habitsData] = records;
@@ -889,6 +916,46 @@ async function saveCalendar(path, method, fields) {
   }
 }
 
+async function changeCalendarSubscription(action, subscriptionId = '', fields = {}) {
+  if (calendarSubscriptionSaving || calendarSubscriptionBusy) return;
+  const memberId = me?.id;
+  const view = screen;
+  if (action === 'create') calendarSubscriptionSaving = true;
+  else calendarSubscriptionBusy = subscriptionId;
+  let path = '/api/calendar/subscriptions';
+  let method = 'POST';
+  let body = { ...fields, csrf };
+  if (action === 'sync') {
+    path += `/${encodeURIComponent(subscriptionId)}/sync`;
+    body = { csrf };
+  } else if (action === 'delete') {
+    path += `/${encodeURIComponent(subscriptionId)}`;
+    method = 'DELETE';
+    body = { csrf, mutationId: crypto.randomUUID() };
+  } else {
+    body.mutationId = crypto.randomUUID();
+  }
+  try {
+    const response = await api(path, { method, body: JSON.stringify(body) });
+    if (me?.id !== memberId || screen !== view) return;
+    if (response.status === 401) return expireLocalSession();
+    const data = response.status === 204 ? null : await response.json();
+    if (!response.ok) throw Error(data?.error || 'Calendar subscription could not be changed.');
+    message = action === 'create' ? 'Read-only calendar feed added.'
+      : action === 'delete' ? 'Calendar feed removed.'
+        : data?.status === 'error' ? 'Feed sync needs attention.' : 'Calendar feed synchronized.';
+    error = '';
+    await loadData();
+  } catch (err) {
+    if (me?.id !== memberId || screen !== view) return;
+    showFormError(err instanceof TypeError ? 'Reconnect to manage calendar subscriptions.' : err.message);
+  } finally {
+    calendarSubscriptionSaving = false;
+    calendarSubscriptionBusy = '';
+    if (screen === 'calendar') render();
+  }
+}
+
 function showFormError(text) {
   error = text;
   const main = document.querySelector('.main');
@@ -933,6 +1000,16 @@ app.addEventListener('click', event => {
       title, details, start, end, allDay, assignedTo: assignedTo || '', rule, timezone, category, calendarId, expectedVersion: version,
       exceptions: [...new Set([...exceptions, action.calendarSkip])],
     });
+    return;
+  }
+  if (action.calendarSubscriptionSync) {
+    void changeCalendarSubscription('sync', action.calendarSubscriptionSync);
+    return;
+  }
+  if (action.calendarSubscriptionDelete) {
+    if (window.confirm('Remove this feed and its imported events?')) {
+      void changeCalendarSubscription('delete', action.calendarSubscriptionDelete);
+    }
     return;
   }
   if ('calendarCancel' in action) {
@@ -1012,6 +1089,14 @@ app.addEventListener('submit', async event => {
   if (form.id === 'calendar-collection-form') {
     event.preventDefault();
     void saveCalendar('/api/calendars', 'POST', Object.fromEntries(new FormData(form)));
+    return;
+  }
+  if (form.id === 'calendar-subscription-form') {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form));
+    void changeCalendarSubscription('create', '', {
+      name: String(fields.name || ''), url: String(fields.url || ''), calendarId: String(fields.calendarId || ''),
+    });
     return;
   }
   if (form.id === 'calendar-import') {
@@ -2040,8 +2125,28 @@ app.addEventListener('click', event => {
 });
 
 function flushQueue() {
-  if (queueReplay || !me || !navigator.onLine) return queueReplay;
-  queueReplay = replayCompletions(me.householdId, me.id).catch(() => {}).finally(() => { queueReplay = null; });
+  if (!me || !navigator.onLine) return queueReplay;
+  if (queueReplay) {
+    queueReplayRequested = true;
+    return queueReplay;
+  }
+  const householdId = me.householdId;
+  const memberId = me.id;
+  queueReplayRequested = false;
+  queueReplay = (async () => {
+    do {
+      queueReplayRequested = false;
+      await replayCompletions(householdId, memberId);
+    } while (queueReplayRequested && navigator.onLine
+      && me?.id === memberId && me?.householdId === householdId);
+  })().catch(() => {}).finally(() => {
+    const replayAgain = queueReplayRequested;
+    queueReplayRequested = false;
+    queueReplay = null;
+    if (replayAgain && navigator.onLine && me?.id === memberId && me?.householdId === householdId) {
+      void flushQueue();
+    }
+  });
   return queueReplay;
 }
 

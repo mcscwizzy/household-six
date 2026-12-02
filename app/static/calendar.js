@@ -45,15 +45,63 @@ export function calendarEvent(event, canEdit, compact = false, day = event.occur
   const category = CALENDAR_CATEGORIES.find(([value]) => value === (event.category || 'general'))?.[1] || 'Other';
   const badge = event.category && event.category !== 'general'
     ? `<span class="calendar-event-category" aria-hidden="true">${h(category)}</span>` : '';
+  const readOnly = event.readOnly
+    ? '<span class="calendar-event-readonly">Read-only</span>' : '';
   const calendar = !compact && event.calendarName
     ? `<span class="calendar-event-calendar" style="--calendar-color:${h(event.calendarColor || '#78937D')}">${h(event.calendarName)}</span>` : '';
-  const text = `${badge}${calendar}<span class="calendar-event-title">${h(event.title)}</span>
+  const text = `${readOnly}${badge}${calendar}<span class="calendar-event-title">${h(event.title)}</span>
     ${compact ? '' : `<span class="item-detail">${h([clock, end && !event.allDay ? `to ${end}` : '', event.memberName].filter(Boolean).join(' '))}</span>
     ${event.details ? `<span class="item-detail">${h(event.details)}</span>` : ''}`}`;
   const style = `calendar-event calendar-color-${color}${compact ? ' calendar-event-compact' : ''}`;
-  return canEdit
+  return canEdit && !event.readOnly
     ? `<button type="button" class="${style}" data-calendar-edit="${h(event.id)}" data-calendar-occurrence="${h(event.occurrenceDate || firstDay)}">${text}</button>`
     : `<div class="${style}">${text}</div>`;
+}
+
+const SUBSCRIPTION_ERRORS = {
+  invalid_url: 'Feed address is invalid', unsafe_destination: 'Public destination rejected',
+  dns_error: 'Feed host could not be resolved', network_error: 'Could not reach feed',
+  redirect: 'Redirects are not followed', invalid_status: 'Feed returned an unsupported response',
+  too_large: 'Feed exceeds 512 KiB', invalid_response: 'Feed response could not be read',
+  parse_error: 'Feed data could not be read',
+};
+
+function subscriptionTimestamp(value) {
+  if (!value) return 'Not scheduled';
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? 'Unavailable' : date.toLocaleString();
+}
+
+function subscriptionPanel(state, canManage) {
+  if (!canManage || !state?.enabled) return '';
+  const feeds = state.subscriptions || [];
+  const cards = feeds.map(feed => {
+    const status = feed.status === 'synced' ? 'Up to date' : feed.status === 'pending'
+      ? 'Waiting for first sync' : 'Needs attention';
+    const safeError = SUBSCRIPTION_ERRORS[feed.safeErrorCode] || '';
+    const busy = state.busyId === feed.id;
+    return `<article class="calendar-subscription-item">
+      <div><strong>${h(feed.name)}</strong><span class="calendar-event-calendar" style="--calendar-color:#78937D">${h(feed.calendarName)}</span></div>
+      <p class="calendar-subscription-status" role="status">${h(status)}${safeError ? ` · ${h(safeError)}` : ''}</p>
+      <dl><div><dt>Last sync</dt><dd>${h(subscriptionTimestamp(feed.lastSyncAt))}</dd></div>
+        <div><dt>Next sync</dt><dd>${h(subscriptionTimestamp(feed.nextSyncAt))}</dd></div></dl>
+      <div class="actions"><button class="secondary" type="button" data-calendar-subscription-sync="${h(feed.id)}" ${busy ? 'disabled' : ''}>Sync now</button>
+        <button class="secondary danger" type="button" data-calendar-subscription-delete="${h(feed.id)}" ${busy ? 'disabled' : ''}>Remove feed</button></div>
+    </article>`;
+  }).join('');
+  return `<section class="card calendar-subscriptions" aria-labelledby="calendar-subscriptions-heading">
+    <h2 id="calendar-subscriptions-heading">Read-only calendar subscriptions</h2>
+    <p class="item-detail">Add a public HTTPS iCalendar feed. Imported events update from the feed and cannot be edited here. The saved URL stays private.</p>
+    <form id="calendar-subscription-form" class="form">
+      <label class="field">Feed name<input name="name" maxlength="80" autocomplete="off" required></label>
+      <label class="field">Public HTTPS feed URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/family.ics" required></label>
+      <label class="field">Add events to<select name="calendarId" required>
+        ${(state.calendars || []).map(calendar => `<option value="${h(calendar.id)}">${h(calendar.name)}</option>`).join('')}
+      </select></label>
+      <button class="secondary" ${state.saving ? 'disabled' : ''}>Add read-only feed</button>
+    </form>
+    ${cards ? `<div class="calendar-subscription-list">${cards}</div>` : '<p class="empty">No subscribed feeds yet.</p>'}
+  </section>`;
 }
 
 function byDay(events, day) {
@@ -63,7 +111,7 @@ function byDay(events, day) {
   });
 }
 
-export function calendarView(data, state, members, canEdit) {
+export function calendarView(data, state, members, canEdit, subscriptionState = null) {
   const { anchor, view, member, category, calendarId } = state;
   const { start, end } = rangeFor(state);
   const today = data?.today;
@@ -137,7 +185,8 @@ export function calendarView(data, state, members, canEdit) {
       <option value="#78937D">Sage</option><option value="#233C32">Forest</option><option value="#C69A5D">Gold</option>
       <option value="#54768C">Blue</option><option value="#9B6B72">Rose</option><option value="#7B6C9B">Violet</option>
     </select></label><button class="secondary">Create calendar</button>
-  </form></details>` : ''}`;
+  </form></details>` : ''}
+  ${subscriptionPanel({ ...subscriptionState, calendars: data?.calendars || [] }, canEdit)}`;
 }
 
 export function calendarForm(event, memberList, day, skippedDay, allDay, calendarList = [], selectedCalendar = '') {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { calendarForm, calendarView } from '../app/static/calendar.js';
+import { calendarEvent, calendarForm, calendarView } from '../app/static/calendar.js';
 
 const form = calendarForm(null, [], '2027-01-02', null, true);
 assert.match(form, /<label class="field">Category<select name="category">/,
@@ -31,5 +31,38 @@ assert.match(view, /Grandma&#39;s birthday/, 'category filtering retains matchin
 assert.doesNotMatch(view, /First day of school/, 'category filtering hides nonmatching events');
 assert.match(view, /Show calendar<select id="calendar-collection">/,
   'calendar view exposes a calendar filter');
+
+const subscriptionState = { enabled: true, subscriptions: [{
+  id: 'feed-1', name: 'School calendar', calendarId: 'school-calendar', calendarName: 'School',
+  status: 'error', safeErrorCode: 'unsafe_destination', lastSyncAt: '2026-12-02T15:00:00+00:00',
+  nextSyncAt: '2026-12-02T15:05:00+00:00',
+}] };
+const subscribedEvent = { id: 'source-event', title: 'School pickup', readOnly: true, allDay: true,
+  occurrenceStart: '2027-01-02', occurrenceEnd: '2027-01-03', occurrenceDate: '2027-01-02' };
+const subscribed = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [subscribedEvent] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true, subscriptionState);
+assert.match(subscribed, /Read-only calendar subscriptions/,
+  'adult calendar view offers the read-only subscription panel when enabled');
+assert.match(subscribed, /School calendar/);
+assert.match(subscribed, /Last sync/);
+assert.match(subscribed, /Next sync/);
+assert.match(subscribed, /Public destination rejected/,
+  'subscription errors use a fixed safe label');
+assert.match(subscribed, /data-calendar-subscription-sync="feed-1"/);
+assert.match(subscribed, /Read-only/);
+assert.doesNotMatch(subscribed, /data-calendar-edit="source-event"/,
+  'source-owned events have no edit action');
+assert.doesNotMatch(subscribed, /data-calendar-delete/,
+  'source-owned events have no delete action');
+assert.doesNotMatch(subscribed, /source_url|private-value|value="https:\/\//,
+  'saved source URLs are never rendered');
+const childCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [subscribedEvent] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], false, subscriptionState);
+assert.doesNotMatch(childCalendar, /Read-only calendar subscriptions|data-calendar-subscription-sync/,
+  'children do not see subscription management controls');
+const displayCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [subscribedEvent] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], false, subscriptionState);
+assert.doesNotMatch(displayCalendar, /Read-only calendar subscriptions|data-calendar-subscription-sync/,
+  'read-only display accounts do not see subscription management controls');
 
 console.log('Calendar category UI checks passed.');

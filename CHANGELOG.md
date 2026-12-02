@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Corrected the desktop navigation grid so the main screen begins below the top bar instead of after the full-height side rail. Added browser assertions at 768, 1024 and 1440 px.
+
+
+- Closed an offline replay race where an online-triggered replay could finish after a new queue entry arrived and leave it pending. Replay requests arriving during an active attempt now schedule a follow-up pass; the Chromium/WebKit queue flow and full browser suite pass.
+
+
+- Added an opt-in, read-only public HTTPS iCalendar subscription. Migration 043 stores household-scoped feed metadata and UID/recurrence mappings; adult routes reconcile feed events with a bounded DNS-pinned fetcher, and the calendar UI keeps subscription URLs private while showing safe status and retry information. Feed events are not editable. CalDAV, Google, Outlook and iCloud provider integrations remain incomplete.
+
 - Extended the adult-only manual budget comparison from six to twelve months. The report compares recorded income, bill payments, expenses and cash flow across calendar-year boundaries; planned active bills remain separate in the selected-month summary. Exact-cent totals are preserved, and Chromium/WebKit confirm all twelve periods render without overflow.
 
 - Added an adult-only twelve-month category trend view for the 24 highest-spending categories. It shows exact-cent monthly totals oldest-first, fills months without spending with zero, and is covered by service and Chromium/WebKit checks.

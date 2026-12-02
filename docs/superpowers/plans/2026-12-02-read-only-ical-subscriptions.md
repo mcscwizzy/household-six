@@ -49,7 +49,7 @@
 - [x] **Step 2: Run the focused tests** and confirm they fail because validation/fetch types are not implemented.
 - [x] **Step 3: Implement** URL validation, DNS pinning, certificate-checked HTTPS, no redirects, bounded reads and migration 043.
 - [x] **Step 4: Run focused fetch and migration tests**; verify the existing schema migration test still preserves the current 042 data and new revision 043.
-- [ ] **Step 5: Commit** the schema and safe transport boundary.
+- [x] **Step 5: Commit** the schema and safe transport boundary.
 
 ### Task 2: Durable feed reconciliation and read-only event ownership
 
@@ -69,7 +69,7 @@
 - [x] **Step 2: Run the focused tests** and confirm the expected missing API/schema behavior.
 - [x] **Step 3: Implement** the SQLite reconciliation and source-owned event guard.
 - [x] **Step 4: Run calendar subscription and reminder service tests**; verify each refresh is idempotent and manual events are unchanged.
-- [ ] **Step 5: Commit** the durable sync service.
+- [x] **Step 5: Commit** the durable sync service.
 
 ### Task 3: Adult API, default-off worker and runtime authorization
 
@@ -86,7 +86,7 @@
 - [x] **Step 2: Run the focused tests** and verify they fail on missing routes/worker behavior.
 - [x] **Step 3: Implement** the routes, explicit permission mapping, environment gate and graceful worker shutdown.
 - [x] **Step 4: Run focused live-Uvicorn tests** with a private-address fetch rejection and the service restart recovery tests.
-- [ ] **Step 5: Commit** the authenticated API and worker lifecycle.
+- [x] **Step 5: Commit** the authenticated API and worker lifecycle.
 
 ### Task 4: Calendar UI, documentation and release evidence
 
@@ -99,9 +99,9 @@
 - Render subscription events with a read-only indicator and no edit/delete action.
 - Document the public HTTPS-only host policy, limits, backoff, default-off setting, URL confidentiality, read-only semantics, and that CalDAV/Google/Outlook/iCloud remain provider-specific work requiring credentials.
 
-- [ ] **Step 1: Write failing UI/browser assertions** for adult visibility, child/display hiding, URL secrecy, sync status, read-only events and all required responsive widths.
-- [ ] **Step 2: Run view/browser tests** and confirm the UI elements are missing.
-- [ ] **Step 3: Implement** the calendar subscription panel and read-only event controls.
-- [ ] **Step 4: Run** focused view tests, full Chromium/WebKit E2E, `python3 -m unittest discover -s tests -v`, compileall and `git diff --check`.
+- [x] **Step 1: Write failing UI/browser assertions** for adult visibility, child/display hiding, URL secrecy, sync status, read-only events and all required responsive widths.
+- [x] **Step 2: Run view/browser tests** and confirm the UI elements are missing.
+- [x] **Step 3: Implement** the calendar subscription panel and read-only event controls.
+- [x] **Step 4: Run** focused view tests, full Chromium/WebKit E2E, `python3 -m unittest discover -s tests -v`, compileall and `git diff --check`.
 - [ ] **Step 5: Update docs with measured results, commit, push and verify the PR workflow.** Keep PR #1 unmerged, PR #2 draft, and do not deploy.
 
