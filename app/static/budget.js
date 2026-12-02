@@ -92,5 +92,9 @@ export function budgetView(data) {
         <label class="field">Add savings<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label><button class="secondary">Record deposit</button></form></article>`).join('') : '<p class="empty">No savings goals yet.</p>'}`, 'goals')}
     ${panel('12-month cash flow comparison', `<div class="budget-history">${(data?.history || []).map(month => `<article class="card"><strong>${h(month.month)}</strong>
       <div class="item-detail">Income ${dollars(month.incomeCents)} · Bills paid ${dollars(month.paidBillCents)} · Expenses ${dollars(month.expenseCents)}</div>
-      <div class="item-detail">Recorded surplus / deficit ${dollars(month.surplusCents)}</div></article>`).join('')}</div>`, 'history')}`;
+      <div class="item-detail">Recorded surplus / deficit ${dollars(month.surplusCents)}</div></article>`).join('')}</div>`, 'history')}
+    ${panel('12-month category trends', `${data?.categoryTrends?.length ? `<p class="item-detail">Top 24 categories by recorded expense total.</p>${data.categoryTrends.map(trend => `<article class="card budget-trend-card">
+      <div class="actions"><strong>${h(trend.category)}</strong><span class="badge">12-month total ${dollars(trend.totalCents)}</span></div>
+      <div class="budget-trend-periods">${trend.periods.map(period => `<div class="budget-trend-period"><span>${h(period.month)}</span><strong>${dollars(period.expenseCents)}</strong></div>`).join('')}</div>
+    </article>`).join('')}` : '<p class="empty">Category trends appear after you record expenses.</p>'}`, 'category-trends')}`;
 }

@@ -250,3 +250,7 @@ button:disabled { opacity:.65; cursor:default; }
 
 .property-history-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));align-items:end;gap:12px;margin-bottom:16px}
 .property-history-search .domain-row>strong{color:var(--forest)}
+.budget-trend-periods{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:6px;margin-top:12px}
+.budget-trend-period{min-width:0;display:grid;gap:3px;padding:8px;border-radius:10px;background:var(--paper)}
+.budget-trend-period span{color:var(--muted);font-size:12px}
+.budget-trend-period strong{font-size:13px}

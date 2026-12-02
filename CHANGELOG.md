@@ -4,6 +4,8 @@
 
 - Extended the adult-only manual budget comparison from six to twelve months. The report compares recorded income, bill payments, expenses and cash flow across calendar-year boundaries; planned active bills remain separate in the selected-month summary. Exact-cent totals are preserved, and Chromium/WebKit confirm all twelve periods render without overflow.
 
+- Added an adult-only twelve-month category trend view for the 24 highest-spending categories. It shows exact-cent monthly totals oldest-first, fills months without spending with zero, and is covered by service and Chromium/WebKit checks.
+
 - Stabilized the offline lost-response browser regression by waiting for the replay response and checking the captured server receipt. The complete Chromium/WebKit suite passed with 62 screenshots; CI run #36 passed all five jobs.
 
 - Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed. Chromium and WebKit cover the populated search at all seven required viewport widths.

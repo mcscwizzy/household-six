@@ -139,10 +139,29 @@ def load(database, user, month=None):
                 "surplusCents": current_summary["incomeCents"] - paid_bills - current_summary["expenseCents"]})
             year, month_number = map(int, cursor.split("-"))
             cursor = f"{year - (month_number == 1):04d}-{12 if month_number == 1 else month_number - 1:02d}"
+        history = list(reversed(history_periods))
+        trend_rows = statement(connection, """WITH top_categories AS (
+                SELECT category FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+                GROUP BY category ORDER BY SUM(amount_cents) DESC,lower(category),category LIMIT 24
+            )
+            SELECT substr(e.expense_on,1,7) AS month,e.category,SUM(e.amount_cents) AS expenseCents
+            FROM budget_expenses e WHERE e.household_id=:h AND e.expense_on>=:start AND e.expense_on<:end
+                AND e.category IN (SELECT category FROM top_categories)
+            GROUP BY substr(e.expense_on,1,7),e.category ORDER BY lower(e.category),e.category,month""",
+            h=user["household_id"], start=history[0]["month"] + "-01", end=_next_month(period) + "-01").mappings()
+        monthly_spending = {}
+        for record in trend_rows:
+            monthly_spending.setdefault(record["category"], {})[record["month"]] = record["expenseCents"]
+        category_trends = [{"category": category, "totalCents": sum(months.values()),
+                            "periods": [{"month": entry["month"], "expenseCents": months.get(entry["month"], 0)}
+                                        for entry in history]}
+                           for category, months in monthly_spending.items()]
+        category_trends.sort(key=lambda item: (-item["totalCents"], item["category"].casefold(), item["category"]))
         return {"month": period, "summary": summary, "income": income, "bills": bills,
                 "billPayments": payments, "expenses": expenses, "targets": targets, "goals": goals,
                 "categorySummaries": category_summaries,
-                "upcoming": upcoming, "history": list(reversed(history_periods))}
+                "categoryTrends": category_trends,
+                "upcoming": upcoming, "history": history}
 
 
 def _bill(connection, user, identifier, *, active=True):

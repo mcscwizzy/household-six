@@ -1114,6 +1114,23 @@ for (const engine of engines) {
   const currentCashFlow = await displayedPeriods.last().textContent();
   assert.match(currentCashFlow, /Bills paid/);
   assert.match(currentCashFlow, /Recorded surplus \/ deficit/);
+  const budgetTrends = page.locator('details[data-panel="budget-category-trends"]');
+  assert.equal((await budgetTrends.locator('summary').textContent()).trim(), '12-month category trends');
+  await budgetTrends.locator('summary').click();
+  const foodTrend = budgetTrends.locator('.budget-trend-card').filter({ hasText: 'Food' });
+  const foodPeriods = foodTrend.locator('.budget-trend-period');
+  assert.equal(await foodPeriods.count(), 12, `${engine.name()} budget category trend should display twelve months`);
+  assert.equal((await foodPeriods.first().locator('span').textContent()).trim(), expectedOldestMonth);
+  assert.equal((await foodPeriods.last().locator('span').textContent()).trim(), budgetMonth);
+  const expectedFoodAmount = await page.evaluate(async (month) => {
+    const response = await fetch(`/api/budget?month=${encodeURIComponent(month)}`);
+    const budget = await response.json();
+    const cents = budget.expenses.filter(expense => expense.category === 'Food')
+      .reduce((total, expense) => total + expense.amountCents, 0);
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cents / 100);
+  }, budgetMonth);
+  assert.ok((await foodPeriods.last().textContent()).includes(expectedFoodAmount),
+    `${engine.name()} Food trend should match recorded expenses (${expectedFoodAmount})`);
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

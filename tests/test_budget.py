@@ -87,6 +87,23 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual((result["summary"]["billCents"], result["summary"]["surplusCents"]), (95000, -95000),
                          "the selected-month summary should continue to show planned bill obligations")
 
+    def test_category_trends_show_exact_monthly_expenses_oldest_first(self):
+        self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(21, date="2025-02-02", category="Food", description="Groceries", amount="15.99"))
+        self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(22, date="2025-02-04", category="Food", description="Bread", amount="1.01"))
+        self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(23, date="2026-01-12", category="Utilities", description="Power", amount="80.25"))
+
+        trends = self.budget.load(self.engine, self.actor(), "2026-01")["categoryTrends"]
+
+        self.assertEqual([trend["category"] for trend in trends], ["Utilities", "Food"])
+        self.assertTrue(all(len(trend["periods"]) == 12 for trend in trends))
+        self.assertEqual((trends[0]["totalCents"], trends[0]["periods"][0]["month"],
+                          trends[0]["periods"][-1]["expenseCents"]), (8025, "2025-02", 8025))
+        self.assertEqual((trends[1]["totalCents"], trends[1]["periods"][0]["expenseCents"],
+                          trends[1]["periods"][-1]["month"]), (1700, 1700, "2026-01"))
+
     def test_bill_payment_advances_due_date_and_replays_once(self):
         bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
             self.mutation(6, title="Water", category="Utilities", amount="30.00",
