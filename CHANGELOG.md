@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. These scans are configured but have not run against this continuation commit yet.
+
 - Hardened offline chore and shopping completion synchronization. IndexedDB rows are household/member scoped and keep a stable operation UUID, expected version and minimal retry state. Authenticated startup/login recovers interrupted attempts; replay checks both `/api/me` identity fields, 401 waits for the same profile, transient failures stop after three tries, and conflicts remain reviewable until cancelled. The queue UI now refreshes on status changes. Chromium and WebKit cover scope isolation, cancellation, ambiguous committed-response replay, reload recovery, 401 reauthentication, stale conflicts and bounded retries.
 
 - Expanded Six with adult-only, deterministic inventory, home-maintenance, vehicle-service and household-schedule queries. The application runs household-scoped reads and returns bounded results; the model does not execute database queries. Added pending inventory-addition and maintenance-schedule proposals with strict server validation, editable fields, versioned explicit confirmation and reminder synchronization. A missing or ambiguous maintenance due date remains a clarification. No new migration was needed.
