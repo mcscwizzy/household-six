@@ -64,6 +64,29 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(result["goals"][0]["targetCents"], 100000)
         self.assertNotIn("allowance", result)
 
+    def test_budget_history_compares_twelve_months_across_year_boundary(self):
+        self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+            self.mutation(18, month="2025-02", source="Paycheck", amount="1250.05"))
+        self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(19, date="2025-02-14", category="Food", description="Groceries", amount="10.25"))
+        self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
+            self.mutation(20, title="Rent", category="Housing", amount="950.00",
+                          dueOn="2026-01-25", frequency="monthly"))
+
+        result = self.budget.load(self.engine, self.actor(), "2026-01")
+        history = result["history"]
+
+        self.assertEqual(len(history), 12)
+        self.assertEqual((history[0]["month"], history[-1]["month"]), ("2025-02", "2026-01"))
+        self.assertEqual((history[0]["incomeCents"], history[0]["expenseCents"], history[0]["surplusCents"]),
+                         (125005, 1025, 123980))
+        self.assertEqual((history[0]["paidBillCents"], history[-1]["paidBillCents"]), (0, 0),
+                         "comparison history should count only bill payments recorded in each period")
+        self.assertEqual(history[-1]["surplusCents"], 0,
+                         "an unpaid current bill belongs in the planned summary, not recorded cash flow")
+        self.assertEqual((result["summary"]["billCents"], result["summary"]["surplusCents"]), (95000, -95000),
+                         "the selected-month summary should continue to show planned bill obligations")
+
     def test_bill_payment_advances_due_date_and_replays_once(self):
         bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
             self.mutation(6, title="Water", category="Utilities", amount="30.00",

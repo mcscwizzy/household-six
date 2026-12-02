@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Extended the adult-only manual budget comparison from six to twelve months. The report compares recorded income, bill payments, expenses and cash flow across calendar-year boundaries; planned active bills remain separate in the selected-month summary. Exact-cent totals are preserved, and Chromium/WebKit confirm all twelve periods render without overflow.
+
 - Stabilized the offline lost-response browser regression by waiting for the replay response and checking the captured server receipt. The complete Chromium/WebKit suite passed with 62 screenshots; CI run #34 passed all five jobs.
 
 - Added adult-only inventory movement history search with date, item, location and use/restock filters plus stable bounded pagination. The existing recent 50-entry summary remains available, and no migration was needed. Chromium and WebKit cover the populated search at all seven required viewport widths.
@@ -103,7 +105,7 @@
 - Added account UI and service/HTTP coverage for invite creation, revocation and claim; managed profile creation; parent PIN setup, lockout and switching; and cleanup of sessions linked to disabled or reset adult accounts.
 - Added maintenance assets/schedules and completion history, inert editable home-maintenance templates, exact-cent costs, seasonal/recurring dates, household assignments, Today reminders and adult-only source-linked due notifications.
 - Added vehicle profiles for gasoline, diesel, hybrid and electric vehicles, odometer/service history, mileage and date intervals, registration dates, costs, Today reminders and adult-only registration/service notifications.
-- Added an adult-only manual budget with monthly income, recurring bills and payments, exact-cent expenses, category targets, savings goals, six-month comparisons and CSV export. Allowance remains separate.
+- Added an adult-only manual budget with monthly income, recurring bills and payments, exact-cent expenses, category targets, savings goals, twelve-month recorded cash-flow comparisons and CSV export. Allowance remains separate.
 - Added family and private user-authored devotional entries, editable reading-plan content at creation, per-member completion progress and private notes, family/private prayer requests with answered tracking, and optional daily plan reminders. No Bible translation is bundled.
 - Added migration 016 for devotional entries, plans, per-member progress, private notes and household prayer records. Added server role checks, household and creator visibility filters, mutation receipts, HTTP coverage, and responsive Chromium/WebKit flows.
 - Added adult-only emergency records for emergency/trusted contacts, utility shutoff instructions, procedures and household-provided allergy/medical information. Added validation, optimistic versions, mutation receipts and household scoping in migration 017; records are excluded from child/display routes and browser caches.

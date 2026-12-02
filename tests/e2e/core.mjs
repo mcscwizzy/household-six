@@ -1101,6 +1101,19 @@ for (const engine of engines) {
   ]);
   assert.match(csvDownload.suggestedFilename(), /household-budget\.csv/);
   assert.equal(await page.locator('#budget-month').inputValue(), budgetMonth);
+  const budgetHistory = page.locator('details[data-panel="budget-history"]');
+  assert.equal((await budgetHistory.locator('summary').textContent()).trim(), '12-month cash flow comparison');
+  await budgetHistory.locator('summary').click();
+  const displayedPeriods = budgetHistory.locator('.budget-history > article');
+  assert.equal(await displayedPeriods.count(), 12, `${engine.name()} budget view should display twelve comparison months`);
+  const oldestBudgetMonth = new Date(`${budgetMonth}-01T12:00:00`);
+  oldestBudgetMonth.setMonth(oldestBudgetMonth.getMonth() - 11);
+  const expectedOldestMonth = `${oldestBudgetMonth.getFullYear()}-${String(oldestBudgetMonth.getMonth() + 1).padStart(2, '0')}`;
+  assert.equal((await displayedPeriods.first().locator('strong').textContent()).trim(), expectedOldestMonth);
+  assert.equal((await displayedPeriods.last().locator('strong').textContent()).trim(), budgetMonth);
+  const currentCashFlow = await displayedPeriods.last().textContent();
+  assert.match(currentCashFlow, /Bills paid/);
+  assert.match(currentCashFlow, /Recorded surplus \/ deficit/);
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

@@ -90,7 +90,7 @@ export function budgetView(data) {
         <button class="secondary danger" type="button" data-budget-goal-archive="${h(goal.id)}">Archive</button></form>
       <form class="actions budget-form" data-budget-deposit="${h(goal.id)}"><input type="hidden" name="expectedVersion" value="${goal.version}">
         <label class="field">Add savings<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" required></label><button class="secondary">Record deposit</button></form></article>`).join('') : '<p class="empty">No savings goals yet.</p>'}`, 'goals')}
-    ${panel('Six-month comparison', `<div class="budget-history">${(data?.history || []).map(month => `<article class="card"><strong>${h(month.month)}</strong>
-      <div class="item-detail">Income ${dollars(month.incomeCents)} · Expenses ${dollars(month.expenseCents)}</div>
-      <div class="item-detail">Surplus / deficit ${dollars(month.surplusCents)}</div></article>`).join('')}</div>`, 'history')}`;
+    ${panel('12-month cash flow comparison', `<div class="budget-history">${(data?.history || []).map(month => `<article class="card"><strong>${h(month.month)}</strong>
+      <div class="item-detail">Income ${dollars(month.incomeCents)} · Bills paid ${dollars(month.paidBillCents)} · Expenses ${dollars(month.expenseCents)}</div>
+      <div class="item-detail">Recorded surplus / deficit ${dollars(month.surplusCents)}</div></article>`).join('')}</div>`, 'history')}`;
 }

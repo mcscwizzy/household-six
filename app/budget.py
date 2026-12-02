@@ -130,9 +130,13 @@ def load(database, user, month=None):
         upcoming = [bill for bill in bills if today <= validate_date(bill["dueOn"]) <= today + timedelta(days=30)]
         history_periods = []
         cursor = period
-        for _ in range(6):
+        for _ in range(12):
             current_summary = summary if cursor == period else _summary(connection, user, cursor)
-            history_periods.append({"month": cursor, **current_summary})
+            paid_bills = current_summary["paidBillCents"]
+            history_periods.append({"month": cursor,
+                "incomeCents": current_summary["incomeCents"], "paidBillCents": paid_bills,
+                "expenseCents": current_summary["expenseCents"],
+                "surplusCents": current_summary["incomeCents"] - paid_bills - current_summary["expenseCents"]})
             year, month_number = map(int, cursor.split("-"))
             cursor = f"{year - (month_number == 1):04d}-{12 if month_number == 1 else month_number - 1:02d}"
         return {"month": period, "summary": summary, "income": income, "bills": bills,
