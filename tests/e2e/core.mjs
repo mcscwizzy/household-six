@@ -915,6 +915,20 @@ for (const engine of engines) {
   await page.getByLabel('Notes').fill('Changed the filter.');
   await page.getByRole('button', { name: 'Save completion' }).click();
   await page.getByText('Maintenance completion saved.').waitFor();
+  const maintenanceHistoryApi = await page.request.get(`${baseURL}/api/maintenance/history?date_from=${localToday}&date_to=${localToday}&category=hvac&asset=${encodeURIComponent(`Upstairs furnace ${engine.name()}`)}`);
+  assert.equal(maintenanceHistoryApi.status(), 200, `${engine.name()} adult can query filtered maintenance history`);
+  const maintenanceHistoryData = await maintenanceHistoryApi.json();
+  assert.equal(maintenanceHistoryData.entries[0]?.costCents, 2400,
+    `${engine.name()} maintenance search returns the exact completion cost`);
+  const maintenanceHistoryForm = page.locator('#maintenance-history-search-form');
+  await maintenanceHistoryForm.getByLabel('From').fill(localToday);
+  await maintenanceHistoryForm.getByLabel('Through').fill(localToday);
+  await maintenanceHistoryForm.getByLabel('Category').selectOption('hvac');
+  await maintenanceHistoryForm.getByLabel('Asset').fill(`Upstairs furnace ${engine.name()}`);
+  await maintenanceHistoryForm.getByRole('button', { name: 'Search history' }).click();
+  await page.locator('.property-history-search').getByText(`Upstairs furnace ${engine.name()}`, { exact: true }).waitFor();
+  assert.equal(await page.locator('#maintenance-history-search-form ~ .list .domain-row').count(), 1,
+    `${engine.name()} maintenance filters should narrow to one completion`);
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const layout = await page.evaluate(() => {
@@ -994,6 +1008,15 @@ for (const engine of engines) {
     `${engine.name()} battery reminder date should use the adult-entered 12-month interval`);
   await vehicleCard.getByText('Service history (3)', { exact: true }).click();
   await vehicleCard.getByText('Battery inspection', { exact: true }).waitFor();
+  const vehicleHistoryForm = page.locator('#vehicle-history-search-form');
+  await vehicleHistoryForm.getByLabel('From').fill(localToday);
+  await vehicleHistoryForm.getByLabel('Through').fill(localToday);
+  await vehicleHistoryForm.getByLabel('Vehicle').selectOption(vehicleId);
+  await vehicleHistoryForm.getByLabel('Service name').fill('battery');
+  await vehicleHistoryForm.getByRole('button', { name: 'Search history' }).click();
+  await page.locator('.property-history-search').getByText('Battery inspection', { exact: true }).waitFor();
+  assert.equal(await page.locator('#vehicle-history-search-form ~ .list .domain-row').count(), 1,
+    `${engine.name()} vehicle filters should narrow to one service record`);
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

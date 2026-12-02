@@ -108,6 +108,113 @@ def _vehicle_payload(record):
     return value
 
 
+def _history_page_inputs(user, date_from, date_to, limit, cursor):
+    if user["role"] not in ADULT_ROLES:
+        raise DomainError(403, "Only household adults can search maintenance history.")
+    lower = _date(date_from, "history start") if date_from else None
+    upper = _date(date_to, "history end") if date_to else None
+    if lower and upper and lower > upper:
+        raise DomainError(422, "Choose a valid history date range.")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise DomainError(422, "Choose a history page size from 1 to 100.")
+    before_date = before_id = None
+    if cursor is not None:
+        if not isinstance(cursor, str) or ":" not in cursor:
+            raise DomainError(422, "Choose a valid history page cursor.")
+        before_date, before_id = cursor.split(":", 1)
+        before_date = _date(before_date, "history cursor")
+        try:
+            parsed_id = uuid.UUID(before_id)
+        except (ValueError, AttributeError, TypeError):
+            raise DomainError(422, "Choose a valid history page cursor.") from None
+        if str(parsed_id) != before_id.lower():
+            raise DomainError(422, "Choose a valid history page cursor.")
+        before_id = str(parsed_id)
+    return {"h": user["household_id"], "date_from": lower, "date_to": upper,
+            "before_date": before_date, "before_id": before_id, "limit": limit + 1}, limit
+
+
+def _history_page(connection, query, parameters, limit):
+    records = statement(connection, query, **parameters).mappings().all()
+    has_more = len(records) > limit
+    entries = [dict(record) for record in records[:limit]]
+    next_cursor = f"{entries[-1]['performedOn']}:{entries[-1]['id']}" if has_more and entries else None
+    return {"entries": entries, "nextCursor": next_cursor}
+
+
+def search_maintenance_history(database, user, *, date_from=None, date_to=None, category="", asset="",
+                               limit=50, cursor=None):
+    parameters, page_size = _history_page_inputs(user, date_from, date_to, limit, cursor)
+    if category:
+        category = clean(category, 40).lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", category):
+            raise DomainError(422, "Choose a valid maintenance category.")
+    if asset:
+        if not isinstance(asset, str):
+            raise DomainError(422, "Choose a valid maintenance asset.")
+        asset = clean(asset, 120)
+        if not asset:
+            raise DomainError(422, "Choose a valid maintenance asset.")
+    clauses = ["h.household_id=:h"]
+    if parameters["date_from"]:
+        clauses.append("h.performed_on>=:date_from")
+    if parameters["date_to"]:
+        clauses.append("h.performed_on<=:date_to")
+    if category:
+        clauses.append("a.category=:category")
+        parameters["category"] = category
+    if asset:
+        clauses.append("instr(lower(a.title),lower(:asset))>0")
+        parameters["asset"] = asset
+    if parameters["before_date"]:
+        clauses.append("(h.performed_on<:before_date OR (h.performed_on=:before_date AND h.id<:before_id))")
+    query = """SELECT h.id,h.schedule_id scheduleId,h.asset_id assetId,a.title assetTitle,a.category,
+        h.performed_on performedOn,h.cost_cents costCents,h.notes,h.performed_by performedBy,
+        u.display_name performedByName
+        FROM maintenance_history h
+        JOIN maintenance_assets a ON a.id=h.asset_id AND a.household_id=h.household_id
+        JOIN users u ON u.id=h.performed_by AND u.household_id=h.household_id
+        WHERE """ + " AND ".join(clauses) + " ORDER BY h.performed_on DESC,h.id DESC LIMIT :limit"
+    with database.connect() as connection:
+        return _history_page(connection, query, parameters, page_size)
+
+
+def search_vehicle_history(database, user, *, date_from=None, date_to=None, vehicle="", service_type="",
+                           limit=50, cursor=None):
+    parameters, page_size = _history_page_inputs(user, date_from, date_to, limit, cursor)
+    if vehicle:
+        if not isinstance(vehicle, str):
+            raise DomainError(422, "Choose a household vehicle.")
+        parameters["vehicle"] = vehicle
+    if service_type:
+        service_type = clean(service_type, 120)
+        if not service_type:
+            raise DomainError(422, "Enter a valid service name.")
+        parameters["service_type"] = service_type
+    clauses = ["s.household_id=:h"]
+    if parameters["date_from"]:
+        clauses.append("s.performed_on>=:date_from")
+    if parameters["date_to"]:
+        clauses.append("s.performed_on<=:date_to")
+    if vehicle:
+        clauses.append("s.vehicle_id=:vehicle")
+    if service_type:
+        clauses.append("instr(lower(s.service_type),lower(:service_type))>0")
+    if parameters["before_date"]:
+        clauses.append("(s.performed_on<:before_date OR (s.performed_on=:before_date AND s.id<:before_id))")
+    query = """SELECT s.id,s.vehicle_id vehicleId,s.service_type serviceType,s.performed_on performedOn,
+        s.odometer,s.due_on dueOn,s.due_odometer dueOdometer,s.interval_months intervalMonths,
+        s.interval_miles intervalMiles,s.cost_cents costCents,s.notes,
+        COALESCE(NULLIF(v.nickname,''),v.make || ' ' || v.model) vehicleName
+        FROM vehicle_services s JOIN vehicles v ON v.id=s.vehicle_id AND v.household_id=s.household_id
+        WHERE """ + " AND ".join(clauses) + " ORDER BY s.performed_on DESC,s.id DESC LIMIT :limit"
+    with database.connect() as connection:
+        if vehicle and not row(connection, "SELECT id FROM vehicles WHERE id=:id AND household_id=:h",
+                               id=vehicle, h=user["household_id"]):
+            raise DomainError(422, "Choose a household vehicle.")
+        return _history_page(connection, query, parameters, page_size)
+
+
 def load(database, user):
     household = user["household_id"]
     with database.connect() as connection:

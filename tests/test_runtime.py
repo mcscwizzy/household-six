@@ -1417,6 +1417,12 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual((status, saved["dueOn"]), (200, "2027-03-01"))
         self.assertEqual(self.request(owner, "/api/maintenance")[1]["history"][0]["costCents"], 2400)
+        status, maintenance_history = self.request(owner,
+            "/api/maintenance/history?date_from=2026-12-01&date_to=2026-12-01&category=hvac&asset=HVAC")
+        self.assertEqual(status, 200)
+        self.assertEqual([(entry["assetTitle"], entry["costCents"]) for entry in maintenance_history["entries"]],
+                         [("HVAC filter", 2400)])
+        self.assertEqual(self.request(child, "/api/maintenance/history")[0], 403)
 
         status, vehicle = self.request(owner, "/api/vehicles", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "make": "Toyota", "model": "Prius",
@@ -1430,7 +1436,14 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual((status, service["dueOdometer"]), (201, 33000))
         self.assertEqual(self.request(owner, "/api/dashboard")[1]["vehicleReminders"][0]["serviceType"], "Registration renewal")
+        status, service_history = self.request(owner,
+            f"/api/vehicles/history?date_from=2026-11-27&date_to=2026-11-27&vehicle={vehicle['id']}&service_type=tire")
+        self.assertEqual(status, 200)
+        self.assertEqual([(entry["serviceType"], entry["vehicleName"], entry["costCents"])
+                          for entry in service_history["entries"]], [("Tire rotation", "Blue car", 7500)])
+        self.assertEqual(self.request(owner, "/api/vehicles/history?vehicle=not-a-household-vehicle")[0], 422)
         self.assertEqual(self.request(child, "/api/vehicles")[0], 403)
+        self.assertEqual(self.request(child, "/api/vehicles/history")[0], 403)
 
     def test_household_session_listing_requires_account_management_scope(self):
         owner, child = self.client(), self.client()

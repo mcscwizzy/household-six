@@ -1194,11 +1194,31 @@ def maintenance_read(request: Request):
     return property_care.load(database.engine(DB_PATH), user)
 
 
+@app.get("/api/maintenance/history")
+def maintenance_history_read(request: Request, date_from: str | None = None, date_to: str | None = None,
+                             category: str = "", asset: str = "", limit: int = 50,
+                             cursor: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "maintenance.read")
+    return property_care.search_maintenance_history(database.engine(DB_PATH), user, date_from=date_from,
+        date_to=date_to, category=category, asset=asset, limit=limit, cursor=cursor)
+
+
 @app.get("/api/vehicles")
 def vehicles_read(request: Request):
     user = authorized(RequestContext(request))
     require_permission(user, "vehicles.read")
     return property_care.load(database.engine(DB_PATH), user)
+
+
+@app.get("/api/vehicles/history")
+def vehicle_history_read(request: Request, date_from: str | None = None, date_to: str | None = None,
+                         vehicle: str = "", service_type: str = "", limit: int = 50,
+                         cursor: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "vehicles.read")
+    return property_care.search_vehicle_history(database.engine(DB_PATH), user, date_from=date_from,
+        date_to=date_to, vehicle=vehicle, service_type=service_type, limit=limit, cursor=cursor)
 
 
 @app.get("/api/budget")

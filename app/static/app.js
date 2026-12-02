@@ -75,6 +75,8 @@ let invitationData = [];
 let invitationCode = '';
 let parentPinConfigured = false;
 let propertyCareData = null;
+let maintenanceHistorySearch = null;
+let vehicleHistorySearch = null;
 let budgetData = null;
 let budgetMonth = null;
 let devotionalData = null;
@@ -119,6 +121,8 @@ function resetPrivateViews() {
   invitationCode = '';
   parentPinConfigured = false;
   propertyCareData = null;
+  maintenanceHistorySearch = null;
+  vehicleHistorySearch = null;
   budgetData = null;
   budgetMonth = null;
   devotionalData = null;
@@ -333,7 +337,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='announcement-form'?announcementForm(domainDraft,members)
   :screen==='habits'?habitsView(habitsData)
   :screen==='habit-form'?habitForm(domainDraft, members, canCreateKind('reward'), me.id, habitsData?.date)
-  :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward'), householdDate(me.timezone)):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role))
+  :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward'), householdDate(me.timezone)):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role),maintenanceHistorySearch)
   :screen==='budget'?budgetView(budgetData)
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
   :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
@@ -342,7 +346,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='notifications'?notificationsView(notificationsData,me.role,members,me.id,reminderEditingId)
   :screen==='maintenance-form'?maintenanceForm(domainDraft,members,propertyCareData?.templates)
   :screen==='maintenance-complete-form'?maintenanceCompleteForm(domainDraft,householdDate(me.timezone))
-  :screen==='vehicles'?vehiclesView(propertyCareData,['owner','admin','adult'].includes(me.role))
+  :screen==='vehicles'?vehiclesView(propertyCareData,['owner','admin','adult'].includes(me.role),vehicleHistorySearch)
   :screen==='vehicle-form'?vehicleForm(domainDraft)
   :screen==='vehicle-service-form'?vehicleServiceForm(domainDraft?.vehicle,domainDraft?.service,domainDraft?.serviceKind)
   :screen.startsWith('new:')?formView(screen.slice(4)):'';
@@ -539,8 +543,71 @@ async function searchChoreHistory(filters, cursor = null, append = false) {
   }
 }
 
+async function searchPropertyCareHistory(kind, filters, cursor = null, append = false) {
+  const isMaintenance = kind === 'maintenance';
+  const targetScreen = isMaintenance ? 'maintenance' : 'vehicles';
+  const previous = isMaintenance ? maintenanceHistorySearch : vehicleHistorySearch;
+  if (!me || screen !== targetScreen || previous?.loading) return;
+  const memberId = me.id;
+  const query = new URLSearchParams({ limit: '50' });
+  for (const field of ['dateFrom', 'dateTo']) if (filters[field]) query.set(field === 'dateFrom' ? 'date_from' : 'date_to', filters[field]);
+  if (isMaintenance) {
+    if (filters.category) query.set('category', filters.category);
+    if (filters.asset) query.set('asset', filters.asset);
+  } else {
+    if (filters.vehicle) query.set('vehicle', filters.vehicle);
+    if (filters.serviceType) query.set('service_type', filters.serviceType);
+  }
+  if (cursor) query.set('cursor', cursor);
+  const state = { filters, entries: append ? previous?.entries || [] : [],
+    nextCursor: append ? previous?.nextCursor || null : null, loading: true };
+  if (isMaintenance) maintenanceHistorySearch = state;
+  else vehicleHistorySearch = state;
+  error = '';
+  render();
+  try {
+    const path = isMaintenance ? '/api/maintenance/history' : '/api/vehicles/history';
+    const response = await api(`${path}?${query}`);
+    if (response.status === 401) return expireLocalSession();
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'History could not be loaded.');
+    if (!me || me.id !== memberId || screen !== targetScreen) return;
+    const entries = append && previous ? [...previous.entries, ...data.entries] : data.entries;
+    const result = { filters, entries, nextCursor: data.nextCursor, loading: false };
+    if (isMaintenance) maintenanceHistorySearch = result;
+    else vehicleHistorySearch = result;
+    render();
+  } catch (err) {
+    if (!me || me.id !== memberId || screen !== targetScreen) return;
+    const result = { filters, entries: append ? previous?.entries || [] : [],
+      nextCursor: append ? previous?.nextCursor || null : null, loading: false };
+    if (isMaintenance) maintenanceHistorySearch = result;
+    else vehicleHistorySearch = result;
+    error = err.message || 'History could not be loaded.';
+    render();
+  }
+}
+
 app.addEventListener('submit', event => {
   const form = event.target;
+  if (form.id === 'maintenance-history-search-form') {
+    event.preventDefault();
+    const fields = new FormData(form);
+    void searchPropertyCareHistory('maintenance', {
+      dateFrom: String(fields.get('dateFrom') || ''), dateTo: String(fields.get('dateTo') || ''),
+      category: String(fields.get('category') || ''), asset: String(fields.get('asset') || ''),
+    });
+    return;
+  }
+  if (form.id === 'vehicle-history-search-form') {
+    event.preventDefault();
+    const fields = new FormData(form);
+    void searchPropertyCareHistory('vehicles', {
+      dateFrom: String(fields.get('dateFrom') || ''), dateTo: String(fields.get('dateTo') || ''),
+      vehicle: String(fields.get('vehicle') || ''), serviceType: String(fields.get('serviceType') || ''),
+    });
+    return;
+  }
   if (form.id !== 'chore-history-search-form') return;
   event.preventDefault();
   const fields = new FormData(form);
@@ -935,6 +1002,8 @@ async function saveDomain(path, method, fields, success, destination = screen) {
     if (response.status === 401) return expireLocalSession();
     const result = response.status === 204 ? null : await response.json();
     if (!response.ok) throw Error(result.error || 'The change could not be saved.');
+    if (path.startsWith('/api/maintenance')) maintenanceHistorySearch = null;
+    if (path.startsWith('/api/vehicles')) vehicleHistorySearch = null;
     screen = destination;
     domainDraft = null;
     const successMessage = typeof success === 'function' ? success(result) : success;
@@ -2174,6 +2243,14 @@ app.addEventListener('click',async e=>{const nav=e.target.closest('[data-nav]'),
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;
   if (!action || !me) return;
+  if (screen === 'maintenance' && action.maintenanceHistoryMore) {
+    void searchPropertyCareHistory('maintenance', maintenanceHistorySearch?.filters || {}, action.maintenanceHistoryMore, true);
+    return;
+  }
+  if (screen === 'vehicles' && action.vehicleHistoryMore) {
+    void searchPropertyCareHistory('vehicles', vehicleHistorySearch?.filters || {}, action.vehicleHistoryMore, true);
+    return;
+  }
   if (action.restoreToday !== undefined) {
     const form = document.querySelector('#today-preferences-form');
     if (form) {

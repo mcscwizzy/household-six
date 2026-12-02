@@ -245,6 +245,75 @@ class PropertyCareTest(unittest.TestCase):
                 (f"vehicle.%:{vehicle['id']}%",)).scalar_one()
         self.assertEqual(active, 0)
 
+    def test_maintenance_history_search_filters_and_paginates_scoped_records(self):
+        search = getattr(self.care, "search_maintenance_history", None)
+        self.assertTrue(callable(search), "maintenance needs a bounded history-search query")
+        records = []
+        for suffix, title, category, asset, performed in (
+                (41, "Replace upstairs filter", "hvac", "Upstairs HVAC", "2026-12-01"),
+                (42, "Test smoke alarm", "safety", "Hall smoke alarm", "2026-11-30"),
+                (43, "Replace downstairs filter", "hvac", "Downstairs HVAC", "2026-11-29")):
+            schedule = self.care.write(self.engine, self.actor(), "maintenance.create", None,
+                self.mutation(suffix, title=title, category=category, assetTitle=asset,
+                              dueOn=performed, frequency="once", intervalCount=1, estimatedCostCents=0))[1]
+            records.append(self.care.write(self.engine, self.actor(), "maintenance.complete", schedule["id"],
+                self.mutation(suffix + 100, expectedVersion=1, performedOn=performed,
+                              costCents=suffix, notes=f"completed-{suffix}"))[1])
+
+        filtered = search(self.engine, self.actor(), date_from="2026-11-29", date_to="2026-12-01",
+                          category="hvac", asset="UPSTAIRS", limit=5)
+        first = search(self.engine, self.actor(), limit=1)
+        second = search(self.engine, self.actor(), limit=1, cursor=first["nextCursor"])
+        other_household = search(self.engine, self.actor("foreign"))
+
+        self.assertEqual([(entry["assetTitle"], entry["performedOn"]) for entry in filtered["entries"]],
+                         [("Upstairs HVAC", "2026-12-01")])
+        self.assertIsNotNone(first["nextCursor"])
+        self.assertNotEqual(first["entries"][0]["id"], second["entries"][0]["id"])
+        self.assertEqual(other_household["entries"], [])
+        with self.assertRaises(self.care.DomainError) as child_denied:
+            search(self.engine, self.actor("child"))
+        self.assertEqual(child_denied.exception.status, 403)
+        with self.assertRaises(self.care.DomainError) as bad_range:
+            search(self.engine, self.actor(), date_from="2026-12-02", date_to="2026-12-01")
+        self.assertEqual(bad_range.exception.status, 422)
+
+    def test_vehicle_history_search_filters_and_paginates_scoped_services(self):
+        search = getattr(self.care, "search_vehicle_history", None)
+        self.assertTrue(callable(search), "vehicle service records need a bounded history-search query")
+        first_vehicle = self.care.write(self.engine, self.actor(), "vehicle.create", None,
+            self.mutation(51, make="Toyota", model="Prius", year=2022, fuel="hybrid", odometer=20000,
+                          nickname="Blue car"))[1]
+        second_vehicle = self.care.write(self.engine, self.actor(), "vehicle.create", None,
+            self.mutation(52, make="Honda", model="Civic", year=2019, fuel="gasoline", odometer=30000,
+                          nickname="Red car"))[1]
+        services = []
+        for suffix, vehicle, name, performed, odometer in (
+                (53, first_vehicle, "Oil change", "2026-12-01", 20000),
+                (54, first_vehicle, "Tire rotation", "2026-11-30", 21000),
+                (55, second_vehicle, "Oil change", "2026-11-29", 30000)):
+            services.append(self.care.write(self.engine, self.actor(), "vehicle.service.create", None,
+                self.mutation(suffix, vehicleId=vehicle["id"], serviceType=name, performedOn=performed,
+                              odometer=odometer, costCents=suffix))[1])
+
+        filtered = search(self.engine, self.actor(), vehicle=first_vehicle["id"], service_type="TIRE",
+                          date_from="2026-11-29", date_to="2026-12-01", limit=5)
+        first_page = search(self.engine, self.actor(), limit=1)
+        second_page = search(self.engine, self.actor(), limit=1, cursor=first_page["nextCursor"])
+        other_household = search(self.engine, self.actor("foreign"))
+
+        self.assertEqual([(entry["serviceType"], entry["performedOn"]) for entry in filtered["entries"]],
+                         [("Tire rotation", "2026-11-30")])
+        self.assertIsNotNone(first_page["nextCursor"])
+        self.assertNotEqual(first_page["entries"][0]["id"], second_page["entries"][0]["id"])
+        self.assertEqual(other_household["entries"], [])
+        with self.assertRaises(self.care.DomainError) as child_denied:
+            search(self.engine, self.actor("child"))
+        self.assertEqual(child_denied.exception.status, 403)
+        with self.assertRaises(self.care.DomainError) as foreign_vehicle:
+            search(self.engine, self.actor(), vehicle="foreign-vehicle")
+        self.assertEqual(foreign_vehicle.exception.status, 422)
+
 
 if __name__ == "__main__":
     unittest.main()
