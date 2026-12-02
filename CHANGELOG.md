@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hardened the chore checklist browser regression: each step now waits for its successful server response and checked UI state before the child submits the chore. Fresh disposable Chromium and WebKit core journeys pass; the application behavior did not change.
+
 - Added authenticated inline PDF previews for household-visible documents. Preview files keep the existing per-record household and adult checks, are served with no-store headers inside a script-disabled same-origin sandbox, and only the PDF preview route permits same-origin framing. Chromium and WebKit cover household access, adult-only medical PDFs, response headers and responsive document screens. Their headless runs do not render PDF pages; physical iPhone/iPad viewer behavior remains unverified.
 
 - Added versioned per-member Today dashboard section ordering. Accessible up/down controls reorder the full allowlisted set, preferences persist across devices, and the responsive dashboard follows the saved order. Migration 044 preserves existing visibility and version data; HTTP and Chromium/WebKit tests cover validation, migration, save/reload, defaults and role scope.

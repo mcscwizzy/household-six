@@ -676,8 +676,20 @@ for (const engine of engines) {
   await childPage.getByRole('button', { name: 'Sign in' }).click();
   await childPage.locator('.nav-item[data-nav=tasks]:visible').click();
   assert.equal(await childPage.locator('[data-chore-order-mode]').count(), 0, 'children cannot edit household routine order');
+  const lunchStepResponse = childPage.waitForResponse(response =>
+    /\/api\/chores\/[^/]+\/steps\/toggle$/.test(new URL(response.url()).pathname)
+      && response.request().method() === 'POST');
   await childPage.getByRole('button', { name: 'Complete Pack lunch' }).click();
+  assert.equal((await lunchStepResponse).status(), 200, `${engine.name()} first checklist step should save`);
+  await childPage.getByRole('button', { name: 'Complete Pack lunch' }).waitFor({ state: 'detached' });
+  await childPage.getByRole('button', { name: 'Mark Pack lunch incomplete' }).waitFor();
+  const bottleStepResponse = childPage.waitForResponse(response =>
+    /\/api\/chores\/[^/]+\/steps\/toggle$/.test(new URL(response.url()).pathname)
+      && response.request().method() === 'POST');
   await childPage.getByRole('button', { name: 'Complete Fill water bottle' }).click();
+  assert.equal((await bottleStepResponse).status(), 200, `${engine.name()} second checklist step should save`);
+  await childPage.getByRole('button', { name: 'Mark Fill water bottle incomplete' }).waitFor();
+  await childPage.getByRole('button', { name: `Check off ${choreName}` }).waitFor();
   await childPage.getByRole('button', { name: `Check off ${choreName}` }).click();
   await childPage.getByText('Sent for approval.').waitFor();
   await page.getByRole('button', { name: `Approve chore ${choreName}` }).click();
