@@ -1112,6 +1112,15 @@ app.addEventListener('submit', async event => {
           unit: source.get(`ingredientUnit_${index}`), category: source.get(`ingredientCategory_${index}`),
         }] : []),
       };
+    } else if (kind === 'meal') {
+      data = { title: source.get('mealTitle'), date: source.get('mealDate'), slot: source.get('mealSlot'),
+        recipeId: source.get('mealRecipeId'), servings: Number(source.get('mealServings')),
+        details: source.get('mealDetails') };
+    } else if (kind === 'inventory') {
+      data = { title: source.get('inventoryTitle'), location: source.get('inventoryLocation'),
+        quantity: source.get('inventoryQuantity'), unit: source.get('inventoryUnit'),
+        threshold: source.get('inventoryThreshold'), expiresOn: source.get('inventoryExpiresOn'),
+        barcode: source.get('inventoryBarcode'), details: source.get('inventoryDetails') };
     }
     if (!data) return;
     void saveDomain(`/api/six/${encodeURIComponent(jobId)}/proposal`, 'POST', {

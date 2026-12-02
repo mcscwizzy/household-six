@@ -5,7 +5,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from app import assistant, calendar_service, database, meals
+from app import assistant, calendar_service, database, inventory, meals
 from app.mutations import DomainError, statement
 
 
@@ -98,6 +98,41 @@ class AssistantProposalEditTest(unittest.TestCase):
         recipes = meals.recipes(self.engine, self.owner)["recipes"]
         self.assertEqual(saved["state"], "applied")
         self.assertEqual(recipes[0]["ingredients"][0]["quantity"], "")
+
+    def test_meal_and_inventory_proposals_can_be_edited_before_confirmation(self):
+        meal_id, inventory_id = str(uuid.uuid4()), str(uuid.uuid4())
+        proposals = {
+            meal_id: {"kind": "meal", "data": {"title": "Soup", "date": "2035-04-05", "slot": "dinner",
+                                                "recipeId": "", "servings": 2, "details": ""}},
+            inventory_id: {"kind": "inventory", "data": {"title": "Rice", "details": "", "location": "pantry",
+                                                           "quantity": "2", "unit": "bags", "threshold": "1",
+                                                           "expiresOn": "", "barcode": ""}},
+        }
+        with self.engine.begin() as connection:
+            for proposal_id, result in proposals.items():
+                statement(connection, """INSERT INTO assistant_jobs
+                    (id,household_id,actor_id,kind,state,result,expires_at)
+                    VALUES(:id,'home','owner',:kind,'proposal',:result,datetime('now','+1 day'))""",
+                          id=proposal_id, kind=result["kind"], result=json.dumps(result))
+
+        updates = {
+            meal_id: {"kind": "meal", "data": {**proposals[meal_id]["data"], "title": "Soup night",
+                                                  "date": "2035-04-06"}},
+            inventory_id: {"kind": "inventory", "data": {**proposals[inventory_id]["data"],
+                                                             "title": "Brown rice", "quantity": "3"}},
+        }
+        for proposal_id, proposal in updates.items():
+            _, edited, _ = assistant.write(self.engine, self.owner, "six.proposal.update", proposal_id,
+                                           self.mutation(expectedVersion=1, proposal=proposal))
+            self.assertEqual((edited["state"], edited["version"]), ("proposal", 2))
+            _, saved, _ = assistant.write(self.engine, self.owner, "six.decision", proposal_id,
+                                          self.mutation(expectedVersion=2, confirm=True))
+            self.assertEqual(saved["state"], "applied")
+
+        self.assertEqual([meal["title"] for meal in meals.plan(self.engine, self.owner, "2035-04-06")["meals"]],
+                         ["Soup night"])
+        self.assertEqual(inventory.load(self.engine, self.owner, "")["items"][0]["title"], "Brown rice")
+        self.assertEqual(inventory.load(self.engine, self.owner, "")["items"][0]["quantity"], "3")
 
 
 if __name__ == "__main__":

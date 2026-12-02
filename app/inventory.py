@@ -118,6 +118,13 @@ def save(connection, user, operation, target, data):
     return entity, version
 
 
+def apply_proposal(connection, user, data):
+    """Apply a validated Six inventory proposal inside the caller's transaction."""
+    entity, version = save(connection, user, "inventory.create", None, data)
+    notifications.sync_inventory_reminders(connection, user, exposed(find(connection, user["household_id"], entity), user))
+    return entity, version
+
+
 def write(database, user, operation, target, data):
     if user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can change inventory.")

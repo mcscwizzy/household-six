@@ -15,6 +15,9 @@ function preview(result) {
   const fields = result.data;
   if (!fields) return '';
   if (result.kind === 'grocery') return `<ul>${fields.items.map(item => `<li>${h(item.title)} ${h(item.quantity)}</li>`).join('')}</ul>`;
+  if (result.kind === 'meal') return `<h3>${h(fields.title)}</h3><p>${h(fields.date)} · ${h(fields.slot)} · ${h(fields.servings)} servings</p>`;
+  if (result.kind === 'inventory') return `<h3>${h(fields.title)}</h3><p>${h(fields.location)} · ${h(fields.quantity)} ${h(fields.unit)}</p>
+    ${fields.expiresOn ? `<p>Expires ${h(fields.expiresOn)}</p>` : ''}`;
   if (result.kind === 'calendar' && Array.isArray(fields.events)) return `<ul>${fields.events.map(item =>
     `<li><strong>${h(item.title)}</strong> · ${item.allDay ? `All day · ${h(item.start)}`
       : `${h(item.start)}${item.end ? `–${h(item.end)}` : ''}`}</li>`).join('')}</ul>`;
@@ -41,7 +44,7 @@ function select(name, label, value, options) {
 function proposalEditor(job, members, saving) {
   const kind = job.result?.kind;
   const data = job.result?.data;
-  if (!data || !['grocery', 'calendar', 'chore', 'recipe'].includes(kind)) return '';
+  if (!data || !['grocery', 'calendar', 'chore', 'recipe', 'meal', 'inventory'].includes(kind)) return '';
   const controls = [];
   if (kind === 'grocery') {
     (data.items || []).forEach((item, index) => controls.push(`<fieldset class="six-edit-item">
@@ -98,6 +101,26 @@ function proposalEditor(job, members, saving) {
         ${input(`ingredientCategory_${index}`, 'Category', item.category, 'text', 'maxlength="60"')}
       </fieldset>`).join('')}
     </fieldset>`);
+  } else if (kind === 'meal') {
+    controls.push(`<fieldset class="six-edit-item"><legend>Planned meal</legend>
+      ${input('mealTitle', 'Meal', data.title, 'text', 'maxlength="120" required')}
+      ${input('mealDate', 'Date', data.date, 'date', 'required')}
+      ${select('mealSlot', 'Meal slot', data.slot || 'dinner', [['breakfast', 'Breakfast'], ['lunch', 'Lunch'], ['dinner', 'Dinner'], ['snack', 'Snack']])}
+      ${input('mealServings', 'Servings', data.servings, 'number', 'min="1" max="1000" step="1" required')}
+      ${textarea('mealDetails', 'Notes', data.details, 'maxlength="1000"')}
+      <input type="hidden" name="mealRecipeId" value="${h(data.recipeId || '')}">
+    </fieldset>`);
+  } else if (kind === 'inventory') {
+    controls.push(`<fieldset class="six-edit-item"><legend>Inventory item</legend>
+      ${input('inventoryTitle', 'Item', data.title, 'text', 'maxlength="120" required')}
+      ${select('inventoryLocation', 'Location', data.location, [['pantry', 'Pantry'], ['refrigerator', 'Refrigerator'], ['freezer', 'Freezer']])}
+      ${input('inventoryQuantity', 'Stock quantity', data.quantity, 'text', 'maxlength="12" required')}
+      ${input('inventoryUnit', 'Unit', data.unit, 'text', 'maxlength="40"')}
+      ${input('inventoryThreshold', 'Low-stock threshold', data.threshold, 'text', 'maxlength="12" required')}
+      ${input('inventoryExpiresOn', 'Expiration date', data.expiresOn, 'date')}
+      ${input('inventoryBarcode', 'Barcode', data.barcode, 'text', 'maxlength="128"')}
+      ${textarea('inventoryDetails', 'Notes', data.details, 'maxlength="1000"')}
+    </fieldset>`);
   }
   return `<details class="six-proposal-editor" data-panel="six-edit-${h(job.id)}">
     <summary>Edit proposal before applying</summary>
@@ -118,7 +141,7 @@ export function sixView(data, members = [], saving = false) {
     </form>` : '<p class="subtle">Local model inference is disabled.</p>'}
     <div class="section-head"><h2>Requests</h2><button class="text-button" data-six-refresh>Refresh</button></div>
     <div class="list">${data?.jobs.length ? data.jobs.map(job => `<article class="card domain-row">
-      <strong>${h(TYPES.find(([id]) => id === job.kind)?.[1] || 'Local integration')}</strong>
+      <strong>${h(TYPES.find(([id]) => id === job.kind)?.[1] || ({ meal: 'Meal plan', inventory: 'Inventory item' }[job.kind] || 'Local integration'))}</strong>
       <p class="item-detail">${STATUS[job.state]}</p>
       ${preview(job.result)}
       ${job.state === 'proposal' ? `<div class="actions">

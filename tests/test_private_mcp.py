@@ -76,6 +76,47 @@ class McpProposalServiceTest(unittest.TestCase):
 
         self.assertEqual(set(data), {"weekStart", "weekEnd", "date", "meals"})
 
+    def test_meal_proposal_stays_pending_until_adult_confirmation(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"meals"}, {"meal"})
+
+        proposal = private_mcp.proposed_meal(
+            self.engine, token, "Taco night", "2035-04-05", "dinner", servings=4,
+        )
+
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(meals.plan(self.engine, self.owner)["meals"], [])
+        self.confirm(proposal["proposal"])
+        self.assertEqual([meal["title"] for meal in meals.plan(self.engine, self.owner, "2035-04-05")["meals"]],
+                         ["Taco night"])
+
+    def test_recipe_proposal_stays_pending_until_adult_confirmation(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"recipes"}, {"recipe"})
+
+        proposal = private_mcp.proposed_recipe(
+            self.engine, token, "Banana pancakes", 4,
+            [{"name": "Bananas", "quantity": "", "unit": "", "category": ""}],
+            instructions="Mash and cook.",
+        )
+
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+        self.confirm(proposal["proposal"])
+        recipes = meals.recipes(self.engine, self.owner)["recipes"]
+        self.assertEqual((recipes[0]["title"], recipes[0]["ingredients"][0]["quantity"]),
+                         ("Banana pancakes", ""))
+
+    def test_inventory_proposal_stays_pending_until_adult_confirmation(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"inventory"}, {"inventory"})
+
+        proposal = private_mcp.proposed_inventory(
+            self.engine, token, "Rice", "pantry", "2", unit="bags", threshold="1",
+        )
+
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(inventory.load(self.engine, self.owner, "")["items"], [])
+        self.confirm(proposal["proposal"])
+        self.assertEqual([item["title"] for item in inventory.load(self.engine, self.owner, "")["items"]], ["Rice"])
+
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_MCP_LIVE") == "1", "requires the optional MCP SDK")
 class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
@@ -198,6 +239,26 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
                 self.assertEqual([item["title"] for item in data["recipes"]], ["Home soup"])
+            _, domain_proposals = private_mcp.issue(
+                engine, "owner", {"meals", "recipes", "inventory"}, {"meal", "recipe", "inventory"},
+            )
+            async with Client(settings(domain_proposals)) as client:
+                actual = {tool.name for tool in (await client.list_tools()).tools}
+                self.assertEqual(actual, {
+                    "household_meals", "household_recipes", "household_inventory", "household_summary",
+                    "propose_meal", "propose_recipe", "propose_inventory",
+                })
+                calls = [
+                    ("propose_meal", {"title": "Taco night", "day": "2035-04-05", "slot": "dinner"}),
+                    ("propose_recipe", {"title": "Banana pancakes", "servings": 4,
+                     "ingredients_json": json.dumps([{"name": "Bananas", "quantity": "", "unit": "", "category": ""}])}),
+                    ("propose_inventory", {"title": "Pears", "location": "pantry", "quantity": "3", "unit": "each"}),
+                ]
+                for name, args in calls:
+                    response = await client.call_tool(name, args)
+                    self.assertFalse(response.is_error, response.content)
+                    data = response.structured_content or json.loads(response.content[0].text)
+                    self.assertEqual(data["status"], "awaiting_confirmation")
             job = assistant.list_jobs(engine, owner)["jobs"][0]
             self.assertEqual(job["state"], "proposal")
             self.assertFalse(shopping.load(engine, owner, "default")["items"])

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expanded private stdio MCP with opt-in meal-plan, recipe and inventory proposals. All three require matching meal/recipe/inventory read grants plus an explicit proposal flag, save as editable one-day Six actions, and remain pending until adult confirmation. Six validates edits at save and confirmation; inventory application synchronizes source-linked reminders, and meal application synchronizes meal reminders. Live service and MCP SDK tests cover the pending-only tool contract.
+
 - Added typed edit forms for grocery, calendar-event, chore-assignment and recipe proposals in Six. Editing validates against the same household services as confirmation, increments the proposal version, and stale confirmations fail. Pending proposals remain visible and editable when local inference is disabled. Unmeasured recipe ingredient amounts remain blank in generated grocery lists rather than being guessed.
 
 - Expanded private stdio MCP with direct household-scoped reads for calendar, chore schedules, the default grocery list and current meal plans. Explicit matching flags can grant grocery, calendar-event and chore-assignment proposal tools; each creates a versioned pending Six action for an adult to review. Direct tests cover pending-only writes, explicit approval, grant scopes, household-bound assignee resolution and separation of meal, recipe and shopping scopes. The real MCP SDK test passed with the expanded tools. Meal/recipe/inventory proposals, authenticated Streamable HTTP, origin validation and MCP-specific rate limiting remain incomplete.

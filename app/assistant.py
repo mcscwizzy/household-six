@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import calendar_service, chores, dashboard, meals, shopping
+from app import calendar_service, chores, dashboard, inventory, meals, shopping
 from app.ledger import ADULT_ROLES, point_value
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 from app.ollama import Ollama
@@ -456,6 +456,11 @@ def approve(connection, user, plan):
         chores.save_template(connection, user, "chore.create", None, data)
     elif kind == "recipe":
         meals.save(connection, user, "recipe.create", None, data)
+    elif kind == "meal":
+        entity, _ = meals.save(connection, user, "meal.create", None, data)
+        meals.sync_meal_reminder(connection, user, entity)
+    elif kind == "inventory":
+        inventory.apply_proposal(connection, user, data)
     else:
         raise DomainError(409, "This result does not change the household.")
 
@@ -543,6 +548,39 @@ def validate_proposal_edit(connection, user, current, proposal):
                                       for item in ingredients]
         normalized["tags"] = tags
         return normalized
+    if kind == "meal":
+        allowed = {"title", "date", "slot", "recipeId", "servings", "details"}
+        if set(data) - allowed or data.get("slot") not in meals.SLOTS:
+            raise DomainError(422, "Check the meal proposal fields and try again.")
+        recipe_id = clean(data.get("recipeId", ""), 64)
+        recipe = row(connection, """SELECT i.title FROM items i JOIN recipes r
+            ON r.id=i.id AND r.household_id=i.household_id
+            WHERE i.household_id=:h AND i.id=:id AND i.kind='recipe' AND i.deleted_at IS NULL""",
+                     h=household, id=recipe_id) if recipe_id else None
+        if recipe_id and not recipe:
+            raise DomainError(422, "Choose a recipe from this household.")
+        title = clean(data.get("title", ""), 120) or (recipe["title"] if recipe else "")
+        if not title:
+            raise DomainError(422, "Give this meal a name or choose a recipe.")
+        return {"title": title, "date": calendar_service.parse_date(data.get("date")).isoformat(),
+                "slot": data["slot"], "recipeId": recipe_id, "servings": meals.servings(data),
+                "details": clean(data.get("details", ""), 1000)}
+    if kind == "inventory":
+        allowed = {"title", "details", "location", "quantity", "unit", "threshold", "expiresOn", "barcode"}
+        if set(data) - allowed or data.get("location") not in inventory.LOCATIONS:
+            raise DomainError(422, "Check the inventory proposal fields and try again.")
+        stock = inventory.quantity(data.get("quantity"))
+        threshold = inventory.quantity(data.get("threshold", "0"))
+        expiry = data.get("expiresOn", "")
+        barcode = clean(data.get("barcode", ""), 128)
+        if any(not character.isprintable() for character in barcode):
+            raise DomainError(422, "Enter a valid barcode.")
+        return {"title": clean(data.get("title"), 120, required=True),
+                "details": clean(data.get("details", ""), 1000), "location": data["location"],
+                "quantity": inventory.formatted(stock), "unit": clean(data.get("unit", ""), 40),
+                "threshold": inventory.formatted(threshold),
+                "expiresOn": calendar_service.parse_date(expiry).isoformat() if expiry else "",
+                "barcode": barcode}
     raise DomainError(409, "This result does not support editing.")
 
 

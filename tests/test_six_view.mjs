@@ -28,12 +28,18 @@ const editable = sixView({ modelEnabled: false, jobs: [
   { id: 'recipe-1', kind: 'recipe', state: 'proposal', version: 2,
     result: { kind: 'recipe', data: { title: 'Pancakes', servings: 4, instructions: 'Mix and cook.',
       ingredients: [{ name: 'Bananas', quantity: '', unit: '', category: '' }] } } },
+  { id: 'meal-1', kind: 'meal', state: 'proposal', version: 1,
+    result: { kind: 'meal', data: { title: 'Soup', date: '2027-03-09', slot: 'dinner', servings: 4, recipeId: '' } } },
+  { id: 'inventory-1', kind: 'inventory', state: 'proposal', version: 1,
+    result: { kind: 'inventory', data: { title: 'Rice', location: 'pantry', quantity: '2', unit: 'bags', threshold: '1' } } },
 ] }, [{ id: 'kid', display_name: 'Kid', role: 'child', disabled_at: null }]);
-for (const id of ['grocery-1', 'chore-1', 'recipe-1']) {
+for (const id of ['grocery-1', 'chore-1', 'recipe-1', 'meal-1', 'inventory-1']) {
   assert.match(editable, new RegExp(`data-six-edit="${id}"`), `${id} proposal remains editable without model inference`);
 }
 assert.match(editable, /name="ingredientQuantity_0" value=""/, 'unmeasured recipe amounts remain blank in the editor');
 assert.match(editable, /name="choreAssignee" value="kid"/, 'chore proposal editor can change its household member assignment');
+assert.match(editable, /name="mealDate" value="2027-03-09"/, 'meal proposal date can be edited');
+assert.match(editable, /name="inventoryLocation"/, 'inventory proposal location can be edited');
 
 const clarification = sixView({ modelEnabled: true, jobs: [{
   id: 'clarify-1', kind: 'calendar', state: 'clarification', version: 2,

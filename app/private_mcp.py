@@ -15,7 +15,10 @@ from app.mutations import DomainError, clean, row, statement
 
 READ_SCOPES = {"calendar", "chores", "shopping", "meals", "rewards", "recipes", "inventory",
                "maintenance", "vehicles"}
-PROPOSAL_SCOPES = {"grocery": "shopping", "calendar": "calendar", "chore": "chores"}
+PROPOSAL_SCOPES = {
+    "grocery": "shopping", "calendar": "calendar", "chore": "chores",
+    "meal": "meals", "recipe": "recipes", "inventory": "inventory",
+}
 
 
 def enabled():
@@ -167,6 +170,73 @@ def proposed_chore(engine, raw, title, start, *, assignee="", repeat="once", rou
     return {"status": "awaiting_confirmation", "proposal": proposal_id}
 
 
+def proposed_meal(engine, raw, title, day, slot, *, recipe_id="", servings=2, details=""):
+    title = clean(title, 120)
+    day = calendar_service.parse_date(day).isoformat()
+    if slot not in meals.SLOTS:
+        raise DomainError(422, "Choose a meal slot.")
+    servings = meals.servings({"servings": servings})
+    details = clean(details, 1000)
+    recipe_id = clean(recipe_id, 64)
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        actor = grant(connection, raw, "propose_meal")
+        recipe = row(connection, """SELECT i.title FROM items i JOIN recipes r
+            ON r.id=i.id AND r.household_id=i.household_id
+            WHERE i.household_id=:h AND i.id=:id AND i.kind='recipe' AND i.deleted_at IS NULL""",
+                     h=actor["household_id"], id=recipe_id) if recipe_id else None
+        if recipe_id and not recipe:
+            raise DomainError(422, "Choose a recipe from this household.")
+        if not title and not recipe:
+            raise DomainError(422, "Give this meal a name or choose a recipe.")
+        title = title or recipe["title"]
+        assistant.admit(connection, actor["household_id"], False)
+        proposal_id = str(uuid.uuid4())
+        data = {"title": title, "date": day, "slot": slot, "recipeId": recipe_id,
+                "servings": servings, "details": details}
+        statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,result,expires_at)
+            VALUES(:id,:h,:actor,'meal','proposal',:result,datetime('now','+1 day'))""",
+                  id=proposal_id, h=actor["household_id"], actor=actor["id"],
+                  result=json.dumps({"kind": "meal", "data": data}))
+        audit(connection, actor, "mcp.proposal.create", proposal_id)
+        connection.commit()
+    return {"status": "awaiting_confirmation", "proposal": proposal_id}
+
+
+def proposed_recipe(engine, raw, title, servings, ingredients, *, instructions="", details="", tags=None):
+    title = clean(title, 120, required=True)
+    servings = meals.servings({"servings": servings})
+    instructions, parsed, normalized_tags = meals.recipe_fields({
+        "instructions": instructions, "ingredients": ingredients, "tags": tags or [],
+    })
+    data = {
+        "title": title, "details": clean(details, 1000), "servings": servings,
+        "instructions": instructions,
+        "ingredients": [{key: item[key] for key in ("name", "quantity", "unit", "category")} for item in parsed],
+        "tags": normalized_tags,
+    }
+    return _submit_proposal(engine, raw, "recipe", "propose_recipe", data)
+
+
+def proposed_inventory(engine, raw, title, location, stock, *, unit="", threshold="0", expires_on="",
+                       details="", barcode=""):
+    title = clean(title, 120, required=True)
+    details = clean(details, 1000)
+    if location not in inventory.LOCATIONS:
+        raise DomainError(422, "Choose an inventory location.")
+    stock = inventory.quantity(stock)
+    threshold = inventory.quantity(threshold)
+    unit = clean(unit, 40)
+    expires_on = calendar_service.parse_date(expires_on).isoformat() if expires_on else ""
+    barcode = clean(barcode, 128)
+    if any(not character.isprintable() for character in barcode):
+        raise DomainError(422, "Enter a valid barcode.")
+    data = {"title": title, "details": details, "location": location,
+            "quantity": inventory.formatted(stock), "unit": unit,
+            "threshold": inventory.formatted(threshold), "expiresOn": expires_on, "barcode": barcode}
+    return _submit_proposal(engine, raw, "inventory", "propose_inventory", data)
+
+
 def read_section(engine, raw, section):
     with engine.begin() as connection:
         actor = grant(connection, raw, section)
@@ -293,6 +363,59 @@ def create_server(engine, raw):
             except Exception:
                 raise ToolError("The household proposal could not be submitted.") from None
 
+    if "propose_meal" in actor["authorized"]:
+        @server.tool(name="propose_meal")
+        def propose_meal_tool(title: str, day: str, slot: str, recipe_id: str = "", servings: int = 2,
+                              details: str = "") -> dict:
+            """Submit a planned meal for the associated household adult to review in Six."""
+            try:
+                return proposed_meal(engine, raw, title, day, slot, recipe_id=recipe_id,
+                                     servings=servings, details=details)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_recipe" in actor["authorized"]:
+        @server.tool(name="propose_recipe")
+        def propose_recipe_tool(title: str, servings: int, ingredients_json: str, instructions: str = "",
+                                details: str = "", tags_json: str = "[]") -> dict:
+            """Submit a structured recipe for the associated household adult to review in Six.
+
+            Pass ingredients_json as an array of objects with name, quantity, unit and category fields.
+            Leave quantity blank if it is unknown. Pass tags_json as an array of strings.
+            """
+            if len(ingredients_json) > 24000 or len(tags_json) > 2000:
+                raise ToolError("The household proposal could not be submitted.")
+            try:
+                ingredients = json.loads(ingredients_json)
+                tags = json.loads(tags_json)
+                if not isinstance(ingredients, list) or not isinstance(tags, list):
+                    raise DomainError(422, "Check the recipe ingredients and tags.")
+                return proposed_recipe(engine, raw, title, servings, ingredients,
+                                       instructions=instructions, details=details, tags=tags)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except (json.JSONDecodeError, TypeError):
+                raise ToolError("Check the recipe ingredients and tags.") from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+    if "propose_inventory" in actor["authorized"]:
+        @server.tool(name="propose_inventory")
+        def propose_inventory_tool(title: str, location: str, quantity: str, unit: str = "",
+                                   threshold: str = "0", expires_on: str = "", details: str = "",
+                                   barcode: str = "") -> dict:
+            """Submit one pantry, refrigerator or freezer item for adult review in Six."""
+            try:
+                return proposed_inventory(engine, raw, title, location, quantity, unit=unit,
+                                          threshold=threshold, expires_on=expires_on,
+                                          details=details, barcode=barcode)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
     return server
 
 
@@ -306,6 +429,9 @@ def main():
     add.add_argument("--allow-grocery-proposals", action="store_true")
     add.add_argument("--allow-calendar-proposals", action="store_true")
     add.add_argument("--allow-chore-proposals", action="store_true")
+    add.add_argument("--allow-meal-proposals", action="store_true")
+    add.add_argument("--allow-recipe-proposals", action="store_true")
+    add.add_argument("--allow-inventory-proposals", action="store_true")
     add.add_argument("--days", type=int, default=30)
     remove = sub.add_parser("revoke")
     remove.add_argument("username")
@@ -321,7 +447,8 @@ def main():
         if args.command == "issue":
             proposals = {name for name, enabled in (
                 ("grocery", args.allow_grocery_proposals), ("calendar", args.allow_calendar_proposals),
-                ("chore", args.allow_chore_proposals),
+                ("chore", args.allow_chore_proposals), ("meal", args.allow_meal_proposals),
+                ("recipe", args.allow_recipe_proposals), ("inventory", args.allow_inventory_proposals),
             ) if enabled}
             grant_id, raw = issue(engine, args.username, set(args.scopes.split(",")), proposals, args.days)
             print(f"Credential ID {grant_id}")

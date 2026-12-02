@@ -15,10 +15,11 @@ To allow proposals, issue only the scopes needed and add matching opt-in flags. 
 
 ```sh
 MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp issue <adult-username> \
-  --scopes calendar,chores,shopping --allow-calendar-proposals \
-  --allow-chore-proposals --allow-grocery-proposals
+  --scopes calendar,chores,shopping,meals,recipes,inventory \
+  --allow-calendar-proposals --allow-chore-proposals --allow-grocery-proposals \
+  --allow-meal-proposals --allow-recipe-proposals --allow-inventory-proposals
 ```
 
-These flags expose `propose_event`, `propose_chore` and `propose_grocery`. Event dates, times, categories and calendar IDs are validated against the household. Chore assignments resolve a unique active member by exact display name within the credential's household; unknown or ambiguous names are rejected. Each action is saved as a one-day, versioned Six proposal. Enable `MCP_ENABLED=true` on the web app so the associated adult can review it in **More → Six**. The adult must apply each proposal before it changes the calendar, chore schedule or grocery list. Proposal creation works with local AI inference disabled. Meal-plan, recipe and inventory write proposals are not implemented.
+Flags expose matching tools: `propose_event`, `propose_chore`, `propose_grocery`, `propose_meal`, `propose_recipe` and `propose_inventory`. Event calendars and recipe links must belong to the credential's household; chore assignees resolve to one active member by exact display name. Recipe tools accept a JSON array of ingredient objects and a JSON array of tags; unknown amounts can stay blank. Inventory proposals validate pantry, refrigerator or freezer location, decimal stock, thresholds and optional expiry dates. Meal proposals validate their date, slot and optional household recipe. Each action stays a one-day, versioned Six proposal. Adults can edit the supported proposal fields and must apply each proposal in **More → Six** before the calendar, chore schedule, grocery list, meal plan, recipe library or inventory changes. Proposal creation and review work with local AI inference disabled.
 
 Use `python -m app.private_mcp revoke <adult-username> <credential-id>` under the same environment to revoke a credential. Compose users can build with `WITH_MCP=1` and launch the local stdio process using `docker compose exec -T` with the associated token in its environment. No public tunnel or LAN listener is supported. Authenticated Streamable HTTP, origin validation, MCP-specific rate limiting and multi-client network access remain unimplemented. Cloud-hosted ChatGPT cannot directly reach an isolated LAN service; use compatible local stdio clients only. All available writes remain proposals requiring adult approval in the household app.
