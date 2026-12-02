@@ -99,6 +99,89 @@ class AssistantProposalEditTest(unittest.TestCase):
         self.assertEqual(saved["state"], "applied")
         self.assertEqual(recipes[0]["ingredients"][0]["quantity"], "")
 
+    def test_recipe_import_parses_labeled_pasted_recipe_card(self):
+        source = """Title: Overnight oats
+Servings: 2
+Ingredients:
+- 1 1/2 cups rolled oats
+- 1/2 cup milk
+- 2 bananas
+Instructions:
+1. Stir the oats and milk together.
+2. Cover overnight, then add the bananas.
+"""
+
+        imported = assistant.deterministic_interpret("recipe", source, self.owner)
+        data = imported["result"]["data"]
+
+        self.assertEqual(imported["processingMode"], "deterministic")
+        self.assertEqual((data["title"], data["servings"]), ("Overnight oats", 2))
+        self.assertEqual([(item["quantity"], item["unit"], item["name"]) for item in data["ingredients"]], [
+            ("1.5", "cups", "rolled oats"), ("0.5", "cup", "milk"), ("2", "", "bananas"),
+        ])
+        self.assertEqual(data["instructions"],
+                         "Stir the oats and milk together.\nCover overnight, then add the bananas.")
+        self.assertEqual(assistant.parse_recipe_import_ingredient("1 ½ cups oats")["quantity"], "1.5")
+
+    def test_recipe_import_parses_schema_org_jsonld_without_network_access(self):
+        source = json.dumps({
+            "@context": "https://schema.org", "@type": "Recipe", "name": "Skillet beans",
+            "recipeYield": "3 servings", "recipeCategory": ["Dinner"], "keywords": "vegetarian, quick",
+            "recipeIngredient": ["1/2 cup black beans", "1 tablespoon olive oil", "1/3 cup stock", "salt to taste"],
+            "recipeInstructions": [
+                {"@type": "HowToStep", "text": "Warm the oil in a skillet."},
+                {"@type": "HowToStep", "text": "Add the beans and heat through."},
+            ],
+            "image": "https://example.invalid/recipe.jpg",
+        })
+
+        imported = assistant.deterministic_interpret("recipe", source, self.owner)
+        data = imported["result"]["data"]
+
+        self.assertEqual(imported["processingMode"], "deterministic")
+        self.assertEqual((data["title"], data["servings"], data["tags"]),
+                         ("Skillet beans", 3, ["Dinner", "vegetarian", "quick"]))
+        self.assertEqual(data["ingredients"][:2], [
+            {"name": "black beans", "quantity": "0.5", "unit": "cup", "category": ""},
+            {"name": "olive oil", "quantity": "1", "unit": "tablespoon", "category": ""},
+        ])
+        self.assertEqual(data["ingredients"][2]["quantity"], "0.3333")
+        self.assertNotIn("image", data)
+
+    def test_recipe_import_refuses_non_recipe_json_and_ambiguous_yields(self):
+        self.assertIsNone(assistant.deterministic_recipe(json.dumps({"@type": "Article", "name": "Not a recipe"})))
+        self.assertIsNone(assistant.deterministic_recipe("https://example.invalid/recipe"))
+        ambiguous = json.dumps({
+            "@type": "Recipe", "name": "Bean salad", "recipeYield": "3 to 4 servings",
+            "recipeIngredient": ["1 cup beans"], "recipeInstructions": ["Mix."],
+        })
+        self.assertIsNone(assistant.deterministic_recipe(ambiguous))
+
+    def test_imported_jsonld_recipe_stays_pending_until_edited_version_is_confirmed(self):
+        source = json.dumps({"@type": "Recipe", "name": "Bean skillet", "recipeYield": "2",
+            "recipeIngredient": ["1 cup beans"], "recipeInstructions": ["Warm the beans."]})
+        proposed = assistant.deterministic_interpret("recipe", source, self.owner)["result"]
+        proposal_id = str(uuid.uuid4())
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,result,expires_at)
+                VALUES(:id,'home','owner','recipe','proposal',:result,datetime('now','+1 day'))""",
+                      id=proposal_id, result=json.dumps(proposed))
+
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+        edited = {"kind": "recipe", "data": {**proposed["data"], "title": "Edited bean skillet", "servings": 4}}
+        _, pending, _ = assistant.write(self.engine, self.owner, "six.proposal.update", proposal_id,
+                                        self.mutation(expectedVersion=1, proposal=edited))
+        self.assertEqual((pending["state"], pending["version"]), ("proposal", 2))
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
+        _, applied, _ = assistant.write(self.engine, self.owner, "six.decision", proposal_id,
+                                        self.mutation(expectedVersion=2, confirm=True))
+
+        saved = meals.recipes(self.engine, self.owner)["recipes"][0]
+        self.assertEqual((applied["state"], saved["title"], saved["servings"]),
+                         ("applied", "Edited bean skillet", 4))
+
     def test_meal_and_inventory_proposals_can_be_edited_before_confirmation(self):
         meal_id, inventory_id = str(uuid.uuid4()), str(uuid.uuid4())
         proposals = {

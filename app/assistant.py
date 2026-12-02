@@ -1,7 +1,7 @@
 """Local assistant jobs, structured results, and explicit household writes."""
 import base64
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import os
 from pathlib import Path
@@ -522,45 +522,225 @@ def deterministic_chore(text, user):
     return {"state": "proposal", "result": prepare("chore", parsed, user), "processingMode": "deterministic"}
 
 
-def deterministic_recipe(text):
-    match = re.fullmatch(
-        r"import this recipe:\s*(?P<title>[^.]+)\.\s*serves\s+(?P<servings>\d+)\.\s*"
-        r"ingredients:\s*(?P<ingredients>.+?)\.\s*instructions:\s*(?P<instructions>.+)",
-        text.strip(), re.IGNORECASE,
-    )
-    if not match:
-        return None
-    ingredients = []
-    for raw in match.group("ingredients").split(","):
-        raw = raw.strip()
-        parts = raw.split()
-        known_units = {"g", "kg", "mg", "ml", "l", "liter", "litre", "cup", "cups", "tsp", "teaspoon",
-                       "teaspoons", "tbsp", "tablespoon", "tablespoons", "oz", "ounce", "ounces", "lb", "lbs",
-                       "pound", "pounds", "clove", "cloves", "can", "cans", "jar", "jars", "package", "packages",
-                       "bunch", "bunches", "slice", "slices", "pinch", "pinches", "stick", "sticks", "head", "heads"}
-        if parts and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,4})?", parts[0]):
-            quantity = parts[0]
-            try:
-                if Decimal(quantity) <= 0:
-                    return None
-            except InvalidOperation:
-                return None
-            unit = parts[1] if len(parts) > 2 and parts[1].casefold() in known_units else ""
-            name = " ".join(parts[2:] if unit else parts[1:])
-        else:
-            quantity = unit = ""
-            name = raw
-        if not name:
-            return None
-        ingredients.append({"name": name, "quantity": quantity, "unit": unit, "category": ""})
+RECIPE_IMPORT_UNITS = {
+    "g", "gram", "grams", "kg", "kilogram", "kilograms", "mg", "ml", "l", "liter", "liters", "litre", "litres",
+    "cup", "cups", "tsp", "teaspoon", "teaspoons", "tbsp", "tablespoon", "tablespoons", "oz", "ounce", "ounces",
+    "lb", "lbs", "pound", "pounds", "clove", "cloves", "can", "cans", "jar", "jars", "package", "packages",
+    "bunch", "bunches", "slice", "slices", "pinch", "pinches", "stick", "sticks", "head", "heads", "quart", "quarts",
+    "pint", "pints", "gallon", "gallons", "piece", "pieces", "sprig", "sprigs", "stalk", "stalks", "large", "medium", "small",
+}
+RECIPE_IMPORT_FRACTIONS = {"¼": "1/4", "½": "1/2", "¾": "3/4", "⅓": "1/3", "⅔": "2/3",
+                           "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+
+
+def recipe_decimal_amount(value):
+    text = value.strip()
+    for symbol, fraction in RECIPE_IMPORT_FRACTIONS.items():
+        if text.endswith(symbol):
+            whole = text[:-len(symbol)].strip()
+            numerator, denominator = fraction.split("/")
+            text = f"{whole} {numerator}/{denominator}" if whole else fraction
+            break
     try:
-        parsed = RecipeOutput(
-            title=clean(match.group("title").strip(), 120, required=True), servings=int(match.group("servings")),
-            ingredients=ingredients, instructions=clean(match.group("instructions").strip(), 3000),
+        if "/" not in text:
+            number = Decimal(text)
+            if not number.is_finite() or number <= 0:
+                return None
+            return format(number.normalize(), "f")
+        parts = text.split()
+        if len(parts) == 1:
+            whole = 0
+            fraction_text = parts[0]
+        elif len(parts) == 2:
+            whole = int(parts[0])
+            fraction_text = parts[1]
+        else:
+            return None
+        numerator, denominator = (int(part) for part in fraction_text.split("/", 1))
+        if numerator <= 0 or denominator <= 0 or numerator >= denominator:
+            return None
+        number = Decimal(whole) + Decimal(numerator) / Decimal(denominator)
+        number = number.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        return format(number.normalize(), "f") if number > 0 else None
+    except (InvalidOperation, ValueError, ZeroDivisionError):
+        return None
+
+
+def parse_recipe_import_ingredient(raw):
+    source = clean(raw, 300, required=True)
+    amount_pattern = (r"(?P<amount>(?:[0-9]{1,4}\s+[0-9]{1,4}/[0-9]{1,4}|[0-9]{1,4}/[0-9]{1,4}|"
+                      r"[0-9]{1,4}\s*[¼½¾⅓⅔⅛⅜⅝⅞]|[0-9]{0,4}[¼½¾⅓⅔⅛⅜⅝⅞]|"
+                      r"[0-9]{1,6}(?:\.[0-9]{1,4})?))")
+    match = re.match(rf"^{amount_pattern}\s+(?P<rest>.+)$", source)
+    quantity, rest = "", source
+    if match:
+        quantity = recipe_decimal_amount(match.group("amount"))
+        if quantity is None:
+            return None
+        rest = match.group("rest").strip()
+    parts = rest.split()
+    unit = parts[0].casefold() if len(parts) > 1 and parts[0].casefold() in RECIPE_IMPORT_UNITS else ""
+    name = " ".join(parts[1:] if unit else parts)
+    if not name:
+        return None
+    return {"name": clean(name, 120, required=True), "quantity": quantity, "unit": unit, "category": ""}
+
+
+def recipe_jsonld_object(value):
+    candidates = value if isinstance(value, list) else value.get("@graph", [value]) if isinstance(value, dict) else []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        recipe_type = candidate.get("@type", [])
+        recipe_types = [recipe_type] if isinstance(recipe_type, str) else recipe_type if isinstance(recipe_type, list) else []
+        if any(isinstance(kind, str) and kind.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1] == "Recipe"
+               for kind in recipe_types):
+            return candidate
+    return None
+
+
+def recipe_jsonld_steps(value):
+    steps = []
+    def visit(node, depth=0):
+        if depth > 5 or len(steps) > 60:
+            return
+        if isinstance(node, str):
+            value = clean(node, 3000)
+            if value:
+                steps.append(value)
+        elif isinstance(node, list):
+            for child in node:
+                visit(child, depth + 1)
+        elif isinstance(node, dict):
+            if isinstance(node.get("text"), str):
+                visit(node["text"], depth + 1)
+            else:
+                for key in ("itemListElement", "steps"):
+                    if key in node:
+                        visit(node[key], depth + 1)
+    visit(value)
+    result = "\n".join(steps).strip()
+    return result if len(steps) <= 60 and len(result) <= 3000 else ""
+
+
+def recipe_tags(values):
+    tags = []
+    for value in values:
+        if isinstance(value, str):
+            tags.extend(part.strip() for part in value.split(",") if part.strip())
+        elif isinstance(value, list):
+            tags.extend(part.strip() for item in value if isinstance(item, str)
+                        for part in item.split(",") if part.strip())
+    normalized = []
+    for tag in tags:
+        cleaned = clean(tag, 32)
+        if cleaned and cleaned.casefold() not in {value.casefold() for value in normalized}:
+            normalized.append(cleaned)
+        if len(normalized) == 20:
+            break
+    return normalized
+
+
+def recipe_from_jsonld(text):
+    try:
+        parsed_json = recipe_jsonld_object(json.loads(text))
+    except (TypeError, ValueError):
+        return None
+    if not parsed_json:
+        return None
+    title = parsed_json.get("name")
+    servings = parsed_json.get("recipeYield")
+    if isinstance(servings, int) and not isinstance(servings, bool):
+        serving_count = servings
+    elif isinstance(servings, str) and re.fullmatch(r"\s*[0-9]{1,4}(?:\s+servings?)?\s*", servings, re.IGNORECASE):
+        serving_count = int(re.search(r"[0-9]+", servings).group())
+    else:
+        return None
+    raw_ingredients = parsed_json.get("recipeIngredient")
+    if not isinstance(title, str) or not isinstance(raw_ingredients, list) or not 1 <= len(raw_ingredients) <= 20:
+        return None
+    ingredients = [parse_recipe_import_ingredient(value) for value in raw_ingredients if isinstance(value, str)]
+    instructions = recipe_jsonld_steps(parsed_json.get("recipeInstructions"))
+    if len(ingredients) != len(raw_ingredients) or not ingredients or any(item is None for item in ingredients) or not instructions:
+        return None
+    tags = recipe_tags([parsed_json.get("recipeCategory", []), parsed_json.get("keywords", [])])
+    return title, serving_count, ingredients, instructions, tags
+
+
+def recipe_from_labeled_text(text):
+    title = ""
+    servings = None
+    ingredients = []
+    instructions = []
+    tags = []
+    section = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        title_match = re.fullmatch(r"(?:title|recipe)\s*:\s*(.+)", line, re.IGNORECASE)
+        serving_match = re.fullmatch(r"(?:serves|servings|yield)\s*:\s*([0-9]{1,4})(?:\s+servings?)?", line, re.IGNORECASE)
+        tag_match = re.fullmatch(r"(?:tags|category|keywords)\s*:\s*(.*)", line, re.IGNORECASE)
+        heading = re.fullmatch(r"(?:ingredients|instructions|directions|method)\s*:\s*(.*)", line, re.IGNORECASE)
+        if title_match:
+            title, section = title_match.group(1).strip(), ""
+        elif serving_match:
+            servings, section = int(serving_match.group(1)), ""
+        elif tag_match:
+            tags.extend(part.strip() for part in tag_match.group(1).split(",") if part.strip())
+            section = ""
+        elif heading:
+            label = line.split(":", 1)[0].casefold()
+            section = "ingredients" if label == "ingredients" else "instructions"
+            inline = heading.group(1).strip()
+            if inline:
+                (ingredients if section == "ingredients" else instructions).append(inline)
+        elif section:
+            line = re.sub(r"^(?:[-*•]+|[0-9]{1,3}[.)])\s*", "", line).strip()
+            if line:
+                (ingredients if section == "ingredients" else instructions).append(line)
+    if not title or not servings or not 1 <= len(ingredients) <= 20 or not instructions:
+        return None
+    parsed_ingredients = [parse_recipe_import_ingredient(value) for value in ingredients]
+    if any(item is None for item in parsed_ingredients):
+        return None
+    instruction_text = "\n".join(clean(value, 3000) for value in instructions).strip()
+    if len(instruction_text) > 3000:
+        return None
+    return title, servings, parsed_ingredients, instruction_text, recipe_tags([tags])
+
+
+def deterministic_recipe(text):
+    source = text.strip()
+    imported = None
+    if source.startswith(("{", "[")) and len(source) <= 20_000:
+        imported = recipe_from_jsonld(source)
+    if imported is None:
+        match = re.fullmatch(
+            r"import this recipe:\s*(?P<title>[^.]+)\.\s*serves\s+(?P<servings>\d+)\.\s*"
+            r"ingredients:\s*(?P<ingredients>.+?)\.\s*instructions:\s*(?P<instructions>.+)",
+            source, re.IGNORECASE,
         )
+        if match:
+            ingredient_values = [value.strip() for value in match.group("ingredients").split(",")]
+            parsed_ingredients = [parse_recipe_import_ingredient(value) for value in ingredient_values]
+            if any(item is None for item in parsed_ingredients):
+                return None
+            imported = (match.group("title").strip(), int(match.group("servings")), parsed_ingredients,
+                        clean(match.group("instructions").strip(), 3000), [])
+    if imported is None:
+        imported = recipe_from_labeled_text(source)
+    if imported is None:
+        return None
+    title, servings, ingredients, instructions, tags = imported
+    try:
+        parsed = RecipeOutput(title=clean(title, 120, required=True), servings=servings,
+                              ingredients=ingredients, instructions=instructions)
     except Exception:
         return None
-    return {"state": "proposal", "result": prepare("recipe", parsed, {}), "processingMode": "deterministic"}
+    proposal = prepare("recipe", parsed, {})
+    proposal["data"]["tags"] = tags
+    return {"state": "proposal", "result": proposal, "processingMode": "deterministic"}
 
 
 def deterministic_interpret(kind, text, user, image=None, source_text=None):

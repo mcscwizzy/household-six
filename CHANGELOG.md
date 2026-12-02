@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Improved Six recipe imports with deterministic parsing for labeled pasted cards and Schema.org Recipe JSON-LD, including bounded instructions, source-provided tags, common fractional amounts and servings validation. Imports remain editable, versioned proposals and require explicit confirmation; Six does not fetch remote URLs. Unit and Chromium/WebKit end-to-end tests cover extraction, invalid/ambiguous input, pending edits and confirmation.
+
 - Added live HTTP coverage for foreign-household collection reads and identified writes across calendar, inventory, maintenance, vehicles, budget and emergency records, and direct document/photo file denial. This narrows the remaining authorization gap; it does not replace a full endpoint-by-endpoint audit.
 
 - Expanded CI security coverage: dependency auditing now checks the locked npm tree as well as the locked Python requirements, and CodeQL analyzes Python and JavaScript in separate jobs. These scans are configured but have not run against this continuation commit yet.

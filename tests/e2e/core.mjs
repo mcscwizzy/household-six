@@ -185,6 +185,53 @@ for (const engine of engines) {
     `${engine.name()} edited proposal should require confirmation and persist its exact schedule`);
     await page.screenshot({ path: `${artifactDir}/${engine.name()}-six-maintenance-proposal.png`, fullPage: true });
     screenshots.push(`${engine.name()}-six-maintenance-proposal.png`);
+
+    const importedRecipeTitle = `Pasted skillet ${engine.name()}`;
+    const recipeSource = JSON.stringify({
+      '@context': 'https://schema.org', '@type': 'Recipe', name: 'Skillet beans', recipeYield: '2',
+      recipeIngredient: ['1/2 cup beans', '1 tablespoon oil'],
+      recipeInstructions: [{ '@type': 'HowToStep', text: 'Warm the oil.' },
+        { '@type': 'HowToStep', text: 'Add the beans and heat through.' }],
+    });
+    const recipeRequest = page.waitForResponse(response => response.url().endsWith('/api/six')
+      && response.request().method() === 'POST');
+    await page.locator('#six-form select[name=kind]').selectOption('recipe');
+    await page.locator('#six-form textarea[name=text]').fill(recipeSource);
+    await page.locator('#six-form').getByRole('button', { name: 'Send to Six' }).click();
+    const recipeEnqueue = await recipeRequest;
+    assert.equal(recipeEnqueue.status(), 202, `${engine.name()} recipe import should queue for review`);
+    const recipeQueued = await recipeEnqueue.json();
+    let recipeJob;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const jobs = await page.request.get(`${baseURL}/api/six`).then(response => response.json());
+      recipeJob = jobs.jobs.find(job => job.id === recipeQueued.id);
+      if (recipeJob?.state === 'proposal' || recipeJob?.state === 'failed') break;
+      await page.waitForTimeout(100);
+    }
+    assert.equal(recipeJob?.state, 'proposal', `${engine.name()} JSON-LD import should become an editable proposal`);
+    assert.equal(recipeJob.result.data.title, 'Skillet beans', `${engine.name()} recipe title should parse deterministically`);
+    assert.equal((await page.request.get(`${baseURL}/api/recipes`).then(response => response.json())).recipes
+      .some(recipe => recipe.title === 'Skillet beans'), false,
+    `${engine.name()} imported recipe must not save before confirmation`);
+    await page.locator('[data-six-refresh]').click();
+    await page.locator(`details[data-panel="six-edit-${recipeJob.id}"] summary`).click();
+    const recipeEdit = page.locator(`form[data-six-edit="${recipeJob.id}"]`);
+    await recipeEdit.locator('input[name=recipeTitle]').fill(importedRecipeTitle);
+    await recipeEdit.locator('input[name=recipeServings]').fill('4');
+    const recipeUpdate = page.waitForResponse(response => response.url().endsWith(`/api/six/${recipeJob.id}/proposal`)
+      && response.request().method() === 'POST');
+    await recipeEdit.getByRole('button', { name: 'Save proposal edits' }).click();
+    assert.equal((await recipeUpdate).status(), 200, `${engine.name()} recipe edit should persist as a pending proposal`);
+    await page.getByText('Proposal edits saved.').waitFor();
+    const importedCard = page.locator('article.domain-row').filter({ hasText: importedRecipeTitle }).last();
+    const recipeDecision = page.waitForResponse(response => response.url().endsWith(`/api/six/${recipeJob.id}/decision`)
+      && response.request().method() === 'POST');
+    await importedCard.getByRole('button', { name: 'Apply proposal' }).click();
+    assert.equal((await recipeDecision).status(), 200, `${engine.name()} edited recipe should require explicit approval`);
+    await page.getByText('Proposal reviewed.').waitFor();
+    const savedRecipes = await page.request.get(`${baseURL}/api/recipes`).then(response => response.json());
+    assert.ok(savedRecipes.recipes.some(recipe => recipe.title === importedRecipeTitle && recipe.servings === 4),
+      `${engine.name()} imported recipe should save the edited version only after approval`);
   }
   await page.evaluate(async () => {
     const { sixView } = await import('/six.js');

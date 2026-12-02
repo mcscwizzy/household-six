@@ -17,6 +17,8 @@ All groups passed: single groceries 12/12, multiple groceries 4/4, calendar date
 
 During the evaluation, 672 one-second Docker resource samples recorded a highest observed Ollama CPU reading of 203.19% and memory use of 1.851 GiB against the 4 GiB limit. These sampled maxima are not a guarantee of peak resource use or a representative household workload benchmark. The separate prior live confirmation/image/PDF checks passed 2/2; the evaluator itself confirmed no household changes. Printed school-schedule extraction, recipe-photo accuracy and malformed live-model output remain unevaluated. No cloud model or fallback was used.
 
+Subsequent deterministic recipe-import support for labeled pasted cards and Schema.org JSON-LD passed focused unit tests plus Chromium and WebKit edit/approval journeys. Those formats were added after the 112-fixture live run and are not included in its accuracy or latency measurements; these parsing paths do not invoke the model or fetch remote URLs.
+
 ## Previous live model run — December 2, 2026, before the Homefront Six additions
 
 After adding deterministic parsing for ingredient lists without quantities and making plain-text document extraction bypass model interpretation, the earlier 100-fixture suite ran against the real FastAPI app and local Ollama `qwen3.5:0.8b` in two fresh disposable households. Ollama 0.40.19 used two CPU equivalents, a 4 GiB memory cap, one concurrent inference, a 4096-token context, thinking disabled and a 2-minute keep-alive. Cloud fallback was disabled. The report is `artifacts/ai-evaluation/homefront-rerun-complete.json`. The original 100 inputs remain the prefix of the expanded fixture file, but the current 112-case run above supersedes this earlier result.
