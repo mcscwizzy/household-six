@@ -64,6 +64,20 @@ def _has_household_scoped_id(sql):
                for id_alias in id_aliases for household_alias in household_aliases)
 
 
+def _session_query_is_household_scoped(sql):
+    expression = re.compile(
+        r"\bEXISTS\s*\(\s*SELECT\s+1\s+FROM\s+users\s+u\s+WHERE\s+"
+        r"u\.id\s*=\s*sessions\.user_id\s+AND\s+u\.household_id\s*=\s*:[\w]+",
+        re.IGNORECASE | re.DOTALL,
+    )
+    joined = re.compile(
+        r"\bJOIN\s+users\s+u\s+ON\s+u\.id\s*=\s*s\.user_id\b.*?"
+        r"\bu\.household_id\s*=\s*:[\w]+",
+        re.IGNORECASE | re.DOTALL,
+    )
+    return bool(expression.search(sql) or joined.search(sql))
+
+
 class HouseholdScopingTest(unittest.TestCase):
     def test_guard_recognizes_qualified_id_and_household_predicates(self):
         self.assertTrue(_has_household_scoped_id(
@@ -134,7 +148,7 @@ class HouseholdScopingTest(unittest.TestCase):
         self.assertEqual(len(statements), 8, "expected the scoped session-management reads, updates and deletes")
         for call, sql in statements:
             with self.subTest(sql=sql.strip()):
-                self.assertRegex(sql, re.compile(r"\bhousehold_id\s*=\s*:[\w]+", re.IGNORECASE))
+                self.assertTrue(_session_query_is_household_scoped(sql), sql)
                 self.assertEqual(bound_household_expression(call), 'actor["household_id"]')
 
 

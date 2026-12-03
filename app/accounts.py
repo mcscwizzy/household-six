@@ -86,7 +86,8 @@ def set_disabled(database, actor, target_id, disabled):
                   disabled=disabled_at, id=target_id, household=actor["household_id"])
         if disabled:
             statement(connection, """DELETE FROM sessions WHERE (user_id=:id OR parent_user_id=:id)
-                AND EXISTS (SELECT 1 FROM users u WHERE u.id=:id AND u.household_id=:household)""",
+                AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id
+                    AND u.household_id=:household)""",
                 id=target_id, household=actor["household_id"])
         _audit(connection, actor, "member.disable" if disabled else "member.reactivate")
         connection.commit()
@@ -104,7 +105,8 @@ def reset_password(database, actor, target_id, password):
         statement(connection, """UPDATE users SET password_hash=:password WHERE id=:id AND household_id=:household""",
                   password=hash_password(password), id=target_id, household=actor["household_id"])
         statement(connection, """DELETE FROM sessions WHERE (user_id=:id OR parent_user_id=:id)
-            AND EXISTS (SELECT 1 FROM users u WHERE u.id=:id AND u.household_id=:household)""",
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id
+                AND u.household_id=:household)""",
             id=target_id, household=actor["household_id"])
         _audit(connection, actor, "member.password.reset")
         connection.commit()
