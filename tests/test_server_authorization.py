@@ -1,4 +1,5 @@
-"""Fail-closed checks for routes using the shared domain-write dispatcher."""
+"""Fail-closed checks for shared and specialized write dispatchers."""
+import sqlite3
 import unittest
 
 from app import permissions, server
@@ -6,6 +7,90 @@ from app.mutations import DomainError
 
 
 class DomainWriteAuthorizationTest(unittest.TestCase):
+    def test_specialized_write_routes_have_explicit_role_permission_gates(self):
+        specialized = {
+            "members.profile.update", "members.status.update", "members.password.reset",
+            "sessions.revoke", "sessions.list.household", "members.managed.create",
+            "invitations.create", "invitations.revoke", "parent-pin.update", "profiles.switch",
+            "reminders.create", "reminders.cancel", "reminders.update",
+            "notifications.preferences.update", "notifications.read",
+            "dashboard.preferences.update.self", "display.preferences.update",
+        }
+        general_dispatch_paths = {
+            "/api/setup", "/api/login", "/api/logout", "/api/items", "/api/items/{item_id}/complete",
+            "/api/members", "/api/password",
+        }
+        direct_routes = {
+            route.name for route in server.app.routes
+            if route.endpoint is server.write_api and route.name not in {"write_api", "invitations.redeem"}
+        }
+        unnamed_routes = {
+            route.path for route in server.app.routes
+            if route.endpoint is server.write_api and route.name == "write_api"
+        }
+        self.assertEqual(unnamed_routes, general_dispatch_paths)
+        self.assertEqual(direct_routes, specialized)
+
+    def test_specialized_write_permission_matrix_fails_closed_by_role(self):
+        cases = (
+            ("members.profile.update", "actor-id", {"targetId": "actor-id"}, {"owner", "admin", "adult", "child"}),
+            ("members.profile.update", "actor-id", {"targetId": "target-id"}, {"owner", "admin"}),
+            ("members.status.update", "child", {"targetId": "child", "disabled": True}, {"owner", "admin"}),
+            ("members.password.reset", "child", {"targetId": "child", "newPassword": "a sufficiently long test password"}, {"owner", "admin"}),
+            ("sessions.list.household", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("sessions.list.household", "actor-id", {"targetId": "target-id"}, {"owner", "admin"}),
+            ("sessions.revoke", "child", {"deviceId": "device"}, {"owner", "admin", "adult", "child"}),
+            ("members.managed.create", "owner", {}, {"owner", "admin"}),
+            ("invitations.create", "owner", {"role": "child"}, {"owner", "admin"}),
+            ("invitations.revoke", "owner", {}, {"owner", "admin"}),
+            ("parent-pin.update", "owner", {"pin": "539182"}, {"owner", "admin", "adult"}),
+            ("profiles.switch", "owner", {"targetId": "managed-child"}, {"owner", "admin", "adult"}),
+            ("profiles.switch", "actor-id", {"returnToParent": True}, {"child"}),
+            ("reminders.create", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("reminders.update", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("reminders.cancel", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("notifications.preferences.update", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("notifications.read", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("dashboard.preferences.update.self", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("display.preferences.update", "owner", {}, {"owner", "admin", "adult"}),
+        )
+
+        for operation, actor_role, data, allowed_roles in cases:
+            for role in permissions.ROLE_PERMISSIONS:
+                actor = {"id": actor_role, "role": role}
+                with self.subTest(operation=operation, role=role, data=data):
+                    if role in allowed_roles:
+                        server.enforce_specialized_write_permission(operation, actor, data)
+                    else:
+                        with self.assertRaises(DomainError) as denied:
+                            server.enforce_specialized_write_permission(operation, actor, data)
+                        self.assertEqual(denied.exception.status, 403)
+
+        with self.assertRaises(DomainError) as unknown_role:
+            server.enforce_specialized_write_permission(
+                "notifications.read", {"id": "actor-id", "role": "unknown"}, {},
+            )
+        self.assertEqual(unknown_role.exception.status, 403)
+
+    def test_specialized_write_gate_accepts_the_authenticated_sqlite_row_shape(self):
+        connection = sqlite3.connect(":memory:")
+        self.addCleanup(connection.close)
+        connection.row_factory = sqlite3.Row
+        actor = connection.execute("SELECT 'member-id' AS id, 'child' AS role").fetchone()
+        server.enforce_specialized_write_permission("notifications.read", actor, {})
+
+    def test_unknown_specialized_write_operation_fails_closed(self):
+        for role in permissions.ROLE_PERMISSIONS:
+            with self.subTest(role=role):
+                with self.assertRaises(DomainError) as denied:
+                    server.enforce_specialized_write_permission(
+                        "future.unmapped.specialized.write", {"id": "actor", "role": role}, {},
+                    )
+                self.assertEqual(denied.exception.status, 403)
+
+        # The named shared dispatcher owns its own operation-level permission map.
+        server.enforce_specialized_write_permission("write_api", {"id": "actor", "role": "adult"}, {})
+
     def test_every_non_public_api_route_uses_a_server_authentication_guard(self):
         public_routes = {
             ("GET", "/api/health"),
@@ -32,6 +117,20 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
                 protected_routes.append((method, path))
 
         self.assertGreater(len(protected_routes), 50)
+
+    def test_every_direct_api_read_handler_has_an_explicit_role_gate(self):
+        public = {("GET", "/api/health"), ("GET", "/api/setup-state"), ("GET", "/api/me")}
+        direct_reads = []
+        for route in server.app.routes:
+            path = getattr(route, "path", "")
+            if not path.startswith("/api/") or route.endpoint is server.read_api:
+                continue
+            if "GET" not in (getattr(route, "methods", ()) or ()) or ("GET", path) in public:
+                continue
+            names = set(getattr(getattr(route.endpoint, "__code__", None), "co_names", ()))
+            self.assertIn("require_permission", names, f"GET {path} ({route.name}) has no explicit role gate")
+            direct_reads.append(("GET", path))
+        self.assertGreater(len(direct_reads), 35)
 
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):
         shared_writers = {

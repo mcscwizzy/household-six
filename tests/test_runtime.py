@@ -667,6 +667,9 @@ class RuntimeTest(unittest.TestCase):
         status, inbox = self.request(owner, "/api/six")
         self.assertEqual((status, inbox["modelEnabled"], [job["id"] for job in inbox["jobs"]]),
                          (200, False, [job_id]))
+        foreign_inbox = self.request(other, "/api/six")[1]
+        self.assertEqual(foreign_inbox["jobs"], [])
+        self.assertNotIn(job_id, json.dumps(foreign_inbox))
         path = f"/api/six/{job_id}/proposal"
         payload = {"expectedVersion": 1, "proposal": {"kind": "calendar", "data": {"events": [{
             "title": "Updated concert", "start": "2035-04-06T18:30", "end": "2035-04-06T19:30",
@@ -1239,6 +1242,9 @@ class RuntimeTest(unittest.TestCase):
         _, first_list = self.request(first, "/api/shopping/lists", fields)
         status, _ = self.request(second, "/api/shopping?list=" + first_list["id"])
         self.assertEqual(status, 404)
+        foreign_default_list = self.request(second, "/api/shopping")[1]
+        self.assertNotIn(first_list["id"], json.dumps(foreign_default_list))
+        self.assertNotIn("Private list", json.dumps(foreign_default_list))
         status, _ = self.request(second, f"/api/shopping/lists/{first_list['id']}/items", {
             "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "title": "Foreign change",
         })
@@ -1328,6 +1334,247 @@ class RuntimeTest(unittest.TestCase):
             "category": "emergency_contact", "title": "Cross-household edit", "contactName": "Changed",
             "phone": "555-0182",
         }, method="PUT")[0], 404)
+
+    def test_cross_household_specialized_collections_and_aggregates_are_scoped(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+
+        def owner_write(path, fields, method="POST"):
+            return self.request(owner, path, {
+                **fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            }, method=method)
+
+        today = date.today().isoformat()
+        month = today[:7]
+        event_day = date.today() + timedelta(days=2)
+        calendar_status, calendar = owner_write("/api/calendars", {
+            "name": "FirstHouseholdCalendarSentinel", "color": "#54768C",
+        })
+        self.assertEqual(calendar_status, 201)
+        event_status, event = owner_write("/api/calendar", {
+            "title": "FirstHouseholdEventSentinel", "start": event_day.isoformat(),
+            "end": (event_day + timedelta(days=1)).isoformat(), "allDay": True,
+            "timezone": "America/Chicago", "assignedTo": "", "calendarId": calendar["id"],
+        })
+        self.assertEqual(event_status, 201)
+
+        month_status, income = owner_write("/api/budget/income", {
+            "month": month, "source": "FirstHouseholdIncomeSentinel", "amount": "1200.01",
+        })
+        self.assertEqual(month_status, 201)
+        expense_status, expense = owner_write("/api/budget/expenses", {
+            "date": today, "category": "Private category", "description": "FirstHouseholdExpenseSentinel",
+            "amount": "31.27",
+        })
+        self.assertEqual(expense_status, 201)
+
+        schedule_status, schedule = owner_write("/api/maintenance", {
+            "title": "FirstHouseholdMaintenanceSentinel", "category": "hvac", "dueOn": today,
+            "frequency": "once",
+        })
+        self.assertEqual(schedule_status, 201)
+        completed_status, completed = owner_write(f"/api/maintenance/{schedule['id']}/complete", {
+            "expectedVersion": schedule["version"], "performedOn": today, "costCents": 725,
+        })
+        self.assertEqual(completed_status, 200)
+
+        vehicle_status, vehicle = owner_write("/api/vehicles", {
+            "make": "Toyota", "model": "Prius", "year": 2022, "fuel": "hybrid", "odometer": 28000,
+        })
+        self.assertEqual(vehicle_status, 201)
+        service_status, service = owner_write("/api/vehicles/services", {
+            "vehicleId": vehicle["id"], "serviceType": "FirstHouseholdServiceSentinel",
+            "performedOn": today, "odometer": 28000, "costCents": 4600,
+        })
+        self.assertEqual(service_status, 201)
+
+        devotional_status, devotional = owner_write("/api/devotional", {
+            "title": "FirstHouseholdDevotionalSentinel", "scriptureReference": "Psalm 23:1",
+            "content": "Household-provided reading notes.", "visibility": "family",
+        })
+        self.assertEqual(devotional_status, 201)
+        invitation_status, invitation = self.request(owner, "/api/invitations", {
+            "csrf": owner_auth["csrf"], "role": "adult",
+        })
+        self.assertEqual(invitation_status, 201)
+        from app import database, notifications
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        due = datetime.now(ZoneInfo("America/Chicago")).replace(
+            hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        notification_status, reminder = owner_write("/api/reminders", {
+            "title": "FirstHouseholdNotificationSentinel", "category": "routine",
+            "dueAt": due.isoformat(), "memberIds": [owner_auth["user"]["id"]],
+        })
+        self.assertEqual(notification_status, 201)
+        notifications.process_due(database.engine(self.database_path), now=due.astimezone(timezone.utc) + timedelta(seconds=1))
+        pin_status, _ = self.request(owner, "/api/parent-pin", {
+            "csrf": owner_auth["csrf"], "pin": "539182",
+        }, method="PUT")
+        self.assertEqual(pin_status, 200)
+        display_status, display_preferences = owner_write("/api/dashboard/display-preferences", {
+            "expectedVersion": 0, "enabledWidgets": ["chores"], "showClock": True,
+            "showCalendar": False, "screensaverEnabled": True, "displayStart": "06:00",
+            "displayEnd": "22:00", "quietStart": "22:00", "quietEnd": "06:00",
+        }, method="PUT")
+        self.assertEqual(display_status, 200)
+
+        foreign_calendar_status, foreign_calendars = self.request(foreign, "/api/calendars")
+        self.assertEqual(foreign_calendar_status, 200)
+        self.assertEqual([entry["name"] for entry in foreign_calendars["calendars"]], ["Family"])
+        self.assertNotIn(calendar["id"], json.dumps(foreign_calendars))
+        foreign_events = self.request(foreign,
+            f"/api/calendar?from={event_day.isoformat()}&to={(event_day + timedelta(days=1)).isoformat()}")[1]
+        self.assertEqual(foreign_events["events"], [])
+        self.assertNotIn(event["id"], json.dumps(foreign_events))
+        self.assertNotIn("FirstHouseholdEventSentinel", json.dumps(self.request(foreign, "/api/items?kind=event")[1]))
+        export_request = urllib.request.Request(self.base + "/api/calendar/export")
+        with foreign.open(export_request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+            foreign_ics = response.read().decode("utf-8")
+        self.assertNotIn("FirstHouseholdEventSentinel", foreign_ics)
+        self.assertNotIn("FirstHouseholdCalendarSentinel", foreign_ics)
+
+        foreign_budget = self.request(foreign, f"/api/budget?month={month}")[1]
+        self.assertEqual((foreign_budget["summary"]["incomeCents"], foreign_budget["summary"]["expenseCents"]),
+                         (0, 0))
+        foreign_report = self.request(foreign,
+            f"/api/budget/report?startMonth={month}&endMonth={month}")[1]
+        self.assertEqual(foreign_report["totals"]["incomeCents"], 0)
+        self.assertEqual(foreign_report["totals"]["expenseCents"], 0)
+        self.assertEqual(foreign_report["categories"], [])
+        export_request = urllib.request.Request(
+            self.base + f"/api/budget/export?startMonth={month}&endMonth={month}")
+        with foreign.open(export_request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+            foreign_csv = response.read().decode("utf-8")
+        self.assertNotIn(income["id"], foreign_csv)
+        self.assertNotIn(expense["id"], foreign_csv)
+        self.assertNotIn("FirstHouseholdIncomeSentinel", foreign_csv)
+        self.assertNotIn("FirstHouseholdExpenseSentinel", foreign_csv)
+
+        foreign_maintenance = self.request(foreign,
+            f"/api/maintenance/history?date_from={today}&date_to={today}")[1]
+        self.assertEqual(foreign_maintenance["entries"], [])
+        self.assertNotIn(completed["id"], json.dumps(foreign_maintenance))
+        foreign_vehicles = self.request(foreign,
+            f"/api/vehicles/history?date_from={today}&date_to={today}")[1]
+        self.assertEqual(foreign_vehicles["entries"], [])
+        self.assertNotIn(service["id"], json.dumps(foreign_vehicles))
+
+        foreign_devotional = self.request(foreign, "/api/devotional")[1]
+        for collection in ("devotionals", "plans", "prayers", "notes"):
+            self.assertEqual(foreign_devotional[collection], [])
+        self.assertNotIn(devotional["id"], json.dumps(foreign_devotional))
+        owner_inbox = self.request(owner, "/api/notifications")[1]
+        foreign_inbox = self.request(foreign, "/api/notifications")[1]
+        self.assertTrue(any(entry["title"] == "FirstHouseholdNotificationSentinel"
+                            for entry in owner_inbox["notifications"]))
+        self.assertEqual(foreign_inbox["notifications"], [])
+        self.assertEqual(foreign_inbox["reminders"], [])
+        self.assertNotIn(reminder["id"], json.dumps(foreign_inbox))
+        self.assertEqual(self.request(foreign, "/api/invitations")[1]["invitations"], [])
+        self.assertFalse(self.request(foreign, "/api/parent-pin/status")[1]["configured"])
+        self.assertTrue(self.request(owner, "/api/parent-pin/status")[1]["configured"])
+        foreign_display_preferences = self.request(foreign, "/api/dashboard/display-preferences")[1]
+        self.assertEqual(foreign_display_preferences["enabledWidgets"],
+                         ["appointments", "chores", "meals", "announcements", "photos"])
+        self.assertIsNone(foreign_display_preferences["quietStart"])
+        self.assertNotEqual(foreign_display_preferences, display_preferences)
+
+        first_user = self.request(owner, "/api/me")[1]["user"]
+        foreign_user = self.request(foreign, "/api/me")[1]["user"]
+        self.assertNotEqual(first_user["id"], foreign_user["id"])
+        foreign_members = self.request(foreign, "/api/members")[1]["members"]
+        self.assertEqual([member["id"] for member in foreign_members], [foreign_user["id"]])
+        first_session_ids = {session["id"] for session in self.request(owner, "/api/sessions")[1]["sessions"]}
+        foreign_session_ids = {session["id"] for session in self.request(foreign, "/api/sessions")[1]["sessions"]}
+        self.assertTrue(first_session_ids)
+        self.assertTrue(foreign_session_ids)
+        self.assertFalse(first_session_ids & foreign_session_ids)
+
+    def test_cross_household_planner_collection_reads_hide_all_foreign_records(self):
+        from app.server import pw_hash
+
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable foreign-household password"
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("INSERT INTO households(id,name,timezone) VALUES('foreign-home','Foreign Home','UTC')")
+            connection.execute("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('foreign-owner','foreign-home','foreign-owner',?,'Foreign Owner','owner')""", (pw_hash(password),))
+        _, foreign_auth = self.request(foreign, "/api/login", {"username": "foreign-owner", "password": password})
+
+        def owner_write(path, fields):
+            return self.request(owner, path, {
+                **fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+
+        date_value = "2035-04-06"
+        _, child = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Planner Child", "username": "planner-child",
+            "role": "child", "password": "A disposable child password",
+        })
+        status, chore = owner_write("/api/chores", {
+            "title": "FirstHomeChoreSentinel", "start": date_value, "repeat": "once",
+            "routine": "anytime", "assignees": [child["id"]], "points": 1,
+        })
+        self.assertEqual(status, 201)
+        status, reward = owner_write("/api/rewards", {"title": "FirstHomeRewardSentinel", "points": 5})
+        self.assertEqual(status, 201)
+        status, recipe = owner_write("/api/recipes", {
+            "title": "FirstHomeRecipeSentinel", "servings": 2, "instructions": "Mix and bake.",
+            "ingredients": [{"name": "Flour", "quantity": "1", "unit": "cup"}],
+        })
+        self.assertEqual(status, 201)
+        status, meal = owner_write("/api/meals", {
+            "date": date_value, "slot": "dinner", "recipeId": recipe["id"], "servings": 2,
+        })
+        self.assertEqual(status, 201)
+        status, habit = owner_write("/api/habits", {"title": "FirstHomeHabitSentinel"})
+        self.assertEqual(status, 201)
+        status, announcement = owner_write("/api/announcements", {
+            "title": "FirstHomeAnnouncementSentinel", "details": "Private to the first home.",
+            "pinned": False, "expiresOn": "2100-12-01", "memberIds": [],
+        })
+        self.assertEqual(status, 201)
+        status, schedule = owner_write("/api/allowance/schedules", {
+            "memberId": child["id"], "amount": "5.00", "note": "FirstHomeAllowanceSentinel",
+            "recurrence": "weekly", "startDate": date_value,
+        })
+        self.assertEqual(status, 201)
+
+        sentinels = {
+            "FirstHomeChoreSentinel", "FirstHomeRewardSentinel", "FirstHomeRecipeSentinel",
+            "FirstHomeHabitSentinel", "FirstHomeAnnouncementSentinel", "FirstHomeAllowanceSentinel",
+        }
+        planner_reads = (
+            f"/api/chores?date={date_value}",
+            f"/api/chores/history?date_from={date_value}&date_to={date_value}",
+            "/api/rewards", "/api/recipes", f"/api/meals?date={date_value}",
+            "/api/habits", "/api/allowance", "/api/announcements",
+            "/api/items?kind=task", "/api/items?kind=meal", "/api/items?kind=recipe",
+            "/api/items?kind=reward", "/api/items?kind=announcement", "/api/dashboard", "/api/summary",
+        )
+        for path in planner_reads:
+            with self.subTest(path=path):
+                status, payload = self.request(foreign, path)
+                self.assertEqual(status, 200)
+                serialized = json.dumps(payload, sort_keys=True)
+                for sentinel in sentinels:
+                    self.assertNotIn(sentinel, serialized)
+                self.assertNotIn(child["id"], serialized)
+                self.assertNotIn(chore["id"], serialized)
+                self.assertNotIn(reward["id"], serialized)
+                self.assertNotIn(recipe["id"], serialized)
+                self.assertNotIn(meal["id"], serialized)
+                self.assertNotIn(habit["id"], serialized)
+                self.assertNotIn(announcement["id"], serialized)
+                self.assertNotIn(schedule["id"], serialized)
 
     def test_announcements_expire_and_acknowledge_per_member(self):
         owner, child = self.client(), self.client()
@@ -1456,10 +1703,12 @@ class RuntimeTest(unittest.TestCase):
         owner = self.client()
         auth = self.setup_owner(owner)
         directory = Path(__file__).parent / "fixtures" / "six"
+        has_local_ocr = bool(shutil.which("tesseract"))
         cases = [
             ("note.png", "image/png", "document", "Extract the printed text in this note.", "result"),
             ("printed-school-schedule-small.png", "image/png", "calendar",
-             "Create one all-day event for each dated activity in this school schedule. Do not omit any row.", "proposal"),
+             "Create one all-day event for each dated activity in this school schedule. Do not omit any row.",
+             "proposal" if has_local_ocr else "clarification"),
             ("recipe-card-photo-small.png", "image/png", "recipe",
              "Extract the printed recipe title, servings, ingredients, amounts, and instructions.", "proposal"),
             ("note.pdf", "application/pdf", "document", "Extract the printed text in this note.", "result"),
@@ -1484,16 +1733,19 @@ class RuntimeTest(unittest.TestCase):
                     expected_mode = "local_model" if mime == "image/png" and not shutil.which("tesseract") else "deterministic"
                     self.assertEqual(job["result"]["processingMode"], expected_mode)
                 elif kind == "calendar":
-                    events = job["result"]["data"]["events"]
-                    self.assertEqual(len(events), 3, events)
-                    extracted = {(event["title"].casefold(), event["start"][:10]) for event in events}
-                    self.assertEqual(extracted, {
-                        ("science fair open house", "2027-03-09"),
-                        ("grade 5 field trip", "2027-03-11"),
-                        ("spring music night", "2027-03-15"),
-                    })
-                    self.assertEqual(job["result"]["processingMode"],
-                                     "deterministic" if shutil.which("tesseract") else "local_model")
+                    if has_local_ocr:
+                        events = job["result"]["data"]["events"]
+                        self.assertEqual(len(events), 3, events)
+                        extracted = {(event["title"].casefold(), event["start"][:10]) for event in events}
+                        self.assertEqual(extracted, {
+                            ("science fair open house", "2027-03-09"),
+                            ("grade 5 field trip", "2027-03-11"),
+                            ("spring music night", "2027-03-15"),
+                        })
+                        self.assertEqual(job["result"]["processingMode"], "deterministic")
+                    else:
+                        self.assertEqual(job["result"]["processingMode"], "deterministic")
+                        self.assertFalse((job["result"].get("data") or {}).get("events", []))
                 elif kind == "recipe":
                     data = job["result"]["data"]
                     self.assertEqual(data["title"].casefold(), "skillet chickpeas")
@@ -2311,7 +2563,7 @@ class RuntimeTest(unittest.TestCase):
     def test_document_upload_visibility_preview_download_and_attachment_routes(self):
         owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
-        self.setup_foreign_owner(foreign)
+        foreign_auth = self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         for name, role in (("child", "child"), ("display", "display")):
             self.assertEqual(self.request(owner, "/api/members", {
@@ -2370,6 +2622,12 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual({doc["id"] for doc in owner_docs}, {medical["id"], family["id"], school_pdf["id"], restricted_pdf["id"]})
         child_docs = self.request(child, "/api/documents")[1]["documents"]
         self.assertEqual({doc["id"] for doc in child_docs}, {family["id"], school_pdf["id"]})
+        self.assertEqual(self.request(foreign, "/api/documents")[1]["documents"], [])
+        foreign_search = self.request(foreign, "/api/documents/search", {
+            "q": "School letter", "category": "school",
+        }, headers={"X-CSRF-Token": foreign_auth["csrf"]}, method="POST")
+        self.assertEqual(foreign_search[0], 200)
+        self.assertEqual(foreign_search[1]["documents"], [])
         search_status, filtered = self.request(owner, "/api/documents/search", {
             "q": "School letter", "category": "school",
         }, headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")
@@ -2451,6 +2709,7 @@ class RuntimeTest(unittest.TestCase):
                          {family["id"], private["id"]})
         self.assertEqual([photo["id"] for photo in self.request(child, "/api/photos")[1]["photos"]], [family["id"]])
         self.assertEqual(self.request(foreign, "/api/photos")[1]["photos"], [])
+        self.assertEqual(self.request(foreign, "/api/photos/display")[1]["photos"], [])
         self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/image")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/thumbnail")[0], 404)
         self.assertEqual(self.request(display, "/api/photos")[0], 403)

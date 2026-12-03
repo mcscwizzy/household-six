@@ -407,6 +407,7 @@ class RequestContext:
                 return self.json(403, {"error": "This read-only display cannot change household data."})
             if not self.csrf_ok(data.get("csrf")):
                 return self.json(403, {"error": "Refresh the page and try again."})
+            enforce_specialized_write_permission(operation, user, data)
             if path == "/api/logout":
                 with connect() as con:
                     con.execute("DELETE FROM sessions WHERE id_hash=?", (user["id_hash"],))
@@ -910,6 +911,7 @@ def parent_pin_status_read(request: Request):
 @app.get("/api/notifications")
 def notifications_read(request: Request):
     user = authorized(RequestContext(request))
+    require_permission(user, "notifications.read.self")
     return notifications.load(database.engine(DB_PATH), user)
 
 
@@ -928,6 +930,60 @@ def authorized(context, *, mutation=None):
 def require_permission(user, permission):
     if not permissions.allowed(user["role"], permission):
         raise DomainError(403, "This account cannot access that household information.")
+
+
+_SPECIALIZED_WRITE_PERMISSION_RULES = {
+    "members.profile.update": lambda user, data: (
+        "profile.self.edit" if data.get("targetId") == user["id"] else "members.manage",
+    ),
+    "members.status.update": lambda user, data: ("members.access.manage",),
+    "members.password.reset": lambda user, data: ("members.password.reset",),
+    "sessions.revoke": lambda user, data: ("sessions.manage.self", "sessions.manage.household"),
+    "sessions.list.household": lambda user, data: (
+        ("sessions.manage.household",) if data.get("targetId") else ("sessions.manage.self",)
+    ),
+    "members.managed.create": lambda user, data: ("members.manage",),
+    "invitations.create": lambda user, data: ("invitations.manage",),
+    "invitations.revoke": lambda user, data: ("invitations.manage",),
+    "parent-pin.update": lambda user, data: ("parent_pin.manage",),
+    "profiles.switch": lambda user, data: (
+        "profile.switch.return" if data.get("returnToParent") is True else "parent_pin.manage",
+    ),
+    "reminders.create": lambda user, data: (
+        "reminder.create.self" if user["role"] == "child" else "reminders.manage",
+    ),
+    "reminders.cancel": lambda user, data: ("reminders.manage", "reminder.create.self"),
+    "reminders.update": lambda user, data: ("reminders.manage", "reminder.create.self"),
+    "notifications.preferences.update": lambda user, data: ("notifications.preferences.self",),
+    "notifications.read": lambda user, data: ("notifications.read.self",),
+    "dashboard.preferences.update.self": lambda user, data: ("dashboard.preferences.update.self",),
+    "display.preferences.update": lambda user, data: ("display.configure",),
+}
+
+
+def enforce_specialized_write_permission(operation, user, data):
+    """Apply a role gate to specialized write_api routes before service validation.
+
+    Domain services still enforce household scope, target ownership, profile switching,
+    expected versions, and mutation receipts. This gate makes role authorization
+    explicit at the HTTP dispatcher boundary as well.
+    """
+    rule = _SPECIALIZED_WRITE_PERMISSION_RULES.get(operation)
+    if rule is None:
+        # The shared dispatcher applies its own per-operation permission map.
+        # Every other named write_api route must have a specialized rule.
+        if operation == "write_api":
+            return
+        raise DomainError(403, "This account cannot perform that household action.")
+    required = rule(user, data)
+    if isinstance(required, str):
+        required = (required,)
+    try:
+        role = user["role"]
+    except (TypeError, KeyError, IndexError):
+        role = None
+    if not any(permissions.allowed(role, permission) for permission in required):
+        raise DomainError(403, "This account cannot perform that household action.")
 
 
 def write_permission(operation, role):

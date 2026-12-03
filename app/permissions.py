@@ -40,7 +40,7 @@ ROLE_PERMISSIONS = MappingProxyType({
         "sessions.manage.self", "password.change.self",
         "documents.read", "photos.read", "photos.display.read",
         "devotional.private.read", "devotional.note.self", "reading.progress.self",
-        "prayer.create.self", "prayer.manage.self", "notifications.read.self",
+        "prayer.create.self", "prayer.manage.self", "profile.switch.return", "notifications.read.self",
         "notifications.preferences.self", "reminder.create.self",
     } | _SELF_WRITE),
     "display": frozenset({

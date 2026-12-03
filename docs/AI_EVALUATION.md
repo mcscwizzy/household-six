@@ -1,6 +1,25 @@
 # AI evaluation
 
-## Current live run — December 2, 2026
+## Current-tree live rerun — December 2, 2026
+
+The checked-in 112-fixture suite was rerun against the current application code and actual local Ollama `qwen3.5:0.8b` service, using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report is `artifacts/ai-evaluation/homefront-six-live-20261203-complete.json`; its three batch reports are alongside it. No proposal was confirmed or applied. Cloud fallback was disabled. This rerun did not collect Docker resource samples.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 112 / 112 (100%) |
+| Processing path | 105 deterministic, 7 local-model |
+| Requests confirmed or applied by the evaluator | 0 |
+| All-request latency | 1.138 s median, 5.252 s p95 |
+| Deterministic-path latency | 1.135 s median, 1.166 s p95 |
+| Local-model-path latency | 5.554 s median, 101.295 s p95 |
+
+All 112 fixture checks passed. The seven local-model requests were one invalid-date request and six household-question routes; new inventory, maintenance, vehicle and schedule routing plus grocery, calendar, chore, recipe, inventory-addition and maintenance proposals used deterministic application logic. The invalid-date request took 101.295 seconds and ended in the expected `failed` state. This score measures end-to-end behavior on the checked fixtures, not general model accuracy. It does not evaluate printed school schedules, recipe photographs, or OCR quality; the separate attachment findings below remain applicable.
+
+## Current live attachment probes — December 2, 2026
+
+A fresh FastAPI instance used an isolated disposable database and the already-running local Ollama `qwen3.5:0.8b` endpoint. The host has `pdftotext` but no Tesseract, so the school-schedule image correctly produced a deterministic clarification with zero proposed events instead of vision-derived dates. The scanned note and small synthetic recipe-card image reached actual local-model inference; the note contained the expected “library” text, and the recipe proposal passed checks for the title “Skillet Chickpeas,” three servings, chickpeas/olive oil/garlic/spinach/salt, and skillet instructions. The text-bearing PDF used deterministic local extraction and contained the expected text. Measured request times were 28.362 seconds for the note, 56.383 seconds for the recipe photo, 1.114 seconds for schedule clarification and 1.122 seconds for PDF extraction. The updated opt-in authenticated HTTP regression for all four cases passed 1/1 in 85.662 seconds. No proposal was confirmed. This checks one synthetic image of each type; it does not establish general vision, OCR or photo accuracy.
+
+## Earlier 112-fixture run — December 2, 2026
 
 The expanded 112-fixture suite ran through the current FastAPI/Uvicorn application against the actual local Ollama `qwen3.5:0.8b` service in three fresh, disposable household databases (batches of 50, 50 and 12). Ollama 0.40.19 used the configured two CPU equivalents, 4 GiB memory limit, one concurrent inference, 4096-token context, thinking disabled and 2-minute keep-alive. Cloud fallback was disabled. The merged report is `artifacts/ai-evaluation/homefront-six-112-20261202-complete.json`; batch reports are alongside it.
 
@@ -23,7 +42,7 @@ Subsequent deterministic recipe-import support for labeled pasted cards and Sche
 
 The opt-in `test_six_real_attachment_extraction` ran through the authenticated FastAPI endpoint with disposable data and the actual local `qwen3.5:0.8b` service. It processed a generic note image, printed school-schedule image, synthetic recipe-card image and text-bearing PDF. The note image and PDF returned expected text; the recipe card passed checked title, serving count, ingredient-name and instruction checks. The schedule proposal contained all three expected titles, but the model changed the dates to December 9, 11 and 15, 2026 instead of the printed March 9, 11 and 15, 2027. That schedule subtest failed; no proposal was confirmed. The four-case run took 127.2 seconds. This is a concrete model accuracy failure, not a mocked evaluation. The recipe-card fixture is synthetic artwork rather than a real food photograph.
 
-After that failure, calendar image routing was changed so unreadable or unsupported OCR cannot fall through to vision inference. A regression job supplies a model that returns the three wrong dates and confirms the user receives a deterministic clarification with no calendar records created. A clear single OCR event row now also produces a deterministic pending proposal; multi-row schedules remain reviewable batches. The existing browser-sized synthetic JPEG OCR test still covers the successful multi-date extraction path. This host currently has no local Tesseract or Ollama executable and the Docker socket is inaccessible under its active sandbox permissions, so the new routing change has not been re-evaluated against live model inference or the Compose OCR image in this turn.
+After that failure, calendar image routing was changed so unreadable or unsupported OCR cannot fall through to vision inference. A regression job supplies a model that returns the three wrong dates and confirms the user receives a deterministic clarification with no calendar records created. A clear single OCR event row now also produces a deterministic pending proposal; multi-row schedules remain reviewable batches. The existing browser-sized synthetic JPEG OCR test still covers the successful multi-date extraction path. The current-tree fixture rerun covers the checked text and structured-input cases; the separate live attachment rerun verifies safe clarification without Tesseract and one synthetic recipe-photo result. It does not measure printed-schedule recognition or general photo/OCR accuracy.
 
 A separate direct request with the 1000×1200 synthetic schedule image exceeded the local inference request's 100-second deadline and returned an Ollama 500. The browser now converts image attachments to a white-backed JPEG with a longest edge no greater than 640 pixels; Chromium and WebKit verified that a 1000×1200 PNG became a 533×640, 31,499-byte JPEG request. The Six API also rejects image headers above 768 pixels per edge, so direct API clients cannot bypass the bounded image path. This limits the normal browser workload but does not improve the model's date reasoning.
 

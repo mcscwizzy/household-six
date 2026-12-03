@@ -35,6 +35,8 @@ class AccountAdministrationTest(unittest.TestCase):
         self.assertTrue(permissions.allowed("adult", "parent_pin.manage"))
         self.assertTrue(permissions.allowed("child", "sessions.manage.self"))
         self.assertTrue(permissions.allowed("child", "password.change.self"))
+        self.assertTrue(permissions.allowed("child", "profile.switch.return"))
+        self.assertFalse(permissions.allowed("child", "parent_pin.manage"))
         self.assertFalse(permissions.allowed("display", "sessions.manage.self"))
         self.assertFalse(permissions.allowed("display", "password.change.self"))
         self.assertTrue(all(permissions.allowed(role, "display.configure") for role in {"owner", "admin", "adult"}))

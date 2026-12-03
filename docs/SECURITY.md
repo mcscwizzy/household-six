@@ -1,5 +1,7 @@
 # Security
 
+- Every specialized `write_api` mutation now passes an explicit dispatcher-level role gate before its handler runs; unknown named operations fail closed. Direct API GET handlers also have explicit role gates, including notifications. The policy table distinguishes self-profile edits from member management, self-session access from household session administration, child return-to-parent switching from adult-to-managed-child switching, and self reminders from adult reminder management. Tests enumerate all specialized routes, check direct-read gate coverage, exercise each write policy across the five roles and deny unknown roles and operation names. Live HTTP tests cover planner collection isolation across households, identified records in calendar/property/budget/emergency, and document/photo access. The services remain responsible for household-scoped object lookup, linked-parent validation, PIN checks, mutation receipts and expected versions. Complete query and household-isolation audits remain open.
+
 - Use only behind trusted HTTPS for LAN access. The default Compose bind is loopback.
 - The service hashes passwords with scrypt and stores only a SHA-256 digest of random session IDs and CSRF tokens.
 - Cookies are HttpOnly and SameSite=Strict, and are marked Secure when `APP_URL` is HTTPS.
