@@ -23,6 +23,16 @@ Configure a compatible local MCP client to launch `python -m app.private_mcp ser
 
 Calendar returns events for the next 31 days and calendar metadata; chores returns schedules and history; shopping returns the default grocery list; meals returns this week's planned meals; recipes returns the recipe library; maintenance returns schedules, history and inert templates; vehicles returns profiles and service records; inventory returns stock and history. Meal scope does not include the recipe library or shopping lists.
 
+## Compatible local clients
+
+Household Six speaks standard MCP transports, but the project has not acceptance-tested third-party client apps. Current client setup documented by the publishers includes:
+
+- **Cursor** can launch command-based stdio servers or connect to HTTP servers. Use a user-level `~/.cursor/mcp.json` entry for the LAN endpoint so the bearer token is not placed in a shared repository file. See [Cursor's MCP guide](https://cursor.com/guides/coding-agent-mcp).
+- **Visual Studio Code with GitHub Copilot** can add MCP servers using stdio or HTTP from its MCP Servers setup. Store the connection in the personal Copilot configuration, not a shared workspace file. See [VS Code's MCP setup](https://code.visualstudio.com/docs/agent-customization/mcp-servers).
+- **Claude Desktop** currently documents local MCP servers through Desktop Extensions. Household Six does not ship a packaged Claude Desktop extension, so connecting it there requires an extension package or a client setup that can launch this server as stdio. See [Anthropic's local MCP guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop).
+
+For HTTP clients, configure the exact trusted HTTPS `/mcp` URL and an `Authorization: Bearer <issued-token>` header. For stdio clients, run the command on the machine that can access the same `DATA_DIR`. Issue read-only credentials by default and keep bearer tokens out of project files, shell history and chat. These publisher docs establish transport setup options; they do not establish Household Six compatibility, which still needs a real client acceptance check.
+
 ## Optional Streamable HTTP
 
 The LAN endpoint is mounted at `/mcp`. Enable it only after installing the optional SDK and setting a trusted `APP_URL` for the household site. `MCP_HTTP_ENABLED` is an additional switch; enabling general MCP alone does not open the HTTP route. Configure the reverse proxy to pass the original `Host` and `Origin` headers and terminate trusted HTTPS. No router changes, public tunnel or cloud endpoint is created.
