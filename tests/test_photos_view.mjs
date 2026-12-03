@@ -21,6 +21,14 @@ const videoGallery = photosView({ photos: [video] }, false);
 assert.match(videoGallery, /<video[^>]*controls[^>]*src="\/api\/photos\/clip\/image"/,
   'saved videos have native direct playback in the album');
 
+const hostileText = '<svg onload="window.__photoXss=1"></svg>';
+const hostilePhoto = { ...photo, id: hostileText, album: hostileText, caption: hostileText,
+  originalName: hostileText, thumbnailUrl: hostileText, imageUrl: hostileText };
+const hostileView = photosView({ photos: [hostilePhoto], albums: [hostileText] }, true);
+assert.doesNotMatch(hostileView, /<svg onload=/, 'user text and media URLs never become SVG markup');
+assert.match(hostileView, /&lt;svg onload=&quot;window\.__photoXss=1&quot;&gt;&lt;\/svg&gt;/,
+  'untrusted photo fields are encoded for both text and quoted attribute contexts');
+
 const now = new Date('2026-12-01T18:30:00Z');
 const wall = wallView({ wallPreferences: { enabledWidgets: ['photos'], showClock: true, showCalendar: true,
   screensaverEnabled: true }, appointments: [], chores: [], meals: [] }, { items: [] }, 'Home', 'America/Chicago', now,
