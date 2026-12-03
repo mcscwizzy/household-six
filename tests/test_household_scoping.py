@@ -11,10 +11,12 @@ from app.database import migrate
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Reviewed exceptions to a literal household predicate: unauthenticated lookups by
-# globally unique account/invitation identifiers; single-process scheduler/assistant
-# queue admission, recovery and due-job sweeps; session-token lookup joined to its
-# owner; and an opaque document storage-key collision check.
+# Reviewed exceptions to a direct predicate on the query's root alias: globally
+# unique account/invitation/token lookups; owner-scoped session and CSRF operations
+# that bind through users.household_id; single-process scheduler/assistant sweeps;
+# household-equality joins in private MCP and allowance queries; per-branch scoped
+# archived-budget unions; and an opaque document storage-key collision check. The
+# static guard intentionally does not infer authorization through joins or EXISTS.
 REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/accounts.py", "SELECT 1 FROM users WHERE username=:username COLLATE NOCASE"),
     ("app/server.py", "SELECT id,password_hash,disabled_at,managed_profile FROM users WHERE username=? COLLATE NOCASE LIMIT 1"),
@@ -31,6 +33,25 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/devotional.py", "SELECT r.source_key,r.household_id,r.created_by,h.timezone FROM scheduled_reminders r JOIN households h ON h.id=r.household_id WHERE r.source_key LIKE 'devotional.plan:%'"),
     ("app/private_mcp.py", "SELECT id,household_id,role FROM users WHERE username=:name COLLATE NOCASE AND disabled_at IS NULL"),
     ("app/documents.py", "SELECT 1 FROM documents WHERE storage_key=:key"),
+    ("app/server.py", "SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN csrf_tokens c ON c.session_id_hash=s.id_hash AND c.token_hash=? WHERE s.id_hash=? AND u.household_id=? AND (s.csrf_hash=? OR c.token_hash IS NOT NULL)"),
+    ("app/server.py", "UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)"),
+    ("app/server.py", "UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND user_id=? AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)"),
+    ("app/server.py", "DELETE FROM sessions WHERE user_id=? AND id_hash<> ? AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)"),
+    ("app/server.py", "DELETE FROM sessions WHERE id_hash=? AND user_id=? AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)"),
+    ("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND token_hash NOT IN (SELECT token_hash FROM csrf_tokens WHERE session_id_hash=? ORDER BY created_at DESC,token_hash DESC LIMIT 16) AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=? AND u.household_id=?)"),
+    ("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=csrf_tokens.session_id_hash AND u.household_id=?)"),
+    ("app/accounts.py", "SELECT u.id,u.role,s.parent_user_id,s.device_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.device_id=:session AND u.household_id=:household"),
+    ("app/accounts.py", "SELECT device_id,created_at,expires_at,device_name FROM sessions WHERE (user_id=:member OR parent_user_id=:member) AND device_id IS NOT NULL AND expires_at>:now AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household) ORDER BY created_at DESC,device_id"),
+    ("app/accounts.py", "DELETE FROM sessions WHERE (user_id=:id OR parent_user_id=:id) AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)"),
+    ("app/accounts.py", "DELETE FROM sessions WHERE device_id=:session AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)"),
+    ("app/accounts.py", "UPDATE sessions SET user_id=:target,parent_user_id=:parent WHERE id_hash=:session AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)"),
+    ("app/accounts.py", "UPDATE sessions SET user_id=:parent,parent_user_id=NULL WHERE id_hash=:session AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)"),
+    ("app/accounts.py", "SELECT s.user_id,s.parent_user_id,u.household_id,u.role,u.managed_profile FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=:session AND u.household_id=:household AND u.disabled_at IS NULL"),
+    ("app/private_mcp.py", "SELECT u.id,u.household_id,u.role FROM users u JOIN mcp_grants g ON g.actor_id=u.id AND g.household_id=u.household_id WHERE g.id=:id AND u.username=:name COLLATE NOCASE"),
+    ("app/private_mcp.py", "SELECT u.id,u.role,u.household_id,h.timezone,g.scopes,g.id AS grant_id FROM mcp_grants g JOIN users u ON u.id=g.actor_id AND u.household_id=g.household_id JOIN households h ON h.id=g.household_id WHERE g.token_hash=:hash AND g.revoked_at IS NULL AND g.expires_at>CURRENT_TIMESTAMP AND u.disabled_at IS NULL"),
+    ("app/assistant.py", "SELECT j.id,j.household_id,j.actor_id,j.kind,j.payload,u.role,u.disabled_at,h.timezone FROM assistant_jobs j JOIN users u ON j.actor_id=u.id AND j.household_id=u.household_id JOIN households h ON h.id=j.household_id WHERE j.state='queued' AND j.expires_at>CURRENT_TIMESTAMP ORDER BY j.created_at,j.id LIMIT 1"),
+    ("app/allowance.py", "SELECT s.*,u.disabled_at,h.timezone FROM allowance_schedules s JOIN households h ON h.id=s.household_id JOIN users u ON u.id=s.member_id AND u.household_id=s.household_id WHERE s.state='active' AND s.next_due<=:max_day ORDER BY s.next_due,s.id LIMIT :scan_limit"),
+    ("app/budget.py", "SELECT archived.kind,archived.id,archived.date,archived.month,archived.label, archived.category,archived.amountCents,archived.version FROM ( SELECT 'income' kind,id,month || '-01' date,month,source label,'' category, amount_cents amountCents,version FROM budget_income WHERE household_id=:h AND active=0 UNION ALL SELECT 'expense' kind,id,expense_on date,substr(expense_on,1,7) month,description label,category, amount_cents amountCents,version FROM budget_expenses WHERE household_id=:h AND active=0 ) archived WHERE (:kind='all' OR archived.kind=:kind) AND (:start_date IS NULL OR archived.date>=:start_date) AND (:end_date IS NULL OR archived.date<:end_date) AND (:query='' OR instr(lower(archived.label),lower(:query))>0 OR instr(lower(archived.category),lower(:query))>0) AND (archived.date<:cursor_date OR (archived.date=:cursor_date AND (archived.kind>:cursor_kind OR (archived.kind=:cursor_kind AND archived.id<:cursor_id)))) ORDER BY archived.date DESC,archived.kind ASC,archived.id DESC LIMIT :limit"),
 }
 
 # Local SQL variables/builders are not fully resolved yet. Keep every helper call
@@ -38,20 +59,133 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
 REVIEWED_DYNAMIC_QUERY_CALL_SITES = set()
 
 
+def _mask_sql_literals(sql):
+    """Remove literal/comment contents so they cannot masquerade as predicates."""
+    pattern = re.compile(r"'(?:''|[^'])*'|--[^\r\n]*|/\*.*?\*/", re.DOTALL)
+    return pattern.sub(lambda match: " " * len(match.group(0)), sql)
+
+
+def _top_level_boolean_parts(expression, operator):
+    """Split a SQL boolean expression at one precedence level."""
+    parts = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(expression):
+        char = expression[index]
+        if char == "(":
+            depth += 1
+            index += 1
+            continue
+        if char == ")":
+            depth = max(0, depth - 1)
+            index += 1
+            continue
+        match = re.match(r"[A-Za-z_]+", expression[index:])
+        if match:
+            word = match.group(0)
+            end = index + len(word)
+            if depth == 0 and word.upper() == operator:
+                parts.append(expression[start:index].strip())
+                start = end
+            index = end
+            continue
+        index += 1
+    if parts:
+        parts.append(expression[start:].strip())
+    return parts
+
+
+def _strip_outer_parentheses(expression):
+    expression = expression.strip()
+    while expression.startswith("(") and expression.endswith(")"):
+        depth = 0
+        closes_at_end = True
+        for index, char in enumerate(expression):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(expression) - 1:
+                    closes_at_end = False
+                    break
+        if not closes_at_end or depth != 0:
+            break
+        expression = expression[1:-1].strip()
+    return expression
+
+
+def _where_expression(sql):
+    masked = _mask_sql_literals(sql)
+    depth = 0
+    where_start = None
+    for match in re.finditer(r"\(|\)|\bWHERE\b", masked, re.IGNORECASE):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            where_start = match.end()
+            break
+    if where_start is None:
+        return ""
+    tail = masked[where_start:]
+    end = re.search(r"\b(?:GROUP\s+BY|ORDER\s+BY|LIMIT|OFFSET|RETURNING|UNION|EXCEPT|INTERSECT)\b",
+                    tail, re.IGNORECASE)
+    return tail[:end.start()] if end else tail
+
+
+def _top_level_query_source(sql):
+    masked = _mask_sql_literals(sql)
+    depth = 0
+    for match in re.finditer(r"\(|\)|\b(?:FROM|UPDATE)\b", masked, re.IGNORECASE):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            source = re.match(
+                r"(?:FROM|UPDATE)\s+[\"`]?([A-Za-z_]\w*)[\"`]?(?:\s+(?:AS\s+)?([A-Za-z_]\w*))?",
+                masked[match.start():], re.IGNORECASE,
+            )
+            if source:
+                return source.group(1), source.group(2)
+            return None
+    return None
+
+
 def has_household_predicate(sql):
-    parameterized = re.search(
-        r"\b(?:WHERE|AND|ON)\b[^;]*?\b(?:[A-Za-z_]\w*\s*\.\s*)?household_id\s*=\s*(?::[A-Za-z_]\w*|\?)",
-        sql, re.IGNORECASE | re.DOTALL,
-    )
-    related_households = re.search(
-        r"\b(?:WHERE|AND|ON)\b[^;]*?\b(?:[A-Za-z_]\w*\s*\.\s*)?household_id\s*=\s*[A-Za-z_]\w*\s*\.\s*household_id\b",
-        sql, re.IGNORECASE | re.DOTALL,
-    )
-    household_root = re.search(
-        r"\b(?:FROM|JOIN)\s+households\s+([A-Za-z_]\w*)\b.*?\bWHERE\b[^;]*?\b\1\.id\s*=\s*(?::[A-Za-z_]\w*|\?)",
-        sql, re.IGNORECASE | re.DOTALL,
-    )
-    return bool(parameterized or related_households or household_root)
+    """Require an unbypassable predicate on the table that anchors the query."""
+    root = _top_level_query_source(sql)
+    if not root:
+        return False
+    table, possible_alias = root
+    reserved = {"WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "ON", "SET"}
+    alias = possible_alias if possible_alias and possible_alias.upper() not in reserved else table
+    expression = _where_expression(sql)
+    if not expression.strip():
+        return False
+
+    def required_in_every_path(node):
+        node = _strip_outer_parentheses(node)
+        disjunction = _top_level_boolean_parts(node, "OR")
+        if disjunction:
+            return all(required_in_every_path(part) for part in disjunction)
+        conjunction = _top_level_boolean_parts(node, "AND")
+        if conjunction:
+            return any(required_in_every_path(part) for part in conjunction)
+        if table.lower() == "households" and re.fullmatch(
+                rf"\s*{re.escape(alias)}\s*\.\s*id\s*=\s*(?::[A-Za-z_]\w*|\?)\s*",
+                node, re.IGNORECASE):
+            return True
+        return bool(re.fullmatch(
+            rf"\s*(?:(?:{re.escape(alias)}\s*\.\s*)?household_id)\s*=\s*(?::[A-Za-z_]\w*|\?)\s*",
+            node, re.IGNORECASE,
+        ))
+
+    return required_in_every_path(expression)
 
 
 def literal_unscoped_tenant_queries():
@@ -418,10 +552,28 @@ class HouseholdScopingTest(unittest.TestCase):
         self.assertTrue(has_household_predicate(
             "SELECT * FROM chores c WHERE c.household_id=:household AND c.id=:id"
         ))
-        self.assertTrue(has_household_predicate(
+        self.assertFalse(has_household_predicate(
             "SELECT c.id FROM chores c JOIN users u ON u.id=c.created_by AND u.household_id=:household"
         ))
+        self.assertTrue(has_household_predicate(
+            "SELECT c.id FROM chores c JOIN users u ON u.id=c.created_by "
+            "WHERE c.household_id=:household"
+        ))
         self.assertFalse(has_household_predicate("SELECT * FROM chores WHERE id=:id"))
+
+    def test_household_predicate_detector_rejects_or_bypass(self):
+        self.assertFalse(has_household_predicate(
+            "SELECT * FROM chores c WHERE c.household_id=:household OR c.id=:id"
+        ))
+        self.assertFalse(has_household_predicate(
+            "SELECT * FROM chores c WHERE (c.household_id=:household AND c.id=:id) OR c.title=:title"
+        ))
+
+    def test_household_predicate_detector_ignores_unrelated_join_filter(self):
+        self.assertFalse(has_household_predicate(
+            "SELECT c.id FROM chores c JOIN users u "
+            "ON u.id=c.created_by AND u.household_id=:household WHERE c.id=:id"
+        ))
 
     def test_insert_column_detector_requires_household_id(self):
         self.assertTrue(insert_has_household_column(
