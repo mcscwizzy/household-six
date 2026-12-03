@@ -676,17 +676,45 @@ for (const engine of engines) {
   await page.locator('.nav-item[data-nav=tasks]:visible').click();
   const child = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const childPage = await child.newPage();
+  const checklistTrace = [];
+  let childPageErrorCount = 0;
+  childPage.on('pageerror', () => childPageErrorCount++);
+  childPage.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/steps/toggle')) checklistTrace.push('request');
+  });
+  childPage.on('requestfailed', request => {
+    if (new URL(request.url()).pathname.endsWith('/steps/toggle')) checklistTrace.push('request-failed');
+  });
+  childPage.on('response', response => {
+    if (new URL(response.url()).pathname.endsWith('/steps/toggle')) checklistTrace.push(`response-${response.status()}`);
+  });
   await childPage.goto(baseURL);
   await childPage.locator('#auth-form').getByLabel('Username').fill(memberUsername);
   await childPage.locator('#auth-form').getByLabel('Password').fill(memberResetPassword);
   await childPage.getByRole('button', { name: 'Sign in' }).click();
+  await childPage.locator('.shell').waitFor();
+  const childChoresLoaded = childPage.waitForResponse(response => new URL(response.url()).pathname === '/api/chores'
+    && response.request().method() === 'GET');
+  const childTasksLoaded = childPage.waitForResponse(response => new URL(response.url()).pathname === '/api/items'
+    && new URL(response.url()).searchParams.get('kind') === 'task' && response.request().method() === 'GET');
   await childPage.locator('.nav-item[data-nav=tasks]:visible').click();
+  assert.equal((await childChoresLoaded).status(), 200, `${engine.name()} child chore schedules should load`);
+  assert.equal((await childTasksLoaded).status(), 200, `${engine.name()} child tasks should load`);
   assert.equal(await childPage.locator('[data-chore-order-mode]').count(), 0, 'children cannot edit household routine order');
+  await childPage.getByRole('heading', { name: 'Chore board' }).waitFor();
+  await childPage.getByRole('button', { name: 'Complete Pack lunch' }).waitFor();
   const lunchStepResponse = childPage.waitForResponse(response =>
     /\/api\/chores\/[^/]+\/steps\/toggle$/.test(new URL(response.url()).pathname)
       && response.request().method() === 'POST');
   await childPage.getByRole('button', { name: 'Complete Pack lunch' }).click();
-  assert.equal((await lunchStepResponse).status(), 200, `${engine.name()} first checklist step should save`);
+  try {
+    assert.equal((await lunchStepResponse).status(), 200, `${engine.name()} first checklist step should save`);
+  } catch (error) {
+    console.error(engine.name(), 'first checklist step did not receive a successful response', {
+      trace: checklistTrace, pageErrors: childPageErrorCount,
+    });
+    throw error;
+  }
   await childPage.getByRole('button', { name: 'Complete Pack lunch' }).waitFor({ state: 'detached' });
   await childPage.getByRole('button', { name: 'Mark Pack lunch incomplete' }).waitFor();
   const bottleStepResponse = childPage.waitForResponse(response =>
