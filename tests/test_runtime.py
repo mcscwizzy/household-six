@@ -77,6 +77,17 @@ class RuntimeTest(unittest.TestCase):
             raw = response.read()
             return response.status, json.loads(raw) if raw else None
 
+    def request_status(self, client, path, *, method=None):
+        request = urllib.request.Request(self.base + path, method=method)
+        try:
+            response = client.open(request, timeout=5)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            return response.status
+
     def start_subscription_server(self):
         directory = tempfile.TemporaryDirectory(prefix="household-six-ics-runtime-")
         self.addCleanup(directory.cleanup)
@@ -1719,6 +1730,10 @@ class RuntimeTest(unittest.TestCase):
         for role in ("adult", "child", "display"):
             self.assertEqual(self.request(clients[role], "/api/invitations")[0], 403, role)
 
+        for role, client in clients.items():
+            expected = 403 if role in {"child", "display"} else 200
+            self.assertEqual(self.request_status(client, "/api/budget/export?month=2035-04"), expected, role)
+
         child_and_display_readable = (
             "/api/calendar?from=2035-04-06&to=2035-04-07", "/api/calendars", "/api/dashboard",
             "/api/dashboard/display-preferences", "/api/chores", "/api/recipes",
@@ -1730,11 +1745,19 @@ class RuntimeTest(unittest.TestCase):
                 for role, client in clients.items():
                     self.assertEqual(self.request(client, path)[0], 200, role)
 
+        for role, client in clients.items():
+            self.assertEqual(self.request_status(client, "/api/calendar/export"), 200, role)
+            self.assertEqual(self.request(client, "/api/chores/history")[0], 200, role)
+
         for path in ("/api/rewards", "/api/items?kind=shopping"):
             with self.subTest(path=path):
                 for role in ("owner", "admin", "adult", "child"):
                     self.assertEqual(self.request(clients[role], path)[0], 200, role)
                 self.assertEqual(self.request(display, path)[0], 403)
+
+        for role, client in clients.items():
+            expected = 403 if role == "display" else 200
+            self.assertEqual(self.request(client, "/api/shopping")[0], expected, role)
 
         child_readable = (
             "/api/allowance", "/api/habits", "/api/devotional", "/api/documents",
