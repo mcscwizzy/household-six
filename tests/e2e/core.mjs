@@ -792,15 +792,30 @@ for (const engine of engines) {
   await page.getByLabel('Shopping category').fill('Pantry');
   await page.getByLabel('Instructions').fill('Simmer and serve.');
   await page.getByRole('button', { name: 'Save recipe' }).click();
-  await page.locator('.recipe-card summary').filter({ hasText: recipeName }).click();
+  const recipeCard = page.locator('.recipe-card').filter({ hasText: recipeName });
+  await recipeCard.locator('summary').click();
   await page.getByRole('button', { name: `Add ${recipeName} to favorites` }).click();
   await page.getByText('Added to favorites.').waitFor();
   await page.getByLabel('Search recipes').fill(`Breakfast oats ${engine.name()}`);
   await page.getByRole('button', { name: `Plan this recipe` }).waitFor();
   await page.locator('#recipe-tag').selectOption('quick');
   await page.getByRole('button', { name: `Plan this recipe` }).waitFor();
+  await recipeCard.getByLabel(`Ingredient units for ${recipeName}`).selectOption('metric');
+  assert.equal((await recipeCard.locator('.recipe-ingredients [data-recipe-ingredient]').first().textContent()).trim(),
+    '354.88 ml', `${engine.name()} metric view should convert known volume units`);
+  await recipeCard.locator('[data-recipe-scale]').fill('4');
+  assert.equal((await recipeCard.locator('.recipe-ingredients [data-recipe-ingredient]').first().textContent()).trim(),
+    '709.76 ml', `${engine.name()} metric view should convert the scaled amount`);
+  for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `${engine.name()} populated recipe card should fit at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: `Start cooking ${recipeName}` }).click();
   await page.getByRole('heading', { name: 'Cooking mode' }).waitFor();
+  assert.equal((await recipeCard.locator('[data-cooking-panel] [data-recipe-ingredient]').textContent()).trim(),
+    '709.76 ml', `${engine.name()} cooking mode should use the selected unit and serving scale`);
   assert.equal(await page.getByLabel('Search recipes').isVisible(), false);
   const cookingStep = page.locator('.recipe-card.is-cooking [data-cooking-step]').first();
   await cookingStep.check();

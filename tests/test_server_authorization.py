@@ -1,12 +1,18 @@
 """Fail-closed checks for shared and specialized write dispatchers."""
 import sqlite3
 import unittest
+from pathlib import Path
 
 from app import permissions, server
 from app.mutations import DomainError
 
 
 class DomainWriteAuthorizationTest(unittest.TestCase):
+    def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
+        response = server.static("recipe-units.js")
+        self.assertEqual(response.media_type, "text/javascript")
+        self.assertEqual(Path(response.path).name, "recipe-units.js")
+
     def test_specialized_write_routes_have_explicit_role_permission_gates(self):
         specialized = {
             "members.profile.update", "members.status.update", "members.password.reset",

@@ -4,6 +4,7 @@ import { inventoryForm, inventoryView } from './inventory.js';
 import { startBarcodeScanner } from './barcode.js';
 import { sixView } from './six.js';
 import { ingredientFields, mealForm, mealView, recipeForm, recipesView } from './meals.js';
+import { formatRecipeIngredient } from './recipe-units.js';
 import { choreCard, choreForm, choresView } from './chores.js';
 import { rewardForm, rewardsView } from './rewards.js';
 import { dashboardView, TODAY_SECTION_OPTIONS, TODAY_SECTIONS } from './dashboard.js';
@@ -1423,16 +1424,24 @@ app.addEventListener('input', event => {
     recipeQuery = event.target.value;
     applyRecipeFilters();
   }
-  const scale = event.target.dataset.recipeScale;
-  const requested = Number(event.target.value);
-  if (!scale || !Number.isInteger(requested) || requested < 1 || requested > 1000) return;
-  for (const quantity of event.target.closest('.recipe-card').querySelectorAll('[data-base-quantity]')) {
-    quantity.textContent = (Number(quantity.dataset.baseQuantity) * requested / Number(scale))
-      .toLocaleString(undefined, { maximumFractionDigits: 4 });
-  }
+  if (event.target.matches('input[data-recipe-scale]')) updateRecipeIngredientDisplay(event.target.closest('.recipe-card'));
 });
 
+function updateRecipeIngredientDisplay(card) {
+  const scale = Number(card?.querySelector('[data-recipe-scale]')?.dataset.recipeScale);
+  const requested = Number(card?.querySelector('[data-recipe-scale]')?.value);
+  if (!Number.isInteger(scale) || !Number.isInteger(requested) || requested < 1 || requested > 1000) return;
+  const system = card.querySelector('[data-recipe-unit-system]')?.value || 'saved';
+  for (const ingredient of card.querySelectorAll('[data-recipe-ingredient]')) {
+    ingredient.textContent = formatRecipeIngredient(ingredient.dataset.baseQuantity, ingredient.dataset.baseUnit,
+      requested, scale, system);
+  }
+}
+
 app.addEventListener('change', event => {
+  if (event.target.matches('select[data-recipe-unit-system]')) {
+    updateRecipeIngredientDisplay(event.target.closest('.recipe-card'));
+  }
   if (event.target.matches('input[data-cooking-step]')) {
     const panel = event.target.closest('[data-cooking-panel]');
     const total = panel.querySelectorAll('input[data-cooking-step]').length;

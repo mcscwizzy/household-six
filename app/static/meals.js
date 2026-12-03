@@ -1,5 +1,6 @@
 import { formatDay, shiftDay } from './dates.js';
 import { escapeHtml as h } from './html.js';
+import { formatRecipeIngredient } from './recipe-units.js';
 
 const SLOTS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snacks' };
 
@@ -78,9 +79,12 @@ export function recipesView(recipes, canEdit, role, query = '', selectedTag = ''
       ${recipe.tags?.length ? `<div class="recipe-tags" aria-label="Recipe tags">${recipe.tags.map(tag => `<span class="badge">${h(tag)}</span>`).join('')}</div>` : ''}
       ${recipe.servings ? `<div class="recipe-scale"><label class="field">Scale to servings
         <input type="number" min="1" max="1000" value="${recipe.servings}" data-recipe-scale="${recipe.servings}">
-      </label></div><ul class="recipe-ingredients">${recipe.ingredients.map(item => `<li>
-        <span data-base-quantity="${h(item.quantity)}">${h(item.quantity)}</span>
-        ${h(item.unit)} ${h(item.name)}</li>`).join('')}</ul>` : ''}
+      </label><label class="field">Ingredient units<select data-recipe-unit-system aria-label="Ingredient units for ${h(recipe.title)}">
+        <option value="saved">As saved</option><option value="us">US customary</option><option value="metric">Metric</option>
+      </select></label></div><p class="item-detail">Known volume and weight units convert using fixed ratios. Other units stay as saved.</p>
+      <ul class="recipe-ingredients">${recipe.ingredients.map(item => `<li>
+        <span data-recipe-ingredient data-base-quantity="${h(item.quantity)}" data-base-unit="${h(item.unit)}">${h(formatRecipeIngredient(item.quantity, item.unit, recipe.servings, recipe.servings))}</span>
+        ${h(item.name)}</li>`).join('')}</ul>` : ''}
       ${recipe.instructions ? `<p class="recipe-instructions">${h(recipe.instructions)}</p>` : ''}
       <div class="actions">${role !== 'display' ? `<button class="secondary" data-recipe-favorite="${h(recipe.id)}" aria-pressed="${recipe.favorite ? 'true' : 'false'}"
         aria-label="${recipe.favorite ? 'Remove' : 'Add'} ${h(recipe.title)} ${recipe.favorite ? 'from' : 'to'} favorites">${recipe.favorite ? '★ Favorited' : '☆ Favorite'}</button>` : ''}
@@ -96,8 +100,8 @@ export function recipesView(recipes, canEdit, role, query = '', selectedTag = ''
             <button class="secondary" type="button" data-cooking-close>Exit cooking mode</button></div>
           <p class="item-detail" data-cooking-progress role="status">0 of ${steps.length} steps complete</p>
           <h4>Ingredients</h4><ul class="cooking-ingredients">${recipe.ingredients.map(item => `<li><label class="cooking-check-row">
-            <input type="checkbox" data-cooking-ingredient><span><span data-base-quantity="${h(item.quantity)}">${h(item.quantity)}</span>
-            ${h(item.unit)} ${h(item.name)}</span></label></li>`).join('')}</ul>
+            <input type="checkbox" data-cooking-ingredient><span><span data-recipe-ingredient data-base-quantity="${h(item.quantity)}" data-base-unit="${h(item.unit)}">${h(formatRecipeIngredient(item.quantity, item.unit, recipe.servings, recipe.servings))}</span>
+            ${h(item.name)}</span></label></li>`).join('')}</ul>
           <h4>Instructions</h4>${steps.length ? `<ol class="cooking-steps">${steps.map(step => `<li><label class="cooking-check-row">
             <input type="checkbox" data-cooking-step><span>${h(step)}</span></label></li>`).join('')}</ol>`
             : '<p class="empty">No instructions saved for this recipe.</p>'}
