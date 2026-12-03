@@ -72,15 +72,7 @@ def has_household_predicate(sql):
 
 
 def literal_unscoped_tenant_queries():
-    with tempfile.TemporaryDirectory(prefix="household-six-scope-audit-") as directory:
-        database_path = Path(directory) / "schema.sqlite3"
-        migrate(database_path)
-        with sqlite3.connect(database_path) as connection:
-            tenant_tables = set()
-            for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-                columns = {column[1] for column in connection.execute(f'PRAGMA table_info("{table}")')}
-                if "household_id" in columns:
-                    tenant_tables.add(table.lower())
+    tenant_tables = household_tables()
 
     table_reference = re.compile(r"\b(?:FROM|JOIN|UPDATE)\s+[\"`]?([A-Za-z_]\w*)", re.IGNORECASE)
     unscoped = set()
@@ -109,6 +101,50 @@ def literal_unscoped_tenant_queries():
                 normalized = " ".join(sql.split())
                 unscoped.add((str(source.relative_to(ROOT)), normalized))
     return unscoped
+
+
+def household_tables():
+    with tempfile.TemporaryDirectory(prefix="household-six-scope-audit-") as directory:
+        database_path = Path(directory) / "schema.sqlite3"
+        migrate(database_path)
+        with sqlite3.connect(database_path) as connection:
+            return {
+                table.lower()
+                for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                if "household_id" in {column[1] for column in connection.execute(f'PRAGMA table_info("{table}")')}
+            }
+
+
+def literal_tenant_inserts_missing_household_column():
+    tenant_tables = household_tables()
+    missing = set()
+    observed = 0
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        constants = module_sql_constants(tree)
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            function = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
+            if function in {"row", "statement"} and len(call.args) >= 2:
+                query_node = call.args[1]
+            elif function in {"execute", "exec_driver_sql"} and call.args:
+                query_node = call.args[0]
+            else:
+                continue
+            sql = sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache)
+            target = re.match(r"\s*INSERT(?:\s+OR\s+\w+)?\s+INTO\s+[\"`]?([A-Za-z_]\w*)",
+                              sql, re.IGNORECASE)
+            if not target or target.group(1).lower() not in tenant_tables:
+                continue
+            observed += 1
+            if not insert_has_household_column(sql):
+                missing.add((str(source.relative_to(ROOT)), call.lineno, target.group(1), " ".join(sql.split())))
+    return observed, missing
 
 
 def unresolved_dynamic_query_call_sites():
@@ -179,6 +215,15 @@ def sql_value(node, values):
 def sql_text(node, values=None):
     value = sql_value(node, values or {})
     return value if isinstance(value, str) else ""
+
+
+def insert_has_household_column(sql):
+    insert = re.match(r"\s*INSERT(?:\s+OR\s+\w+)?\s+INTO\s+[\"`]?([A-Za-z_]\w*)[\"`]?\s*\(([^)]*)\)",
+                      sql, re.IGNORECASE | re.DOTALL)
+    if not insert:
+        return False
+    columns = {column.strip().strip("\"`").lower() for column in insert.group(2).split(",")}
+    return "household_id" in columns
 
 
 def module_sql_constants(tree):
@@ -314,6 +359,11 @@ class HouseholdScopingTest(unittest.TestCase):
         actual = literal_unscoped_tenant_queries()
         self.assertEqual(actual, REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER)
 
+    def test_tenant_table_inserts_include_the_household_column(self):
+        observed, missing = literal_tenant_inserts_missing_household_column()
+        self.assertGreater(observed, 0)
+        self.assertEqual(missing, set())
+
     def test_household_predicate_detector_rejects_unscoped_sql(self):
         self.assertTrue(has_household_predicate(
             "SELECT * FROM chores c WHERE c.household_id=:household AND c.id=:id"
@@ -322,6 +372,14 @@ class HouseholdScopingTest(unittest.TestCase):
             "SELECT c.id FROM chores c JOIN users u ON u.id=c.created_by AND u.household_id=:household"
         ))
         self.assertFalse(has_household_predicate("SELECT * FROM chores WHERE id=:id"))
+
+    def test_insert_column_detector_requires_household_id(self):
+        self.assertTrue(insert_has_household_column(
+            "INSERT INTO chores(id,household_id,title) VALUES(:id,:h,:title)"
+        ))
+        self.assertFalse(insert_has_household_column(
+            "INSERT INTO chores(id,title) VALUES(:id,:title)"
+        ))
 
     def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
         statements = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")
