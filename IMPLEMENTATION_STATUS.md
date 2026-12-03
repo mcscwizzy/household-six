@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated December 2, 2026. This is an incremental continuation; it does not claim full feature parity or physical-device acceptance.
+Updated December 3, 2026. This is an incremental continuation; it does not claim full feature parity or physical-device acceptance.
 
 | Area | Available workflows |
 |---|---|
@@ -29,5 +29,7 @@ Candidate update for head `d8bdf6f8c2e987fd77b776bb03801303cd567849`: the standa
 Follow-up to PR browser run #70: WebKit timed out waiting for the child chore completion button after checklist clicks. The test now waits for a successful response and checked state for each checklist step before completing the chore. Fresh disposable local Chromium and WebKit `node tests/e2e/core.mjs` journeys passed after this change; their 62 screenshots are in ignored `artifacts/e2e/homefront-checklist-sync-20261202`. The production app code was unchanged by this test hardening.
 
 Latest local assistant change (December 2, 2026): calendar images with missing, incomplete or unsupported OCR return a deterministic clarification rather than calling vision inference; one clearly formatted OCR row now yields one deterministic event proposal. The 341-test local Python suite passed (303 passed, 38 skipped). PR run #82 passed all five jobs on parser commit `3b6c4b2699612a223e8f91b15c557a3c973957bc`, including the browser suite and Compose restart. It uploaded [62 screenshots](https://github.com/mcscwizzy/household-six/actions/runs/47003996547/artifacts/15670793476), retained through March 3, 2027. The matching push run #81 remained in progress at Playwright browser installation when checked. Live model or explicit Compose OCR accuracy evaluation remains outstanding.
+
+Latest local UI/privacy follow-up (December 3, 2026): image-derived calendar proposals show a reminder to verify dates against the original. The assistant jobs response exposes a boolean `hasImage` marker while omitting the original job payload, image data and extracted source text. The local Python suite passed 342 tests (304 passed, 38 skipped); the full `npm run test:e2e` suite passed in Chromium and WebKit with 62 screenshots under `artifacts/e2e/homefront-image-warning-20261203`; compileall, JavaScript syntax checks and `git diff --check` passed. This run did not evaluate OCR accuracy or live model behavior. GitHub Actions runs #83/#84 passed the preceding head; the current local change remains pending CI. PR #1 is still unmerged, PR #2 remains a draft, and physical-device acceptance remains outstanding.
 
 Latest browser regression correction (December 2, 2026): push run #75 exposed a listener-registration race in the offline profile-switch test; the same-head PR run #76 passed. The test now registers its child-replay response listener before switching profiles. Fresh local Chromium and WebKit core journeys passed and saved 62 screenshots under `artifacts/e2e/homefront-offline-race-fix-20261202`; Push run #77 and PR run #78 subsequently passed all five jobs on the correction; both uploaded 62 screenshots.

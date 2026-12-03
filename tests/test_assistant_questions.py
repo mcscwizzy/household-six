@@ -186,6 +186,28 @@ class AssistantQuestionTest(unittest.TestCase):
         self.assertEqual(job["result"]["processingMode"], "deterministic")
         self.assertEqual(job["result"]["lines"], ["Chicken breast · 3 lb · freezer · expires 2035-03-12"])
 
+    def test_listed_image_job_exposes_only_image_presence_not_attachment_payload(self):
+        image_payload = {"text": "Create events from this schedule.", "source_text": "March 9, 2027 | Science Fair",
+                         "image": "private-attachment-data"}
+        text_payload = {"text": "Create an event on 2027-03-09.", "source_text": "", "image": None}
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('image-job','home','owner','calendar','proposal',?,datetime('now','+1 day'))""",
+                (json.dumps(image_payload),))
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('text-job','home','owner','calendar','proposal',?,datetime('now','+1 day'))""",
+                (json.dumps(text_payload),))
+
+        jobs = assistant.list_jobs(self.engine, self.owner)["jobs"]
+        by_id = {job["id"]: job for job in jobs}
+        self.assertIs(by_id["image-job"]["hasImage"], True)
+        self.assertIs(by_id["text-job"]["hasImage"], False)
+        self.assertNotIn("payload", by_id["image-job"])
+        self.assertNotIn("private-attachment-data", json.dumps(jobs))
+        self.assertNotIn("Science Fair", json.dumps(jobs))
+
 
 if __name__ == "__main__":
     unittest.main()

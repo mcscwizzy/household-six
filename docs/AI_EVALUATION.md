@@ -33,6 +33,10 @@ Tesseract's result depends on input quality: a separate 512×614 PNG run misread
 
 The full 112-fixture score above does not include these attachment probes. The live school-schedule model failure is historical evidence for why calendar images no longer use vision inference. Lower-quality OCR can still misread a date while producing a parseable row, so review every proposed date; the successful schedule run covers one synthetic image. The recipe fixture shows OCR can be too poor for deterministic extraction, and malformed live-model output remains unevaluated.
 
+## Proposal review safeguard — December 3, 2026
+
+Image-derived calendar proposals now display a warning asking the adult to compare every date with the original image. The assistant jobs response exposes only a boolean `hasImage` field and does not return the stored attachment payload or extracted source text. Python response tests and Six view tests cover this boundary, including the absence of a warning on plain-text proposals. The 342-test Python regression suite and full Chromium/WebKit browser suite passed locally; 62 screenshots are in ignored `artifacts/e2e/homefront-image-warning-20261203`. This was a UI and response-shape change, not a new live-model evaluation. It does not establish OCR accuracy; the limitations above remain.
+
 ## Previous live model run — December 2, 2026, before the Homefront Six additions
 
 After adding deterministic parsing for ingredient lists without quantities and making plain-text document extraction bypass model interpretation, the earlier 100-fixture suite ran against the real FastAPI app and local Ollama `qwen3.5:0.8b` in two fresh disposable households. Ollama 0.40.19 used two CPU equivalents, a 4 GiB memory cap, one concurrent inference, a 4096-token context, thinking disabled and a 2-minute keep-alive. Cloud fallback was disabled. The report is `artifacts/ai-evaluation/homefront-rerun-complete.json`. The original 100 inputs remain the prefix of the expanded fixture file, but the current 112-case run above supersedes this earlier result.

@@ -23,7 +23,7 @@ from app.ledger import ADULT_ROLES, point_value
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 from app.ollama import Ollama
 
-JOBS = """SELECT id,kind,state,result,version,created_at FROM assistant_jobs
+JOBS = """SELECT id,kind,state,result,version,created_at,payload FROM assistant_jobs
           WHERE household_id=:h AND actor_id=:actor AND expires_at>CURRENT_TIMESTAMP"""
 
 
@@ -236,7 +236,15 @@ def admit(connection, household, active):
 
 
 def job_value(record):
-    return {**record, "result": json.loads(record["result"]) if record["result"] else None}
+    value = dict(record)
+    payload = value.pop("payload", None)
+    try:
+        source = json.loads(payload) if payload else {}
+    except (TypeError, ValueError):
+        source = {}
+    value["result"] = json.loads(value["result"]) if value["result"] else None
+    value["hasImage"] = bool(source.get("image")) if isinstance(source, dict) else False
+    return value
 
 
 def list_jobs(database, user):

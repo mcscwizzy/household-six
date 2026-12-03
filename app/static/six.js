@@ -166,6 +166,8 @@ export function sixView(data, members = [], saving = false) {
       <strong>${h(TYPES.find(([id]) => id === job.kind)?.[1] || ({ meal: 'Meal plan', inventory: 'Inventory item' }[job.kind] || 'Local integration'))}</strong>
       <p class="item-detail">${STATUS[job.state]}</p>
       ${preview(job.result)}
+      ${job.kind === 'calendar' && job.state === 'proposal' && job.hasImage
+        ? '<p class="notice">Calendar dates read from an image may be wrong. Check each date against the original before applying.</p>' : ''}
       ${job.state === 'proposal' ? `<div class="actions">
         ${proposalEditor(job, members, saving)}
         <button type="button" class="primary" data-six-decision="${h(job.id)}" data-six-confirm="true">Apply proposal</button>

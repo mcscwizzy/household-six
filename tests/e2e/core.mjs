@@ -174,7 +174,13 @@ for (const engine of engines) {
   const ownerLoginResponse = page.waitForResponse(response => response.url().endsWith('/api/login'));
   await page.getByRole('button', { name: 'Sign in' }).click();
   assert.equal((await ownerLoginResponse).status(), 200, `${engine.name()} owner login should succeed`);
-  await page.locator('.shell').waitFor();
+  try {
+    await page.locator('.shell').waitFor();
+  } catch (error) {
+    const authError = await page.locator('.notice.error').textContent().catch(() => '');
+    console.error(engine.name(), 'login succeeded but app shell did not render', authError || '(no auth message)');
+    throw error;
+  }
   const initialQueueIdentity = await page.request.get(`${baseURL}/api/me`).then(response => response.json());
   const initialQueue = await page.evaluate(async identity => {
     const offline = await import('/offline.js');

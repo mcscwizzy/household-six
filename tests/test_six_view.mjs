@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { sixView } from '../app/static/six.js';
 
 const view = sixView({ modelEnabled: true, jobs: [{
-  id: 'proposal-1', kind: 'calendar', state: 'proposal', version: 1,
+  id: 'proposal-1', kind: 'calendar', state: 'proposal', version: 1, hasImage: true,
   result: { kind: 'calendar', data: { events: [
     { title: 'School concert', start: '2027-03-09', end: '2027-03-10', allDay: true },
     { title: 'Class trip', start: '2027-03-11', end: '2027-03-12', allDay: true },
@@ -23,6 +23,17 @@ assert.match(view, /data-six-decision="proposal-1" data-six-confirm="true"/, 'th
 assert.match(view, /data-six-edit="proposal-1"/, 'the pending calendar batch can be edited');
 assert.match(view, /name="eventTitle_0"/, 'the calendar editor exposes its title');
 assert.match(view, /name="eventStart_1"/, 'the calendar editor exposes every event in the batch');
+assert.match(view, /Calendar dates read from an image may be wrong\. Check each date against the original before applying\./,
+  'image-derived calendar proposals warn the adult to verify each OCR date');
+
+const textCalendar = sixView({ modelEnabled: true, jobs: [{
+  id: 'text-proposal', kind: 'calendar', state: 'proposal', version: 1, hasImage: false,
+  result: { kind: 'calendar', data: { events: [
+    { title: 'School concert', start: '2027-03-09', end: '2027-03-10', allDay: true },
+  ] } },
+}] });
+assert.doesNotMatch(textCalendar, /Calendar dates read from an image may be wrong/,
+  'plain-text calendar proposals do not show the image OCR warning');
 
 const editable = sixView({ modelEnabled: false, jobs: [
   { id: 'grocery-1', kind: 'grocery', state: 'proposal', version: 3,
