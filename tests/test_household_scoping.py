@@ -44,7 +44,6 @@ REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
     ("app/inventory.py", "load", "'SELECT m.id,m.direction,m.amount,m.unit,m.created_at,i.title\\n            FROM stock_movements m JOIN items i ON i.id=m.item_id AND i.household_id=m.household_id\\n            LEFT JOIN inventory_stock s ON s.id=m.item_id AND s.household_id=m.household_id\\n            WHERE m.household_id=:h' + condition + ' ORDER BY m.created_at DESC,m.id DESC LIMIT 50'"),
     ("app/inventory.py", "load", "ITEMS + condition + ' ORDER BY i.title,i.id'"),
     ("app/meals.py", "current_entity", "sql + ' AND i.id=:id'"),
-    ("app/photos.py", "load", "'SELECT DISTINCT album FROM photos WHERE household_id=:household AND archived_at IS NULL AND ' + _visible_query(user) + ' ORDER BY album COLLATE NOCASE LIMIT 100'"),
     ("app/property_care.py", "_history_page", "query"),
     ("app/rewards.py", "load", "REQUEST_SQL + filter_clause + \" ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200\""),
     ("app/server.py", "read", "'SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?' + disabled_clause + ' ORDER BY created_at'"),

@@ -177,14 +177,6 @@ def _json(record):
             "thumbnailUrl": f"/api/photos/{record['id']}/thumbnail", "imageUrl": f"/api/photos/{record['id']}/image"}
 
 
-def _visible_query(user):
-    if user["role"] == "display":
-        return "display_allowed=1 AND access_scope='household'"
-    if user["role"] not in ADULT_ROLES:
-        return "access_scope='household'"
-    return "1=1"
-
-
 def _preferences(connection, household):
     record = row(connection, "SELECT interval_seconds,playback_order,version FROM photo_preferences WHERE household_id=:household",
         household=household)
@@ -199,8 +191,11 @@ def load(database, user, *, query="", album="", favorites_only=False):
     query, album = clean(query, 120), clean(album, 80)
     if type(favorites_only) is not bool:
         raise DomainError(422, "Choose valid photo filters.")
-    conditions = ["household_id=:household", "archived_at IS NULL", _visible_query(user)]
-    values = {"household": user["household_id"], "query": query, "album": album}
+    conditions = ["household_id=:household", "archived_at IS NULL",
+                  "(:adult_access=1 OR access_scope='household')",
+                  "(:display_only=0 OR (display_allowed=1 AND access_scope='household'))"]
+    values = {"household": user["household_id"], "adult_access": int(user["role"] in ADULT_ROLES),
+              "display_only": int(user["role"] == "display"), "query": query, "album": album}
     if album:
         conditions.append("album=:album")
     if query:
@@ -210,8 +205,12 @@ def load(database, user, *, query="", album="", favorites_only=False):
     with database.connect() as connection:
         records = statement(connection, "SELECT * FROM photos WHERE " + " AND ".join(conditions) +
             " ORDER BY created_at DESC,id LIMIT 500", **values).mappings()
-        albums = statement(connection, "SELECT DISTINCT album FROM photos WHERE household_id=:household AND archived_at IS NULL AND " +
-            _visible_query(user) + " ORDER BY album COLLATE NOCASE LIMIT 100", household=user["household_id"]).scalars()
+        albums = statement(connection, """SELECT DISTINCT album FROM photos WHERE household_id=:household
+            AND archived_at IS NULL AND (:adult_access=1 OR access_scope='household')
+            AND (:display_only=0 OR (display_allowed=1 AND access_scope='household'))
+            ORDER BY album COLLATE NOCASE LIMIT 100""",
+            household=user["household_id"], adult_access=values["adult_access"],
+            display_only=values["display_only"]).scalars()
         return {"photos": [_json(record) for record in records], "albums": list(albums),
                 "preferences": _preferences(connection, user["household_id"]) if user["role"] in ADULT_ROLES else None}
 

@@ -71,6 +71,31 @@ class PhotosTest(unittest.TestCase):
             self.service.read_file(self.engine, self.actor("foreign"), family["id"], self.files, thumbnail=True)
         self.assertEqual(isolated.exception.status, 404)
 
+    def test_load_visibility_keeps_household_and_display_access_separate(self):
+        household = self.create(4, display=False, album="Household only")[1]
+        display = self.create(5, display=True, album="Display approved")[1]
+        private = self.create(6, scope="adults", display=False, album="Adult only")[1]
+
+        self.assertCountEqual(
+            [photo["id"] for photo in self.service.load(self.engine, self.actor())["photos"]],
+            [private["id"], display["id"], household["id"]],
+        )
+        self.assertCountEqual(
+            [photo["id"] for photo in self.service.load(self.engine, self.actor("child"))["photos"]],
+            [display["id"], household["id"]],
+        )
+        with self.assertRaises(self.service.DomainError) as denied:
+            self.service.load(self.engine, self.actor("display"))
+        self.assertEqual(denied.exception.status, 403)
+        self.assertEqual(
+            [photo["id"] for photo in self.service.display(self.engine, self.actor("display"))["photos"]],
+            [display["id"]],
+        )
+        self.assertEqual(
+            self.service.load(self.engine, self.actor("child"))["albums"],
+            ["Display approved", "Household only"],
+        )
+
     def test_photo_and_thumbnail_are_private_generated_files_with_verified_hashes(self):
         photo = self.create(3)[1]
         original = self.service.read_file(self.engine, self.actor(), photo["id"], self.files, thumbnail=False)
