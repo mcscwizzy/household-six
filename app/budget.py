@@ -1,8 +1,11 @@
 """Adult-only manual budgets backed by exact integer cents."""
 from calendar import monthrange
+import base64
+import binascii
 from datetime import date, timedelta
 import csv
 import io
+import json
 import re
 import uuid
 
@@ -193,6 +196,86 @@ def load(database, user, month=None):
                 "categorySummaries": category_summaries,
                 "categoryTrends": category_trends,
                 "upcoming": upcoming, "history": history}
+
+
+def _archive_cursor(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", value):
+        raise DomainError(422, "Choose a valid archive search cursor.")
+    try:
+        padding = "=" * (-len(value) % 4)
+        decoded = json.loads(base64.b64decode(value + padding, altchars=b"-_", validate=True))
+    except (ValueError, TypeError, binascii.Error, RecursionError):
+        raise DomainError(422, "Choose a valid archive search cursor.") from None
+    if not isinstance(decoded, dict) or set(decoded) != {"date", "kind", "id"}:
+        raise DomainError(422, "Choose a valid archive search cursor.")
+    if decoded["kind"] not in {"income", "expense"}:
+        raise DomainError(422, "Choose a valid archive search cursor.")
+    try:
+        cursor_date = validate_date(decoded["date"], "archive cursor").isoformat()
+    except DomainError:
+        raise DomainError(422, "Choose a valid archive search cursor.") from None
+    identifier = decoded["id"]
+    if not isinstance(identifier, str) or not 1 <= len(identifier) <= 128 or "\x00" in identifier:
+        raise DomainError(422, "Choose a valid archive search cursor.")
+    return {"date": cursor_date, "kind": decoded["kind"], "id": identifier}
+
+
+def _archive_cursor_token(record):
+    encoded = json.dumps({"date": record["date"], "kind": record["kind"], "id": record["id"]},
+                         separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
+
+
+def search_archives(database, user, *, query="", kind="all", start_month=None, end_month=None,
+                    limit=50, cursor=None):
+    """Search archived entries with adult-only scope and stable bounded keyset paging."""
+    _adult(user)
+    if not isinstance(query, str):
+        raise DomainError(422, "Check the archive search filters and try again.")
+    query = clean(query, 120)
+    if kind not in {"all", "income", "expense"}:
+        raise DomainError(422, "Choose a valid archived record type.")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise DomainError(422, "Choose an archive page size from 1 to 100.")
+    if start_month == "":
+        start_month = None
+    if end_month == "":
+        end_month = None
+    if (start_month is None) != (end_month is None):
+        raise DomainError(422, "Choose both a start and end month, or leave both blank.")
+    start_date = end_date = None
+    if start_month is not None:
+        start, end, _ = validate_month_range(start_month, end_month)
+        start_date = start + "-01"
+        end_date = _next_month(end) + "-01"
+    before = _archive_cursor(cursor)
+    parameters = {"h": user["household_id"], "kind": kind, "query": query.casefold(),
+                  "start_date": start_date, "end_date": end_date, "limit": limit + 1}
+    clauses = ["(:kind='all' OR archived.kind=:kind)",
+               "(:start_date IS NULL OR archived.date>=:start_date)",
+               "(:end_date IS NULL OR archived.date<:end_date)",
+               "(:query='' OR instr(lower(archived.label),lower(:query))>0 OR instr(lower(archived.category),lower(:query))>0)"]
+    if before:
+        clauses.append("(archived.date<:cursor_date OR (archived.date=:cursor_date AND "
+                       "(archived.kind>:cursor_kind OR (archived.kind=:cursor_kind AND archived.id<:cursor_id))))")
+        parameters.update(cursor_date=before["date"], cursor_kind=before["kind"], cursor_id=before["id"])
+    query_sql = """SELECT archived.kind,archived.id,archived.date,archived.month,archived.label,
+        archived.category,archived.amountCents,archived.version FROM (
+        SELECT 'income' kind,id,month || '-01' date,month,source label,'' category,
+            amount_cents amountCents,version FROM budget_income WHERE household_id=:h AND active=0
+        UNION ALL
+        SELECT 'expense' kind,id,expense_on date,substr(expense_on,1,7) month,description label,category,
+            amount_cents amountCents,version FROM budget_expenses WHERE household_id=:h AND active=0
+        ) archived WHERE """ + " AND ".join(clauses) + " ORDER BY archived.date DESC,archived.kind ASC,archived.id DESC LIMIT :limit"
+    with database.connect() as connection:
+        records = [dict(record) for record in statement(connection, query_sql, **parameters).mappings().all()]
+    has_more = len(records) > limit
+    entries = records[:limit]
+    next_cursor = _archive_cursor_token(entries[-1]) if has_more and entries else None
+    return {"entries": entries, "nextCursor": next_cursor, "hasMore": has_more,
+            "filters": {"query": query, "kind": kind, "startMonth": start_month or "", "endMonth": end_month or ""}}
 
 
 def range_report(database, user, start_month, end_month):

@@ -90,6 +90,7 @@ let vehicleHistorySearch = null;
 let budgetData = null;
 let budgetMonth = null;
 let budgetReportRange = null;
+let budgetArchiveSearch = null;
 let devotionalData = null;
 let emergencyData = null;
 let documentData = null;
@@ -137,6 +138,7 @@ function resetPrivateViews() {
   budgetData = null;
   budgetMonth = null;
   budgetReportRange = null;
+  budgetArchiveSearch = null;
   devotionalData = null;
   emergencyData = null;
   documentData = null;
@@ -384,7 +386,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='habits'?habitsView(habitsData)
   :screen==='habit-form'?habitForm(domainDraft, members, canCreateKind('reward'), me.id, habitsData?.date)
   :screen==='allowance'?allowanceView(allowanceData, canCreateKind('reward'), householdDate(me.timezone)):screen==='maintenance'?maintenanceView(propertyCareData,members,['owner','admin','adult'].includes(me.role),maintenanceHistorySearch)
-  :screen==='budget'?budgetView(budgetData)
+  :screen==='budget'?budgetView(budgetData ? { ...budgetData, archiveSearch: budgetArchiveSearch } : budgetData)
   :screen==='devotional'?devotionalView(devotionalData,me.role,me.id,householdDate(me.timezone))
   :screen==='emergency'?emergencyView(emergencyData,['owner','admin','adult'].includes(me.role))
   :screen==='documents'?documentsView(documentData,documentTargets,['owner','admin','adult'].includes(me.role),documentQuery,documentCategory)
@@ -730,7 +732,9 @@ async function loadData({ background = false } = {}) {
     : view === 'recipes' ? ['/api/recipes'] : view === 'six' ? ['/api/six']
     : view === 'habits' ? ['/api/habits'] : view === 'allowance' ? ['/api/allowance']
     : view === 'budget' ? [`/api/budget?month=${encodeURIComponent(budgetMonth)}`,
-        ...(budgetReportRange ? [`/api/budget/report?${new URLSearchParams(budgetReportRange)}`] : [])]
+        ...(budgetReportRange ? [`/api/budget/report?${new URLSearchParams(budgetReportRange)}`] : []),
+        ...(budgetArchiveSearch?.hasSearched ? [{ path: '/api/budget/archive-search', options: { method: 'POST',
+          body: JSON.stringify({ ...budgetArchiveSearch.filters, limit: 50 }) } }] : [])]
     : view === 'documents' ? [{ path: '/api/documents/search', options: { method: 'POST', body: JSON.stringify({ q: documentQuery, category: documentCategory }) } },
         ...(['owner','admin','adult'].includes(me.role) ? ['/api/documents/targets'] : [])]
     : view === 'photos' ? [{ path: '/api/photos/search', options: { method: 'POST', body: JSON.stringify({ q: photoQuery, album: photoAlbum, favoritesOnly: photoFavoritesOnly }) } }]
@@ -794,7 +798,13 @@ async function loadData({ background = false } = {}) {
       items = [];
     } else if (view === 'budget') {
       [budgetData] = records;
-      if (budgetReportRange) budgetData.rangeReport = records[1];
+      let budgetRecord = 1;
+      if (budgetReportRange) budgetData.rangeReport = records[budgetRecord++];
+      if (budgetArchiveSearch?.hasSearched) {
+        budgetArchiveSearch = { ...budgetArchiveSearch, result: records[budgetRecord], loading: false,
+          loadingMore: false, error: '' };
+        budgetData.archiveSearch = budgetArchiveSearch;
+      }
       items = [];
     } else if (view === 'devotional') {
       [devotionalData] = records;
@@ -868,6 +878,10 @@ async function loadData({ background = false } = {}) {
     offline = err instanceof TypeError || !navigator.onLine;
     if (offline) authState = 'offline-authorized';
     else error = err.message;
+    if (view === 'budget' && budgetArchiveSearch?.hasSearched) {
+      budgetArchiveSearch = { ...budgetArchiveSearch, loading: false, loadingMore: false,
+        error: 'Archived records could not be searched. Try again.' };
+    }
     if (view === 'settings') {
       settingsLoading = false;
       settingsLoadFailed = true;
@@ -1179,6 +1193,42 @@ async function saveDomain(path, method, fields, success, destination = screen) {
   } finally {
     domainSaving = false;
   }
+}
+
+function budgetArchiveSearchPayload(filters, cursor = null) {
+  const body = { query: filters.query || '', kind: filters.kind || 'all', limit: 50 };
+  if (filters.startMonth) body.startMonth = filters.startMonth;
+  if (filters.endMonth) body.endMonth = filters.endMonth;
+  if (cursor) body.cursor = cursor;
+  return body;
+}
+
+async function loadMoreBudgetArchives() {
+  const search = budgetArchiveSearch;
+  const cursor = search?.result?.nextCursor;
+  if (!me || screen !== 'budget' || !search?.hasSearched || !cursor || search.loading || search.loadingMore) return;
+  const memberId = me.id;
+  const filters = search.filters;
+  budgetArchiveSearch = { ...search, loadingMore: true, error: '' };
+  render();
+  try {
+    const response = await api('/api/budget/archive-search', {
+      method: 'POST', body: JSON.stringify(budgetArchiveSearchPayload(filters, cursor)),
+    });
+    if (me?.id !== memberId || screen !== 'budget' || budgetArchiveSearch?.filters !== filters) return;
+    if (response.status === 401) return expireLocalSession();
+    const page = await response.json();
+    if (!response.ok) throw Error(page.error || 'Archived records could not be searched.');
+    const prior = budgetArchiveSearch.result || { entries: [] };
+    const seen = new Set(prior.entries.map(entry => `${entry.kind}:${entry.id}`));
+    const entries = [...prior.entries, ...page.entries.filter(entry => !seen.has(`${entry.kind}:${entry.id}`))];
+    budgetArchiveSearch = { ...budgetArchiveSearch, result: { ...page, entries }, loadingMore: false };
+  } catch {
+    if (me?.id !== memberId || screen !== 'budget' || budgetArchiveSearch?.filters !== filters) return;
+    budgetArchiveSearch = { ...budgetArchiveSearch, loadingMore: false,
+      error: 'Archived records could not be searched. Try again.' };
+  }
+  render();
 }
 
 app.addEventListener('click', event => {
@@ -2732,6 +2782,16 @@ app.addEventListener('click', async event => {
 app.addEventListener('click', event => {
   const action = event.target.closest('button')?.dataset;
   if (!action || screen !== 'budget') return;
+  if ('budgetArchiveMore' in action) {
+    void loadMoreBudgetArchives();
+    return;
+  }
+  if ('budgetArchiveClear' in action) {
+    budgetArchiveSearch = null;
+    error = '';
+    void loadData();
+    return;
+  }
   const bill = budgetData?.bills.find(record => record.id === (action.budgetBillPay || action.budgetBillArchive));
   if (action.budgetBillPay && bill) {
     const amount = `${Math.trunc(bill.amountCents / 100)}.${String(bill.amountCents % 100).padStart(2, '0')}`;
@@ -2752,12 +2812,15 @@ app.addEventListener('click', event => {
     void saveDomain(`/api/budget/expenses/${encodeURIComponent(expense.id)}`, 'DELETE',
       { expectedVersion: expense.version }, 'Expense record archived.');
   }
-  const archivedIncome = budgetData?.archivedIncome.find(record => record.id === action.budgetIncomeRestore);
+  const archiveEntries = budgetData?.archiveSearch?.result?.entries || [];
+  const archivedIncome = [...(budgetData?.archivedIncome || []), ...archiveEntries]
+    .find(record => record.kind !== 'expense' && record.id === action.budgetIncomeRestore);
   if (archivedIncome) {
     void saveDomain(`/api/budget/income/${encodeURIComponent(archivedIncome.id)}/restore`, 'POST',
       { expectedVersion: archivedIncome.version }, 'Income record restored.');
   }
-  const archivedExpense = budgetData?.archivedExpenses.find(record => record.id === action.budgetExpenseRestore);
+  const archivedExpense = [...(budgetData?.archivedExpenses || []), ...archiveEntries]
+    .find(record => record.kind !== 'income' && record.id === action.budgetExpenseRestore);
   if (archivedExpense) {
     void saveDomain(`/api/budget/expenses/${encodeURIComponent(archivedExpense.id)}/restore`, 'POST',
       { expectedVersion: archivedExpense.version }, 'Expense record restored.');
@@ -2926,7 +2989,14 @@ app.addEventListener('submit', event => {
   document.activeElement?.blur();
   const fields = Object.fromEntries(new FormData(form));
   if (fields.expectedVersion) fields.expectedVersion = Number(fields.expectedVersion);
-  if (form.id === 'budget-range-report-form') {
+  if (form.id === 'budget-archive-search-form') {
+    budgetArchiveSearch = { hasSearched: true, loading: true, loadingMore: false, error: '', result: null,
+      filters: { query: fields.query, kind: fields.kind, startMonth: fields.startMonth, endMonth: fields.endMonth } };
+    markFormClean(form);
+    error = '';
+    render();
+    void loadData();
+  } else if (form.id === 'budget-range-report-form') {
     budgetReportRange = { startMonth: fields.startMonth, endMonth: fields.endMonth };
     void loadData();
   } else if (form.id === 'budget-income-form') {

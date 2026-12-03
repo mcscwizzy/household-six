@@ -2436,6 +2436,24 @@ class RuntimeTest(unittest.TestCase):
         _, after_archive = self.request(owner, url)
         self.assertEqual((after_archive["summary"]["incomeCents"], after_archive["summary"]["expenseCents"]), (0, 0))
 
+        archive_status, archive_results = self.request(owner, "/api/budget/archive-search", {
+            "csrf": owner_auth["csrf"], "query": "corrected", "kind": "all",
+            "startMonth": "2026-11", "endMonth": "2026-11",
+        }, method="POST")
+        self.assertEqual(archive_status, 200)
+        self.assertEqual({entry["label"] for entry in archive_results["entries"]},
+                         {"Corrected paycheck"})
+        self.assertEqual(self.request(child, "/api/budget/archive-search", {
+            "csrf": child_auth["csrf"], "query": "corrected",
+        }, method="POST")[0], 403)
+        foreign = self.client()
+        foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_search_status, foreign_search = self.request(foreign, "/api/budget/archive-search", {
+            "csrf": foreign_auth["csrf"], "query": "corrected",
+        }, method="POST")
+        self.assertEqual((foreign_search_status, foreign_search["entries"]), (200, []))
+        self.assertEqual(self.request(owner, "/api/budget/archive-search")[0], 405)
+
     def test_devotional_http_scopes_private_readings_notes_and_prayer_actions(self):
         owner, child, display = self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)

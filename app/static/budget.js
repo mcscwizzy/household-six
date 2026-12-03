@@ -44,6 +44,33 @@ function panel(title, content, id) {
   return `<details class="card domain-details" data-panel="budget-${id}"><summary>${h(title)}</summary><div class="list">${content}</div></details>`;
 }
 
+function archiveSearchView(state) {
+  const filters = state?.filters || {};
+  const result = state?.result;
+  const entries = result?.entries || [];
+  return `<section class="card budget-archive-search" aria-labelledby="budget-archive-search-title">
+    <h2 id="budget-archive-search-title">Search all archived records</h2>
+    <p class="item-detail">Search income and expenses across months. Leave the date range blank to search all archived records.</p>
+    <form class="form form-grid budget-form" id="budget-archive-search-form">
+      <label class="field">Text<input name="query" maxlength="120" value="${h(filters.query || '')}" placeholder="Source, description or category"></label>
+      <label class="field">Record type<select name="kind"><option value="all" ${!filters.kind || filters.kind === 'all' ? 'selected' : ''}>Income and expenses</option><option value="income" ${filters.kind === 'income' ? 'selected' : ''}>Income</option><option value="expense" ${filters.kind === 'expense' ? 'selected' : ''}>Expenses</option></select></label>
+      <label class="field">From month<input type="month" name="startMonth" value="${h(filters.startMonth || '')}"></label>
+      <label class="field">Through month<input type="month" name="endMonth" value="${h(filters.endMonth || '')}"></label>
+      <div class="actions"><button class="primary">Search archive</button>${state?.hasSearched ? '<button class="secondary" type="button" data-budget-archive-clear>Clear search</button>' : ''}</div>
+    </form>
+    ${state?.loading ? '<p class="item-detail" role="status">Searching archived records…</p>' : ''}
+    ${state?.error ? `<p class="notice error" role="alert">${h(state.error)}</p>` : ''}
+    ${state?.hasSearched && !state.loading ? entries.length ? `<div class="list" aria-label="Archived budget search results">${entries.map(entry => {
+      const income = entry.kind === 'income';
+      const detail = income ? entry.month : `${entry.category} · ${entry.date}`;
+      const restore = income
+        ? `<button class="secondary" type="button" data-budget-income-restore="${h(entry.id)}" data-version="${entry.version}">Restore income</button>`
+        : `<button class="secondary" type="button" data-budget-expense-restore="${h(entry.id)}" data-version="${entry.version}">Restore expense</button>`;
+      return `<article class="card domain-row budget-ledger-row"><div class="actions"><div><strong>${h(entry.label)} · ${income ? 'income' : 'expense'}</strong><div class="item-detail">${h(detail)}</div></div><span class="badge">${dollars(entry.amountCents)}</span></div>${restore}</article>`;
+    }).join('')}</div>${result.hasMore ? `<button class="secondary" type="button" data-budget-archive-more ${state.loadingMore ? 'disabled' : ''}>${state.loadingMore ? 'Loading…' : 'Load more archived records'}</button>` : ''}` : '<p class="empty">No archived records match those filters.</p>' : ''}
+  </section>`;
+}
+
 export function budgetView(data) {
   const summary = data?.summary || {};
   const incomeForm = `<form class="form form-card budget-form" id="budget-income-form">
@@ -159,5 +186,6 @@ export function budgetView(data) {
       <div class="actions"><strong>${h(trend.category)}</strong><span class="badge">12-month total ${dollars(trend.totalCents)}</span></div>
       <div class="budget-trend-periods">${trend.periods.map(period => `<div class="budget-trend-period"><span>${h(period.month)}</span><strong>${dollars(period.expenseCents)}</strong></div>`).join('')}</div>
     </article>`).join('')}` : '<p class="empty">Category trends appear after you record expenses.</p>'}`, 'category-trends')}
-    ${customRangeReport(data)}`;
+    ${customRangeReport(data)}
+    ${archiveSearchView(data?.archiveSearch)}`;
 }

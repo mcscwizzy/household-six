@@ -1367,6 +1367,54 @@ for (const engine of engines) {
   assert.equal(restoredBudget.summary.expenseCents, activeBudgetBeforeArchive.summary.expenseCents,
     `${engine.name()} restored expense returns the month to its prior total`);
 
+  const olderMonthDate = new Date(`${budgetMonth}-01T12:00:00`);
+  olderMonthDate.setMonth(olderMonthDate.getMonth() - 1);
+  const olderMonth = `${olderMonthDate.getFullYear()}-${String(olderMonthDate.getMonth() + 1).padStart(2, '0')}`;
+  const olderExpenseDate = `${olderMonth}-12`;
+  const crossMonthDescription = `Cross month service ${engine.name()}`;
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes(`/api/budget?month=${olderMonth}`)),
+    page.locator('#budget-month').fill(olderMonth),
+  ]);
+  const olderExpensesPanel = page.locator('details[data-panel="budget-expenses"]');
+  if (!(await olderExpensesPanel.evaluate(element => element.open))) await olderExpensesPanel.locator('summary').click();
+  await page.locator('#budget-expense-form input[name=date]').fill(olderExpenseDate);
+  await page.locator('#budget-expense-form input[name=category]').fill('Repairs');
+  await page.locator('#budget-expense-form input[name=description]').fill(crossMonthDescription);
+  await page.locator('#budget-expense-form input[name=amount]').fill('18.50');
+  await page.locator('#budget-expense-form').getByRole('button', { name: 'Add expense' }).click();
+  await page.getByText('Expense recorded.').waitFor();
+  const olderExpenseCard = page.locator('.main article.budget-ledger-row').filter({ hasText: crossMonthDescription });
+  const olderExpenseId = await olderExpenseCard.locator('[data-budget-expense-archive]').getAttribute('data-budget-expense-archive');
+  await olderExpenseCard.locator(`[data-budget-expense-archive="${olderExpenseId}"]`).click();
+  await page.getByText('Expense record archived.').waitFor();
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes(`/api/budget?month=${budgetMonth}`)),
+    page.locator('#budget-month').fill(budgetMonth),
+  ]);
+  const archiveSearchForm = page.locator('#budget-archive-search-form');
+  await archiveSearchForm.locator('[name=query]').fill(crossMonthDescription);
+  await archiveSearchForm.locator('[name=kind]').selectOption('expense');
+  const searchRequestPromise = page.waitForRequest(request => request.url().endsWith('/api/budget/archive-search'));
+  await archiveSearchForm.getByRole('button', { name: 'Search archive' }).click();
+  const searchRequest = await searchRequestPromise;
+  assert.equal(searchRequest.method(), 'POST', `${engine.name()} archive searches should use POST`);
+  assert.equal(new URL(searchRequest.url()).search, '', `${engine.name()} archive search terms should stay out of the URL`);
+  assert.equal(searchRequest.postDataJSON().query, crossMonthDescription);
+  const crossMonthResult = page.locator('.budget-archive-search article.budget-ledger-row')
+    .filter({ hasText: crossMonthDescription });
+  await crossMonthResult.waitFor();
+  await page.screenshot({ path: `${artifactDir}/${engine.name()}-budget-archive-search.png`, fullPage: true });
+  screenshots.push(`${engine.name()}-budget-archive-search.png`);
+  await crossMonthResult.locator(`[data-budget-expense-restore="${olderExpenseId}"]`).click();
+  await page.getByText('Expense record restored.').waitFor();
+  const restoredOlderMonth = await page.evaluate(async month => {
+    const response = await fetch(`/api/budget?month=${encodeURIComponent(month)}`);
+    return response.json();
+  }, olderMonth);
+  assert.ok(restoredOlderMonth.expenses.some(entry => entry.id === olderExpenseId),
+    `${engine.name()} can restore a matching archive record from outside the selected month`);
+
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=devotional]:visible').click();
   await page.getByRole('heading', { name: 'Devotional & prayer' }).waitFor();

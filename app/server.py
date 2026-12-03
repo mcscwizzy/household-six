@@ -1391,6 +1391,26 @@ def budget_range_report(request: Request, startMonth: str | None = None, endMont
     return budget.range_report(database.engine(DB_PATH), user, startMonth, endMonth)
 
 
+@app.post("/api/budget/archive-search")
+async def budget_archive_search(request: Request):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    data = await context.body(4096)
+    user = authorized(context, mutation={
+        "csrf": request.headers.get("x-csrf-token", data.get("csrf", "")),
+    })
+    require_permission(user, "budget.read")
+    if set(data) - {"csrf", "query", "kind", "startMonth", "endMonth", "limit", "cursor"}:
+        raise DomainError(422, "Check the archive search filters and try again.")
+    result = await run_in_threadpool(
+        lambda: budget.search_archives(database.engine(DB_PATH), user,
+            query=data.get("query", ""), kind=data.get("kind", "all"),
+            start_month=data.get("startMonth"), end_month=data.get("endMonth"),
+            limit=data.get("limit", 50), cursor=data.get("cursor")))
+    return JSONResponse(result, headers={"Cache-Control": "no-store, private"})
+
+
 @app.get("/api/budget/export")
 def budget_export(request: Request, month: str | None = None,
                   startMonth: str | None = None, endMonth: str | None = None):

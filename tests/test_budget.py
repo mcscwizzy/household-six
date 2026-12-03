@@ -272,6 +272,51 @@ class BudgetTest(unittest.TestCase):
             self.assertEqual(denied.exception.status, expected_status)
         self.assertEqual(self.budget.load(self.engine, self.actor("foreign"), "2026-11")["archivedIncome"], [])
 
+    def test_archive_search_filters_household_records_and_pages_stably(self):
+        for suffix, month, source in ((71, "2025-12", "Holiday bonus"), (72, "2026-02", "Other income")):
+            income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+                self.mutation(suffix, month=month, source=source, amount="75.01"))[1]
+            self.budget.write(self.engine, self.actor(), "budget.income.archive", income["id"],
+                self.mutation(suffix + 10, expectedVersion=income["version"]))
+        for suffix, day, description in ((73, "2026-01-04", "Farmers market"),
+                                         (74, "2026-01-20", "Market snacks")):
+            expense = self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+                self.mutation(suffix, date=day, category="Food", description=description, amount="5.00"))[1]
+            self.budget.write(self.engine, self.actor(), "budget.expense.archive", expense["id"],
+                self.mutation(suffix + 10, expectedVersion=expense["version"]))
+        foreign = self.budget.write(self.engine, self.actor("foreign"), "budget.expense.create", None,
+            self.mutation(85, date="2026-01-20", category="Food", description="Market secret", amount="9.00"))[1]
+        self.budget.write(self.engine, self.actor("foreign"), "budget.expense.archive", foreign["id"],
+            self.mutation(86, expectedVersion=foreign["version"]))
+
+        first = self.budget.search_archives(self.engine, self.actor(), query=" market ", kind="expense",
+            start_month="2025-12", end_month="2026-01", limit=1)
+        self.assertEqual([(entry["date"], entry["label"]) for entry in first["entries"]],
+                         [("2026-01-20", "Market snacks")])
+        self.assertTrue(first["hasMore"])
+        second = self.budget.search_archives(self.engine, self.actor(), query="market", kind="expense",
+            start_month="2025-12", end_month="2026-01", limit=1, cursor=first["nextCursor"])
+        self.assertEqual([(entry["date"], entry["label"]) for entry in second["entries"]],
+                         [("2026-01-04", "Farmers market")])
+        self.assertFalse(second["hasMore"])
+
+        literal_wildcard = self.budget.search_archives(self.engine, self.actor(), query="%",
+            start_month="2025-12", end_month="2026-01")
+        self.assertEqual(literal_wildcard["entries"], [])
+        self.assertEqual(self.budget.search_archives(self.engine, self.actor("foreign"), query="market")
+                         ["entries"][0]["label"], "Market secret")
+
+        for actor, status in ((self.actor("child"), 403), (self.actor("display"), 403)):
+            with self.subTest(actor=actor["id"]), self.assertRaises(self.budget.DomainError) as denied:
+                self.budget.search_archives(self.engine, actor)
+            self.assertEqual(denied.exception.status, status)
+        for filters in (({"start_month": "2026-01"}, 422), ({"kind": "bills"}, 422),
+                        ({"limit": 0}, 422), ({"cursor": "not-a-cursor"}, 422)):
+            values, status = filters
+            with self.subTest(filters=values), self.assertRaises(self.budget.DomainError) as invalid:
+                self.budget.search_archives(self.engine, self.actor(), **values)
+            self.assertEqual(invalid.exception.status, status)
+
     def test_budget_record_changes_enforce_adult_permissions_and_household_scope(self):
         income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,
             self.mutation(50, month="2026-11", source="Paycheck", amount="100.00"))[1]
