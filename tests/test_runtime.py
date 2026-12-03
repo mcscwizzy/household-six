@@ -2183,6 +2183,40 @@ class RuntimeTest(unittest.TestCase):
             }, method="PUT")[0], 403)
             self.assertEqual(self.request(clients[role], "/api/parent-pin/status")[0], 403)
 
+    def test_only_owner_and_admin_member_lists_include_disabled_profiles(self):
+        roles = ("admin", "adult", "child", "display")
+        clients = {role: self.client() for role in ("owner", *roles)}
+        owner = clients["owner"]
+        owner_auth = self.setup_owner(owner)
+        auth = {"owner": owner_auth}
+        member_ids = {}
+        for role in roles:
+            status, member = self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
+                "role": role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 201, role)
+            member_ids[role] = member["id"]
+            status, auth[role] = self.request(clients[role], "/api/login", {
+                "username": role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 200, role)
+
+        status, _ = self.request(owner, "/api/members/status", {
+            "csrf": owner_auth["csrf"], "targetId": member_ids["child"], "disabled": True,
+        })
+        self.assertEqual(status, 200)
+
+        for role in ("owner", "admin"):
+            with self.subTest(role=role):
+                members = self.request(clients[role], "/api/members")[1]["members"]
+                child = next(member for member in members if member["id"] == member_ids["child"])
+                self.assertIsNotNone(child["disabled_at"])
+        for role in ("adult", "display"):
+            with self.subTest(role=role):
+                members = self.request(clients[role], "/api/members")[1]["members"]
+                self.assertNotIn(member_ids["child"], {member["id"] for member in members})
+
     def test_disabled_and_revoked_member_sessions_fail_http_authentication(self):
         owner, child = self.client(), self.client()
         owner_auth = self.setup_owner(owner)

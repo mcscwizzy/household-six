@@ -46,7 +46,6 @@ REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
     ("app/meals.py", "current_entity", "sql + ' AND i.id=:id'"),
     ("app/property_care.py", "_history_page", "query"),
     ("app/rewards.py", "load", "REQUEST_SQL + filter_clause + \" ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200\""),
-    ("app/server.py", "read", "'SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?' + disabled_clause + ' ORDER BY created_at'"),
 }
 
 

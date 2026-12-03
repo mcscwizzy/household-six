@@ -290,9 +290,10 @@ class RequestContext:
             if path == "/api/members":
                 require_permission(user, "members.read")
                 show_disabled = permissions.allowed(user["role"], "members.access.manage")
-                disabled_clause = "" if show_disabled else " AND disabled_at IS NULL"
                 with connect() as con:
-                    rows = con.execute("SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?" + disabled_clause + " ORDER BY created_at", (user["household_id"],)).fetchall()
+                    rows = con.execute("""SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at
+                        FROM users WHERE household_id=? AND (?=1 OR disabled_at IS NULL) ORDER BY created_at""",
+                        (user["household_id"], int(show_disabled))).fetchall()
                 return self.json(200, {"members": [dict(r) for r in rows]})
             if path == "/api/sessions":
                 require_permission(user, "sessions.manage.self")
