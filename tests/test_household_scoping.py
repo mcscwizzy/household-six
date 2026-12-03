@@ -261,6 +261,9 @@ def literal_tenant_inserts_missing_household_column():
             observed += 1
             if not insert_has_household_column(sql):
                 missing.add((str(source.relative_to(ROOT)), call.lineno, target.group(1), " ".join(sql.split())))
+            elif not insert_household_value_is_bound(sql):
+                missing.add((str(source.relative_to(ROOT)), call.lineno, target.group(1),
+                             "household_id must use a bound value: " + " ".join(sql.split())))
     return observed, missing
 
 
@@ -370,6 +373,97 @@ def insert_has_household_column(sql):
         return False
     columns = {column.strip().strip("\"`").lower() for column in insert.group(2).split(",")}
     return "household_id" in columns
+
+
+def _parenthesized_sql_content(sql, opening_index):
+    if opening_index >= len(sql) or sql[opening_index] != "(":
+        return None, opening_index
+    depth = 1
+    quote = None
+    index = opening_index + 1
+    while index < len(sql):
+        char = sql[index]
+        if quote:
+            if char == quote:
+                if index + 1 < len(sql) and sql[index + 1] == quote:
+                    index += 2
+                    continue
+                quote = None
+        elif char in "'\"`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return sql[opening_index + 1:index], index
+        index += 1
+    return None, opening_index
+
+
+def _split_sql_items(sql):
+    items = []
+    start = 0
+    depth = 0
+    quote = None
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if quote:
+            if char == quote:
+                if index + 1 < len(sql) and sql[index + 1] == quote:
+                    index += 2
+                    continue
+                quote = None
+        elif char in "'\"`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            items.append(sql[start:index].strip())
+            start = index + 1
+        index += 1
+    items.append(sql[start:].strip())
+    return items
+
+
+def insert_household_value_is_bound(sql):
+    target = re.match(
+        r"\s*INSERT(?:\s+OR\s+\w+)?\s+INTO\s+[\"`]?([A-Za-z_]\w*)[\"`]?\s*\(",
+        sql, re.IGNORECASE,
+    )
+    if not target:
+        return False
+    columns_sql, columns_end = _parenthesized_sql_content(sql, target.end() - 1)
+    if columns_sql is None:
+        return False
+    columns = [column.strip().strip("\"`").lower() for column in _split_sql_items(columns_sql)]
+    try:
+        household_index = columns.index("household_id")
+    except ValueError:
+        return False
+    values = re.match(r"\s*VALUES\s*\(", sql[columns_end + 1:], re.IGNORECASE)
+    if not values:
+        return False
+    opening_index = columns_end + 1 + values.end() - 1
+    rows = 0
+    while True:
+        values_sql, row_end = _parenthesized_sql_content(sql, opening_index)
+        if values_sql is None:
+            return False
+        row = _split_sql_items(values_sql)
+        if len(row) != len(columns) or household_index >= len(row):
+            return False
+        if not re.fullmatch(r"(?::[A-Za-z_]\w*|\?(?:\d+)?)", row[household_index]):
+            return False
+        rows += 1
+        next_row = re.match(r"\s*,\s*\(", sql[row_end + 1:])
+        if not next_row:
+            break
+        opening_index = row_end + 1 + next_row.end() - 1
+    return rows > 0
 
 
 def _top_level_sql_constants(tree):
@@ -581,6 +675,26 @@ class HouseholdScopingTest(unittest.TestCase):
         ))
         self.assertFalse(insert_has_household_column(
             "INSERT INTO chores(id,title) VALUES(:id,:title)"
+        ))
+
+    def test_insert_household_value_detector_requires_a_bound_parameter(self):
+        self.assertTrue(insert_household_value_is_bound(
+            "INSERT INTO chores(id,household_id,title) VALUES(:id,:household,:title)"
+        ))
+        self.assertTrue(insert_household_value_is_bound(
+            "INSERT INTO chores(id,household_id,title) VALUES(?,?,?)"
+        ))
+        self.assertTrue(insert_household_value_is_bound(
+            "INSERT INTO chores(id,household_id) VALUES(:id,:household),(:next_id,:next_household)"
+        ))
+        self.assertFalse(insert_household_value_is_bound(
+            "INSERT INTO chores(id,household_id) VALUES(:id,:household),(:next_id,'other-home')"
+        ))
+        self.assertFalse(insert_household_value_is_bound(
+            "INSERT INTO chores(id,household_id,title) VALUES(:id,'other-home',:title)"
+        ))
+        self.assertFalse(insert_household_value_is_bound(
+            "INSERT INTO chores(id,household_id,title) VALUES(:id,NULL,:title)"
         ))
 
     def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
