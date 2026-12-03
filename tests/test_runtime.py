@@ -1682,6 +1682,145 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(revoked, (200, {"revoked": True, "current": True}))
         self.assertIsNone(self.request(child, "/api/me")[1]["user"])
 
+    def test_account_management_write_routes_enforce_role_and_household_scope_over_http(self):
+        roles = ("owner", "admin", "adult", "child", "display")
+        clients = {role: self.client() for role in (*roles, "sibling")}
+        owner_auth = self.setup_owner(clients["owner"])
+        member_ids = {"owner": owner_auth["user"]["id"]}
+        auth = {"owner": owner_auth}
+        for role in ("admin", "adult", "child", "display", "sibling"):
+            member_role = "child" if role == "sibling" else role
+            status, member = self.request(clients["owner"], "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
+                "role": member_role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 201)
+            member_ids[role] = member["id"]
+            status, auth[role] = self.request(clients[role], "/api/login", {
+                "username": role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 200)
+
+        for role in ("owner", "admin", "adult", "child"):
+            status, updated = self.request(clients[role], "/api/members/profile", {
+                "csrf": auth[role]["csrf"], "targetId": member_ids[role],
+                "displayName": f"{role.title()} edited", "color": "#54768C", "avatar": "fox",
+            }, method="PUT")
+            self.assertEqual((status, updated["id"], updated["role"]), (200, member_ids[role], role))
+        self.assertEqual(self.request(clients["display"], "/api/members/profile", {
+            "csrf": auth["display"]["csrf"], "targetId": member_ids["display"],
+            "displayName": "Display edited",
+        }, method="PUT")[0], 403)
+
+        profile_path = "/api/members/profile"
+        for role in ("owner", "admin"):
+            self.assertEqual(self.request(clients[role], profile_path, {
+                "csrf": auth[role]["csrf"], "targetId": member_ids["child"],
+                "displayName": f"Child edited by {role}",
+            }, method="PUT")[0], 200)
+        self.assertEqual(self.request(clients["adult"], profile_path, {
+            "csrf": auth["adult"]["csrf"], "targetId": member_ids["child"],
+            "displayName": "Unauthorized edit",
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(clients["child"], profile_path, {
+            "csrf": auth["child"]["csrf"], "targetId": member_ids["sibling"],
+            "displayName": "Unauthorized sibling edit",
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(clients["admin"], profile_path, {
+            "csrf": auth["admin"]["csrf"], "targetId": member_ids["owner"],
+            "displayName": "Unauthorized owner edit",
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(clients["owner"], profile_path, {
+            "csrf": owner_auth["csrf"], "targetId": member_ids["child"], "role": "admin",
+        }, method="PUT")[0], 422)
+        household_members = self.request(clients["owner"], "/api/members")[1]["members"]
+        self.assertEqual(next(member["role"] for member in household_members
+                              if member["id"] == member_ids["child"]), "child")
+
+        foreign = self.client()
+        foreign_auth = self.setup_foreign_owner(foreign)
+        self.assertEqual(self.request(foreign, profile_path, {
+            "csrf": foreign_auth["csrf"], "targetId": member_ids["child"],
+            "displayName": "Foreign edit",
+        }, method="PUT")[0], 404)
+
+        sessions_path = "/api/sessions/list"
+        for role in ("owner", "admin"):
+            status, sessions = self.request(clients[role], sessions_path, {
+                "csrf": auth[role]["csrf"], "targetId": member_ids["child"],
+            }, method="POST")
+            self.assertEqual(status, 200)
+            self.assertTrue(sessions["sessions"])
+        for role in ("adult", "child"):
+            self.assertEqual(self.request(clients[role], sessions_path, {
+                "csrf": auth[role]["csrf"], "targetId": member_ids["owner"],
+            }, method="POST")[0], 403)
+        self.assertEqual(self.request(clients["child"], "/api/sessions")[0], 200)
+        self.assertEqual(self.request(clients["display"], "/api/sessions")[0], 403)
+
+        for role in ("adult", "child"):
+            self.assertEqual(self.request(clients[role], "/api/members/status", {
+                "csrf": auth[role]["csrf"], "targetId": member_ids["child"], "disabled": True,
+            })[0], 403)
+        self.assertEqual(self.request(clients["admin"], "/api/members/status", {
+            "csrf": auth["admin"]["csrf"], "targetId": member_ids["owner"], "disabled": True,
+        })[0], 403)
+
+        password_reset_path = "/api/members/password/reset"
+        for role in ("adult", "child"):
+            self.assertEqual(self.request(clients[role], password_reset_path, {
+                "csrf": auth[role]["csrf"], "targetId": member_ids["child"],
+                "newPassword": "Replacement child passphrase",
+            })[0], 403)
+        self.assertEqual(self.request(clients["admin"], password_reset_path, {
+            "csrf": auth["admin"]["csrf"], "targetId": member_ids["owner"],
+            "newPassword": "Replacement owner passphrase",
+        })[0], 403)
+        self.assertEqual(self.request(clients["admin"], password_reset_path, {
+            "csrf": auth["admin"]["csrf"], "targetId": member_ids["child"],
+            "newPassword": "Replacement child passphrase",
+        })[0], 200)
+        self.assertIsNone(self.request(clients["child"], "/api/me")[1]["user"])
+        status, child_login = self.request(clients["child"], "/api/login", {
+            "username": "child", "password": "Replacement child passphrase",
+        })
+        self.assertEqual((status, child_login["user"]["id"]), (200, member_ids["child"]))
+
+        invitations_path = "/api/invitations"
+        status, invitation = self.request(clients["admin"], invitations_path, {
+            "csrf": auth["admin"]["csrf"], "role": "child",
+        })
+        self.assertEqual(status, 201)
+        for role in ("adult", "child", "display"):
+            self.assertEqual(self.request(clients[role], invitations_path, {
+                "csrf": auth[role]["csrf"], "role": "child",
+            })[0], 403)
+        self.assertEqual(self.request(clients["admin"], f"{invitations_path}/{invitation['id']}", {
+            "csrf": auth["admin"]["csrf"],
+        }, method="DELETE")[0], 200)
+
+        managed_path = "/api/members/managed-child"
+        for role in ("owner", "admin"):
+            self.assertEqual(self.request(clients[role], managed_path, {
+                "csrf": auth[role]["csrf"], "displayName": f"Managed by {role}",
+            })[0], 201)
+        for role in ("adult", "child", "display"):
+            self.assertEqual(self.request(clients[role], managed_path, {
+                "csrf": auth[role]["csrf"], "displayName": "Unauthorized managed profile",
+            })[0], 403)
+
+        for role in ("owner", "admin", "adult"):
+            status, configured = self.request(clients[role], "/api/parent-pin", {
+                "csrf": auth[role]["csrf"], "pin": "539182",
+            }, method="PUT")
+            self.assertEqual((status, configured["configured"]), (200, True))
+            self.assertEqual(self.request(clients[role], "/api/parent-pin/status")[0], 200)
+        for role in ("child", "display"):
+            self.assertEqual(self.request(clients[role], "/api/parent-pin", {
+                "csrf": auth[role]["csrf"], "pin": "539182",
+            }, method="PUT")[0], 403)
+            self.assertEqual(self.request(clients[role], "/api/parent-pin/status")[0], 403)
+
     def test_disabled_and_revoked_member_sessions_fail_http_authentication(self):
         owner, child = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
