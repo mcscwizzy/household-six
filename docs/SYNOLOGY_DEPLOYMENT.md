@@ -9,7 +9,7 @@ Automated readiness check (December 3, 2026, code commit `2b8a5b15ed46510279c595
 1. Check the NAS CPU architecture against the pinned Python image and confirm that Container Manager can run the Compose file. The app is limited to one CPU and 512 MiB. Optional Ollama uses two CPUs and 4 GiB, one loaded model and one concurrent inference.
 2. Keep `DATA_PATH` and `BACKUP_PATH` on protected local NAS storage. SQLite/WAL and uploaded files must not live on SMB/NFS. The defaults are named Docker volumes; a bind mount to a NAS-local folder is also supported. Restrict NAS permissions on these folders.
 3. Review a pinned commit, copy `.env.example` to `.env`, and set the household timezone, trusted `APP_URL`, data/backup paths and host port. Protect `.env` with NAS permissions and never commit it. `APP_URL` must exactly match the HTTPS origin families use.
-4. Leave AI and MCP disabled unless you deliberately configure them. Ollama has no published host port. Do not expose the database or model service.
+4. Leave AI, MCP and calendar subscriptions disabled unless you deliberately configure them. CalDAV additionally needs a persistent `CALDAV_CREDENTIALS_KEY`; create it with `openssl rand -hex 32`, store it in a protected secret location outside the app backup, and restore the same key before reusing saved CalDAV connections. Ollama has no published host port. Do not expose the database or model service.
 
 ## Trusted LAN access
 
@@ -44,6 +44,8 @@ GitHub Actions push run [#67](https://github.com/mcscwizzy/household-six/actions
 The local continuation includes schema 45 for budget-entry edits and soft archives. Its migration preservation test, Docker Compose v1.29.2 restart smoke and separate-volume archive restore passed. The restored database passed integrity and schema 45 checks; edited income, soft-archived expense, allowlisted configuration, one document and two photo files were present. This remains local Linux evidence; physical NAS acceptance is outstanding.
 
 On December 3, 2026, a separate disposable Compose v1.29.2 project reached healthy schema 45 with OCR enabled and AI, MCP and calendar integrations disabled. SQLite integrity and the health endpoint passed. Two idle Docker samples 30 seconds apart reported 0.24–0.26% CPU and 64.89–65.04 MiB of the app's 512 MiB limit. The project, named volumes and unique image were removed. This is a local idle sample only; it does not measure household load, AI inference or Synology hardware.
+
+The latest local continuation also built and health-checked schema 46 with default integrations disabled, authenticated synthetic records across a container restart, and verified SQLite integrity. The database/metadata backup tests preserve an encrypted CalDAV credential row while excluding its encryption key. A new schema-46 separate-volume archive restore and physical Synology/iPhone/iPad acceptance have not been run.
 
 Code commit `2b8a5b1` passed all five GitHub Actions jobs in [push run #201](https://github.com/mcscwizzy/household-six/actions/runs/47140998191) and PR run [#202](https://github.com/mcscwizzy/household-six/actions/runs/47141010799); the current browser artifacts contain 64 screenshots each. These CI jobs do not substitute for target NAS or iPhone/iPad acceptance. One photo-rendering CodeQL review thread remains unresolved; passing CI does not prove zero vulnerabilities.
 
