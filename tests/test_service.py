@@ -217,7 +217,7 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 45)))
+                self.assertEqual(versions, set(range(1, 46)))
                 self.assertIn("auth_rate_limits", {
                     row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 })

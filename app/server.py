@@ -1354,11 +1354,15 @@ async def budget_write(request: Request):
 
 for path, method, operation in (
     ("/income", "POST", "budget.income.record"),
+    ("/income/{target}", "PUT", "budget.income.update"),
+    ("/income/{target}", "DELETE", "budget.income.archive"),
     ("/bills", "POST", "budget.bill.create"),
     ("/bills/{target}", "PUT", "budget.bill.update"),
     ("/bills/{target}", "DELETE", "budget.bill.archive"),
     ("/bills/{target}/pay", "POST", "budget.bill.pay"),
     ("/expenses", "POST", "budget.expense.create"),
+    ("/expenses/{target}", "PUT", "budget.expense.update"),
+    ("/expenses/{target}", "DELETE", "budget.expense.archive"),
     ("/targets", "POST", "budget.target.create"),
     ("/targets/{target}", "PUT", "budget.target.update"),
     ("/targets/{target}", "DELETE", "budget.target.archive"),

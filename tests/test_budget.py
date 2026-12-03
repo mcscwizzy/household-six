@@ -161,6 +161,116 @@ class BudgetTest(unittest.TestCase):
         self.assertIn("Totals,1.01,0.00,0.29,0.72", csv_text)
         self.assertIn("'=Food,0.29", csv_text)
 
+    def test_income_and_expenses_support_versioned_edits_and_soft_archives(self):
+        income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+            self.mutation(43, month="2026-11", source="Paycheck", amount="100.00"))[1]
+        expense = self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(44, date="2026-11-10", category="Food", description="Groceries", amount="15.99"))[1]
+
+        updated_income_request = self.mutation(45, expectedVersion=1, month="2026-11",
+            source="Corrected paycheck", amount="125.05")
+        updated_income = self.budget.write(self.engine, self.actor(), "budget.income.update", income["id"],
+                                           updated_income_request)
+        self.assertEqual(updated_income[0], 200)
+        self.assertEqual(updated_income[1], {
+            "id": income["id"], "month": "2026-11", "source": "Corrected paycheck",
+            "amountCents": 12505, "version": 2, "active": True,
+        })
+        self.assertEqual(self.budget.write(self.engine, self.actor(), "budget.income.update", income["id"],
+                                           updated_income_request)[1], updated_income[1])
+        with self.assertRaises(self.budget.DomainError) as stale_income:
+            self.budget.write(self.engine, self.actor(), "budget.income.update", income["id"],
+                self.mutation(46, expectedVersion=1, month="2026-11", source="Stale", amount="1.00"))
+        self.assertEqual(stale_income.exception.status, 409)
+
+        updated_expense_request = self.mutation(47, expectedVersion=1, date="2026-11-11",
+            category="Food", description="Corrected groceries", amount="20.20")
+        updated_expense = self.budget.write(self.engine, self.actor(), "budget.expense.update", expense["id"],
+                                            updated_expense_request)
+        self.assertEqual(updated_expense[1], {
+            "id": expense["id"], "date": "2026-11-11", "category": "Food",
+            "description": "Corrected groceries", "amountCents": 2020, "version": 2, "active": True,
+        })
+        self.assertEqual(self.budget.write(self.engine, self.actor(), "budget.expense.update", expense["id"],
+                                           updated_expense_request)[1], updated_expense[1])
+
+        archived_income_request = self.mutation(48, expectedVersion=2)
+        archived_income = self.budget.write(self.engine, self.actor(), "budget.income.archive", income["id"],
+                                             archived_income_request)
+        self.assertEqual((archived_income[1]["active"], archived_income[1]["version"]), (False, 3))
+        self.assertEqual(self.budget.write(self.engine, self.actor(), "budget.income.archive", income["id"],
+                                           archived_income_request)[1], archived_income[1])
+        archived_expense = self.budget.write(self.engine, self.actor(), "budget.expense.archive", expense["id"],
+            self.mutation(49, expectedVersion=2))
+        self.assertEqual((archived_expense[1]["active"], archived_expense[1]["version"]), (False, 3))
+
+        loaded = self.budget.load(self.engine, self.actor(), "2026-11")
+        self.assertEqual(loaded["summary"]["incomeCents"], 0)
+        self.assertEqual(loaded["summary"]["expenseCents"], 0)
+        self.assertEqual((loaded["income"], loaded["expenses"], loaded["categorySummaries"]), ([], [], []))
+        report = self.budget.range_report(self.engine, self.actor(), "2026-11", "2026-11")
+        self.assertEqual(report["totals"]["incomeCents"], 0)
+        self.assertEqual(report["totals"]["expenseCents"], 0)
+        csv_text = self.budget.csv_range_export(self.engine, self.actor(), "2026-11", "2026-11")
+        self.assertNotIn("Corrected paycheck", csv_text)
+        self.assertNotIn("Corrected groceries", csv_text)
+
+    def test_budget_record_changes_enforce_adult_permissions_and_household_scope(self):
+        income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+            self.mutation(50, month="2026-11", source="Paycheck", amount="100.00"))[1]
+        for actor, expected_status in ((self.actor("child"), 403), (self.actor("display"), 403),
+                                       (self.actor("foreign"), 404)):
+            with self.subTest(actor=actor["id"]), self.assertRaises(self.budget.DomainError) as denied:
+                self.budget.write(self.engine, actor, "budget.income.update", income["id"],
+                    self.mutation(51, expectedVersion=1, month="2026-11", source="Attempt", amount="1.00"))
+            self.assertEqual(denied.exception.status, expected_status)
+
+    def test_budget_record_management_migration_preserves_existing_rows(self):
+        from alembic import command, config
+
+        with tempfile.TemporaryDirectory(prefix="household-six-budget-migration-") as temp:
+            path = Path(temp) / "household.sqlite3"
+            database.migrate(path)
+            engine = database.engine(path)
+            settings = config.Config()
+            settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+            try:
+                with engine.connect() as connection:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    settings.attributes["connection"] = connection
+                    command.downgrade(settings, "044_dashboard_section_order")
+                    connection.commit()
+                with engine.begin() as connection:
+                    connection.exec_driver_sql("INSERT INTO households(id,name) VALUES('migration-home','Migration home')")
+                    connection.exec_driver_sql("""INSERT INTO users
+                        (id,household_id,username,password_hash,display_name,role)
+                        VALUES('migration-owner','migration-home','migration-owner','hash','Owner','owner')""")
+                    connection.exec_driver_sql("""INSERT INTO budget_income
+                        (id,household_id,month,source,amount_cents,recorded_by,created_at)
+                        VALUES('legacy-income','migration-home','2026-11','Legacy pay',12345,'migration-owner','2026-11-01 12:00:00')""")
+                    connection.exec_driver_sql("""INSERT INTO budget_expenses
+                        (id,household_id,expense_on,category,description,amount_cents,mutation_id,recorded_by,created_at)
+                        VALUES('legacy-expense','migration-home','2026-11-02','Food','Legacy meal',678,'migration-mutation','migration-owner','2026-11-02 12:00:00')""")
+                with engine.connect() as connection:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    settings.attributes["connection"] = connection
+                    command.upgrade(settings, "head")
+                    connection.commit()
+                with engine.connect() as connection:
+                    income = connection.exec_driver_sql("SELECT * FROM budget_income WHERE id='legacy-income'").mappings().one()
+                    expense = connection.exec_driver_sql("SELECT * FROM budget_expenses WHERE id='legacy-expense'").mappings().one()
+                    version = connection.exec_driver_sql("SELECT max(version) FROM schema_migrations").scalar_one()
+                self.assertEqual((income["household_id"], income["month"], income["source"], income["amount_cents"],
+                                  income["recorded_by"], income["created_at"], income["version"], income["active"]),
+                                 ("migration-home", "2026-11", "Legacy pay", 12345, "migration-owner",
+                                  "2026-11-01 12:00:00", 1, 1))
+                self.assertEqual((expense["id"], expense["description"], expense["amount_cents"],
+                                  expense["mutation_id"], expense["version"], expense["active"]),
+                                 ("legacy-expense", "Legacy meal", 678, "migration-mutation", 1, 1))
+                self.assertEqual(version, 45)
+            finally:
+                database.engine.cache_clear()
+
     def test_bill_payment_advances_due_date_and_replays_once(self):
         bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
             self.mutation(6, title="Water", category="Utilities", amount="30.00",

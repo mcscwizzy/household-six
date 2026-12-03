@@ -1662,18 +1662,44 @@ class RuntimeTest(unittest.TestCase):
             "month": "2026-11", "source": "Paycheck", "amount": "1250.05",
         })
         self.assertEqual((status, income["amountCents"]), (201, 125005))
+        income_edit = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": income["version"], "month": "2026-11", "source": "Corrected paycheck", "amount": "1300.00"}
+        edit_status, edited_income = self.request(owner, f"/api/budget/income/{income['id']}", income_edit, method="PUT")
+        self.assertEqual((edit_status, edited_income["source"], edited_income["version"]),
+                         (200, "Corrected paycheck", 2))
+        replay_status, replayed_income = self.request(owner, f"/api/budget/income/{income['id']}", income_edit, method="PUT")
+        self.assertEqual((replay_status, replayed_income), (200, edited_income))
         status, expense = self.request(owner, "/api/budget/expenses", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
             "date": "2026-11-10", "category": "Food", "description": "Groceries", "amount": "15.99",
         })
         self.assertEqual((status, expense["amountCents"]), (201, 1599))
+        self.assertEqual(self.request(child, f"/api/budget/income/{income['id']}", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+            "month": "2026-11", "source": "Unauthorized", "amount": "1.00",
+        }, method="PUT")[0], 403)
+        expense_edit = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": expense["version"], "date": "2026-11-10", "category": "Food",
+            "description": "Corrected groceries", "amount": "16.00"}
+        expense_status, edited_expense = self.request(owner, f"/api/budget/expenses/{expense['id']}",
+                                                     expense_edit, method="PUT")
+        self.assertEqual((expense_status, edited_expense["amountCents"], edited_expense["version"]), (200, 1600, 2))
+        self.assertEqual(self.request(owner, f"/api/budget/expenses/{expense['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "date": "2026-11-10", "category": "Food", "description": "Stale", "amount": "1.00",
+        }, method="PUT")[0], 409)
+        restore_expense_status, expense = self.request(owner, f"/api/budget/expenses/{expense['id']}", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+            "date": "2026-11-10", "category": "Food", "description": "Groceries", "amount": "15.99",
+        }, method="PUT")
+        self.assertEqual((restore_expense_status, expense["version"]), (200, 3))
         status, budget = self.request(owner, url)
-        self.assertEqual((status, budget["summary"]["surplusCents"]), (200, 123406))
+        self.assertEqual((status, budget["summary"]["surplusCents"]), (200, 128401))
         self.assertEqual(self.request(child, "/api/budget/export?month=2026-11")[0], 403)
         report_status, report = self.request(owner, "/api/budget/report?startMonth=2026-11&endMonth=2026-11")
         self.assertEqual(report_status, 200)
         self.assertEqual(report["totals"], {
-            "incomeCents": 125005, "paidBillCents": 0, "expenseCents": 1599, "surplusCents": 123406,
+            "incomeCents": 130000, "paidBillCents": 0, "expenseCents": 1599, "surplusCents": 128401,
         })
         self.assertEqual(self.request(child, "/api/budget/export?startMonth=2026-11&endMonth=2026-11")[0], 403)
         bill_status, bill = self.request(owner, "/api/budget/bills", {
@@ -1697,7 +1723,7 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("no-store", response.headers.get("Cache-Control", ""))
             self.assertIn("text/csv", response.headers["Content-Type"])
             csv = response.read().decode()
-        self.assertIn("Paycheck", csv)
+        self.assertIn("Corrected paycheck", csv)
         self.assertIn("15.99", csv)
         with owner.open(self.base + "/api/budget/export?startMonth=2026-11&endMonth=2026-11", timeout=5) as response:
             self.assertEqual(response.status, 200)
@@ -1705,7 +1731,16 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("text/csv", response.headers["Content-Type"])
             range_csv = response.read().decode()
         self.assertIn("Household Six budget range,2026-11,2026-11", range_csv)
-        self.assertIn("2026-11,1250.05,0.00,15.99,1234.06", range_csv)
+        self.assertIn("2026-11,1300.00,0.00,15.99,1284.01", range_csv)
+        for collection, record, current_version in (("income", income, edited_income["version"]),
+                                                     ("expenses", expense, expense["version"])):
+            status, archived = self.request(owner, f"/api/budget/{collection}/{record['id']}", {
+                "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                "expectedVersion": current_version,
+            }, method="DELETE")
+            self.assertEqual((status, archived["active"], archived["version"]), (200, False, current_version + 1))
+        _, after_archive = self.request(owner, url)
+        self.assertEqual((after_archive["summary"]["incomeCents"], after_archive["summary"]["expenseCents"]), (0, 0))
 
     def test_devotional_http_scopes_private_readings_notes_and_prayer_actions(self):
         owner, child, display = self.client(), self.client(), self.client()

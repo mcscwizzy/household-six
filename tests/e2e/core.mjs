@@ -1021,6 +1021,12 @@ for (const engine of engines) {
   const scheduleForm = page.locator('#allowance-schedule-form');
   const scheduleChildName = 'Child ' + engine.name();
   const scheduleNote = 'Scheduled allowance ' + engine.name();
+  const scheduledStart = new Date();
+  scheduledStart.setDate(scheduledStart.getDate() + 7);
+  await scheduleForm.locator('[name=startDate]').fill([
+    scheduledStart.getFullYear(), String(scheduledStart.getMonth() + 1).padStart(2, '0'),
+    String(scheduledStart.getDate()).padStart(2, '0'),
+  ].join('-'));
   await scheduleForm.locator('[name=memberId]').selectOption({ label: scheduleChildName });
   await scheduleForm.locator('[name=amount]').fill('4.25');
   await scheduleForm.locator('[name=note]').fill(scheduleNote);
@@ -1030,6 +1036,7 @@ for (const engine of engines) {
   await savedSchedule.getByText('monthly', { exact: false }).waitFor();
   page.once('dialog', dialog => dialog.accept());
   await savedSchedule.getByRole('button', { name: 'Cancel scheduled allowance for ' + scheduleChildName }).click();
+  await page.getByText('Scheduled allowance cancelled.').waitFor();
   await savedSchedule.waitFor({ state: 'detached' });
 
   const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
@@ -1179,6 +1186,14 @@ for (const engine of engines) {
   await page.locator('#budget-income-form input[name=amount]').fill('3000.00');
   await page.getByRole('button', { name: 'Add income' }).click();
   await page.getByText(`Paycheck ${engine.name()}`, { exact: true }).waitFor();
+  const incomeCard = page.locator('article.budget-ledger-row').filter({ hasText: `Paycheck ${engine.name()}` });
+  await incomeCard.locator('details > summary').click();
+  const correctedIncomeSource = `Paycheck corrected ${engine.name()}`;
+  await incomeCard.locator('form[data-budget-income-edit] input[name=source]').fill(correctedIncomeSource);
+  await incomeCard.locator('form[data-budget-income-edit] input[name=amount]').fill('3001.25');
+  await incomeCard.getByRole('button', { name: 'Save income' }).click();
+  await page.getByText('Income updated.').waitFor();
+  await page.getByText(correctedIncomeSource, { exact: true }).waitFor();
   await page.locator('details[data-panel="budget-bills"] > summary').click();
   await page.locator('#budget-bill-form input[name=title]').fill(`Electric ${engine.name()}`);
   await page.locator('#budget-bill-form input[name=category]').fill('Utilities');
@@ -1205,6 +1220,14 @@ for (const engine of engines) {
   await page.locator('#budget-expense-form input[name=amount]').fill('15.99');
   await page.getByRole('button', { name: 'Add expense' }).click();
   await page.getByText(`Groceries ${engine.name()}`, { exact: true }).waitFor();
+  const expenseCard = page.locator('article.budget-ledger-row').filter({ hasText: `Groceries ${engine.name()}` });
+  await expenseCard.locator('details > summary').click();
+  const correctedExpenseDescription = `Groceries corrected ${engine.name()}`;
+  await expenseCard.locator('form[data-budget-expense-edit] input[name=description]').fill(correctedExpenseDescription);
+  await expenseCard.locator('form[data-budget-expense-edit] input[name=amount]').fill('16.25');
+  await expenseCard.getByRole('button', { name: 'Save expense' }).click();
+  await page.getByText('Expense updated.').waitFor();
+  await page.getByText(correctedExpenseDescription, { exact: true }).waitFor();
   await page.locator('details[data-panel="budget-targets"] summary').click();
   await page.locator('#budget-target-form input[name=category]').fill('Dining out');
   await page.locator('#budget-target-form input[name=amount]').fill('100.00');
@@ -1272,6 +1295,19 @@ for (const engine of engines) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-budget.png`, fullPage: true });
   screenshots.push(`${engine.name()}-budget.png`);
+  page.on('dialog', dialog => dialog.accept());
+  await page.locator(`button[data-budget-income-archive]`).click();
+  await page.getByText('Income record archived.').waitFor();
+  await page.locator('button[data-budget-expense-archive]').click();
+  await page.getByText('Expense record archived.').waitFor();
+  const archivedBudget = await page.evaluate(async month => {
+    const response = await fetch(`/api/budget?month=${encodeURIComponent(month)}`);
+    return response.json();
+  }, budgetMonth);
+  assert.equal(archivedBudget.income.length, 0, `${engine.name()} archived income should leave the active list`);
+  assert.equal(archivedBudget.expenses.length, 0, `${engine.name()} archived expenses should leave the active list`);
+  assert.equal(archivedBudget.summary.incomeCents, 0, `${engine.name()} archived income should leave monthly totals`);
+  assert.equal(archivedBudget.summary.expenseCents, 0, `${engine.name()} archived expenses should leave monthly totals`);
 
   await page.locator('button[data-nav=more]:visible').click();
   await page.locator('button[data-nav=devotional]:visible').click();

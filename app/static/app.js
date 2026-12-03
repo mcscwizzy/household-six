@@ -2707,6 +2707,16 @@ app.addEventListener('click', event => {
     void saveDomain(`/api/budget/bills/${encodeURIComponent(bill.id)}`, 'DELETE',
       { expectedVersion: bill.version }, 'Bill archived.');
   }
+  const income = budgetData?.income.find(record => record.id === action.budgetIncomeArchive);
+  if (income && window.confirm(`Archive ${income.source} income for ${income.month}?`)) {
+    void saveDomain(`/api/budget/income/${encodeURIComponent(income.id)}`, 'DELETE',
+      { expectedVersion: income.version }, 'Income record archived.');
+  }
+  const expense = budgetData?.expenses.find(record => record.id === action.budgetExpenseArchive);
+  if (expense && window.confirm(`Archive ${expense.description}?`)) {
+    void saveDomain(`/api/budget/expenses/${encodeURIComponent(expense.id)}`, 'DELETE',
+      { expectedVersion: expense.version }, 'Expense record archived.');
+  }
   const target = budgetData?.targets.find(record => record.id === action.budgetTargetArchive);
   if (target && window.confirm(`Archive the ${target.category} target for ${target.month}?`)) {
     void saveDomain(`/api/budget/targets/${encodeURIComponent(target.id)}`, 'DELETE',
@@ -2876,12 +2886,16 @@ app.addEventListener('submit', event => {
     void loadData();
   } else if (form.id === 'budget-income-form') {
     void saveDomain('/api/budget/income', 'POST', fields, 'Income recorded.');
+  } else if (form.matches('[data-budget-income-edit]')) {
+    void saveDomain(`/api/budget/income/${encodeURIComponent(form.dataset.budgetIncomeEdit)}`, 'PUT', fields, 'Income updated.');
   } else if (form.id === 'budget-bill-form') {
     void saveDomain('/api/budget/bills', 'POST', fields, 'Bill saved.');
   } else if (form.matches('[data-budget-bill-edit]')) {
     void saveDomain(`/api/budget/bills/${encodeURIComponent(form.dataset.budgetBillEdit)}`, 'PUT', fields, 'Bill updated.');
   } else if (form.id === 'budget-expense-form') {
     void saveDomain('/api/budget/expenses', 'POST', fields, 'Expense recorded.');
+  } else if (form.matches('[data-budget-expense-edit]')) {
+    void saveDomain(`/api/budget/expenses/${encodeURIComponent(form.dataset.budgetExpenseEdit)}`, 'PUT', fields, 'Expense updated.');
   } else if (form.id === 'budget-target-form') {
     void saveDomain('/api/budget/targets', 'POST', fields, 'Monthly target saved.');
   } else if (form.matches('[data-budget-target-edit]')) {

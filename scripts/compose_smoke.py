@@ -37,6 +37,8 @@ VEHICLE_NICKNAME = f"compose-vehicle-{RUN_ID}"
 HABIT_TITLE = f"compose-weekly-habit-{RUN_ID}"
 ALLOWANCE_NOTE = f"compose-allowance-{RUN_ID}"
 BUDGET_BILL_TITLE = f"compose-bill-{RUN_ID}"
+BUDGET_INCOME_SOURCE = f"compose-income-{RUN_ID}"
+BUDGET_EXPENSE_DESCRIPTION = f"compose-expense-{RUN_ID}"
 RECIPE_TITLE = f"compose-recipe-{RUN_ID}"
 ANNOUNCEMENT_TITLE = f"compose-targeted-announcement-{RUN_ID}"
 DEVOTIONAL_TITLE = f"compose-reading-plan-{RUN_ID}"
@@ -179,6 +181,27 @@ def create_and_complete():
     _, budget_bill = request("/api/budget/bills", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": BUDGET_BILL_TITLE,
         "category": "Utilities", "amount": "42.50", "dueOn": bill_due, "frequency": "monthly",
+    })
+    budget_month = today[:7]
+    _, budget_income = request("/api/budget/income", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "month": budget_month,
+        "source": BUDGET_INCOME_SOURCE, "amount": "40.00",
+    })
+    _, edited_budget_income = request(f"/api/budget/income/{budget_income['id']}", "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": budget_income["version"],
+        "month": budget_month, "source": BUDGET_INCOME_SOURCE, "amount": "45.67",
+    })
+    _, budget_expense = request("/api/budget/expenses", "POST", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "date": today,
+        "category": "Food", "description": BUDGET_EXPENSE_DESCRIPTION, "amount": "12.34",
+    })
+    _, edited_budget_expense = request(f"/api/budget/expenses/{budget_expense['id']}", "PUT", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": budget_expense["version"],
+        "date": today, "category": "Food", "description": BUDGET_EXPENSE_DESCRIPTION,
+        "amount": "13.57",
+    })
+    _, archived_budget_expense = request(f"/api/budget/expenses/{budget_expense['id']}", "DELETE", {
+        "csrf": csrf, "mutationId": str(uuid.uuid4()), "expectedVersion": edited_budget_expense["version"],
     })
     _, habit = request("/api/habits", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": HABIT_TITLE,
@@ -337,8 +360,10 @@ def create_and_complete():
         raise AssertionError("vehicle service schedule was not saved")
     if allowance_schedule["amountCents"] != 325 or allowance_schedule["nextDue"] != today:
         raise AssertionError("scheduled allowance credit was not saved")
-    if budget_bill["title"] != BUDGET_BILL_TITLE:
-        raise AssertionError("budget obligation was not saved")
+    if (budget_bill["title"] != BUDGET_BILL_TITLE
+            or edited_budget_income["version"] != 2 or edited_budget_income["amountCents"] != 4567
+            or archived_budget_expense["active"] or archived_budget_expense["version"] != 3):
+        raise AssertionError("budget bill or versioned income/expense operations were not saved")
     print(f"Created disposable planner records, scheduled allowance, budget obligation, low-stock inventory item, maintenance and vehicle schedules, document and reminder: {TITLE}")
 
 
@@ -393,6 +418,13 @@ def verify_persisted():
     if not any(item["title"] == BUDGET_BILL_TITLE and item["amountCents"] == 4250
                for item in budget_state["bills"]):
         raise AssertionError("budget obligation did not survive the container restart")
+    persisted_income = next((item for item in budget_state["income"] if item["source"] == BUDGET_INCOME_SOURCE), None)
+    if (not persisted_income or persisted_income["version"] != 2 or persisted_income["amountCents"] != 4567
+            or budget_state["summary"]["incomeCents"] != 4567):
+        raise AssertionError("corrected income did not survive the container restart")
+    if (any(item["description"] == BUDGET_EXPENSE_DESCRIPTION for item in budget_state["expenses"])
+            or budget_state["summary"]["expenseCents"] != 0):
+        raise AssertionError("soft-archived expense returned to the active list after restart")
     _, devotional_state = request("/api/devotional")
     devotional_plan = next((item for item in devotional_state["plans"] if item["title"] == DEVOTIONAL_TITLE), None)
     if not devotional_plan or devotional_plan["reminderTime"] != "08:15":
@@ -553,7 +585,7 @@ def verify_persisted():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)
     CHILD_SESSION_PATH.unlink(missing_ok=True)
-    print(f"Verified authenticated task, exact-once allowance credit, budget bill and adult-only bill reminder, family devotional reminder, shared wall display and photo settings, private photo and thumbnail, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
+    print(f"Verified authenticated task, exact-once allowance credit, budget bill, edited income, archived expense and adult-only bill reminder, family devotional reminder, shared wall display and photo settings, private photo and thumbnail, checklist and approval chores, weekly habit, meal and calendar reminders, tagged favorite recipe, targeted announcement and adult notifications, inventory barcode, reminders and document after restart: {TITLE}")
 
 
 if __name__ == "__main__":

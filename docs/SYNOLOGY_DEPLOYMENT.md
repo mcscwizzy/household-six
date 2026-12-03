@@ -39,6 +39,8 @@ On December 2, 2026, the base Compose image built with `docker-compose` v1.29.2,
 
 GitHub Actions push run [#67](https://github.com/mcscwizzy/household-six/actions/runs/46993155461) and PR run [#68](https://github.com/mcscwizzy/household-six/actions/runs/46993165965) passed the current schema-44 Compose restart/persistence job. That CI job verifies a disposable container and synthetic records; it does not perform the archive restore or physical NAS checks described above.
 
+The local continuation includes schema 45 for budget-entry edits and soft archives. Its migration preservation test, Docker Compose v1.29.2 restart smoke and separate-volume archive restore passed. The restored database passed integrity and schema 45 checks; edited income, soft-archived expense, allowlisted configuration, one document and two photo files were present. This remains local Linux evidence; physical NAS acceptance is outstanding.
+
 Compose v1.29.2 once returned `KeyError: ContainerConfig` during forced container replacement. The isolated project recovered by bringing it down without deleting volumes and starting it again. The successful persistence rehearsal used `restart`. Validate the installed Compose implementation and its upgrade behavior on the target NAS before relying on it.
 
 ## Backups, migrations and rollback

@@ -90,10 +90,10 @@ def _adult(user):
 def _summary(connection, user, period):
     household = user["household_id"]
     next_period = _next_month(period)
-    income = row(connection, "SELECT COALESCE(SUM(amount_cents),0) total FROM budget_income WHERE household_id=:h AND month=:month",
+    income = row(connection, "SELECT COALESCE(SUM(amount_cents),0) total FROM budget_income WHERE household_id=:h AND month=:month AND active=1",
                  h=household, month=period)["total"]
     expenses = row(connection, """SELECT COALESCE(SUM(amount_cents),0) total FROM budget_expenses
-        WHERE household_id=:h AND expense_on>=:start AND expense_on<:end""",
+        WHERE household_id=:h AND active=1 AND expense_on>=:start AND expense_on<:end""",
                    h=household, start=period + "-01", end=next_period + "-01")["total"]
     bills = [dict(item) for item in statement(connection, "SELECT * FROM budget_bills WHERE household_id=:h AND active=1",
                                              h=household).mappings()]
@@ -116,8 +116,9 @@ def load(database, user, month=None):
     start, end = period + "-01", _next_month(period) + "-01"
     with database.connect() as connection:
         summary = _summary(connection, user, period)
-        income = [dict(record) for record in statement(connection, """SELECT id,month,source,amount_cents AS amountCents,created_at AS createdAt
-            FROM budget_income WHERE household_id=:h AND month=:month ORDER BY created_at DESC,id""",
+        income = [dict(record) for record in statement(connection, """SELECT id,month,source,amount_cents AS amountCents,
+            version,active,created_at AS createdAt FROM budget_income WHERE household_id=:h AND month=:month AND active=1
+            ORDER BY created_at DESC,id""",
             h=user["household_id"], month=period).mappings()]
         bills = [dict(record) for record in statement(connection, """SELECT id,title,category,amount_cents AS amountCents,due_on AS dueOn,
             frequency,version,active FROM budget_bills WHERE household_id=:h AND active=1 ORDER BY due_on,title,id""",
@@ -127,14 +128,15 @@ def load(database, user, month=None):
             ON b.id=p.bill_id AND b.household_id=p.household_id WHERE p.household_id=:h AND p.paid_on>=:start AND p.paid_on<:end
             ORDER BY p.paid_on DESC,p.id""", h=user["household_id"], start=start, end=end).mappings()]
         expenses = [dict(record) for record in statement(connection, """SELECT id,expense_on AS date,category,description,
-            amount_cents AS amountCents FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+            amount_cents AS amountCents,version,active FROM budget_expenses WHERE household_id=:h AND active=1
+            AND expense_on>=:start AND expense_on<:end
             ORDER BY expense_on DESC,created_at DESC,id LIMIT 500""",
             h=user["household_id"], start=start, end=end).mappings()]
         targets = [dict(record) for record in statement(connection, """SELECT id,month,category,amount_cents AS amountCents,version
             FROM budget_targets WHERE household_id=:h AND month=:month AND active=1 ORDER BY category,id""",
             h=user["household_id"], month=period).mappings()]
         spent_by_category = {record["category"]: record["amountCents"] for record in statement(connection, """SELECT category,
-            SUM(amount_cents) AS amountCents FROM budget_expenses WHERE household_id=:h AND expense_on>=:start
+            SUM(amount_cents) AS amountCents FROM budget_expenses WHERE household_id=:h AND active=1 AND expense_on>=:start
             AND expense_on<:end GROUP BY category""", h=user["household_id"], start=start, end=end).mappings()}
         target_by_category = {record["category"]: record["amountCents"] for record in targets}
         category_summaries = [{"category": category, "expenseCents": spent_by_category.get(category, 0),
@@ -160,11 +162,11 @@ def load(database, user, month=None):
             cursor = f"{year - (month_number == 1):04d}-{12 if month_number == 1 else month_number - 1:02d}"
         history = list(reversed(history_periods))
         trend_rows = statement(connection, """WITH top_categories AS (
-                SELECT category FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+                SELECT category FROM budget_expenses WHERE household_id=:h AND active=1 AND expense_on>=:start AND expense_on<:end
                 GROUP BY category ORDER BY SUM(amount_cents) DESC,lower(category),category LIMIT 24
             )
             SELECT substr(e.expense_on,1,7) AS month,e.category,SUM(e.amount_cents) AS expenseCents
-            FROM budget_expenses e WHERE e.household_id=:h AND e.expense_on>=:start AND e.expense_on<:end
+            FROM budget_expenses e WHERE e.household_id=:h AND e.active=1 AND e.expense_on>=:start AND e.expense_on<:end
                 AND e.category IN (SELECT category FROM top_categories)
             GROUP BY substr(e.expense_on,1,7),e.category ORDER BY lower(e.category),e.category,month""",
             h=user["household_id"], start=history[0]["month"] + "-01", end=_next_month(period) + "-01").mappings()
@@ -191,16 +193,16 @@ def range_report(database, user, start_month, end_month):
     first_day, after_last_day = start + "-01", _next_month(end) + "-01"
     with database.connect() as connection:
         income_rows = list(statement(connection, """SELECT month,SUM(amount_cents) AS amountCents FROM budget_income
-            WHERE household_id=:h AND month>=:start AND month<=:end GROUP BY month""",
+            WHERE household_id=:h AND active=1 AND month>=:start AND month<=:end GROUP BY month""",
             h=household, start=start, end=end).mappings())
         payment_rows = list(statement(connection, """SELECT substr(paid_on,1,7) AS month,SUM(amount_cents) AS amountCents
             FROM budget_bill_payments WHERE household_id=:h AND paid_on>=:start AND paid_on<:end
             GROUP BY substr(paid_on,1,7)""", h=household, start=first_day, end=after_last_day).mappings())
         expense_rows = list(statement(connection, """SELECT substr(expense_on,1,7) AS month,SUM(amount_cents) AS amountCents
-            FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+            FROM budget_expenses WHERE household_id=:h AND active=1 AND expense_on>=:start AND expense_on<:end
             GROUP BY substr(expense_on,1,7)""", h=household, start=first_day, end=after_last_day).mappings())
         category_rows = list(statement(connection, """SELECT category,SUM(amount_cents) AS expenseCents
-            FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+            FROM budget_expenses WHERE household_id=:h AND active=1 AND expense_on>=:start AND expense_on<:end
             GROUP BY category ORDER BY lower(category),category""",
             h=household, start=first_day, end=after_last_day).mappings())
     income = {item["month"]: item["amountCents"] for item in income_rows}
@@ -295,6 +297,38 @@ def _target(connection, user, identifier, *, active=True):
     return dict(record)
 
 
+def _income(connection, user, identifier, *, active=True):
+    query = "SELECT * FROM budget_income WHERE id=:id AND household_id=:h"
+    if active:
+        query += " AND active=1"
+    record = row(connection, query, id=identifier, h=user["household_id"])
+    if not record:
+        raise DomainError(404, "This income record was not found.")
+    return dict(record)
+
+
+def _income_json(record):
+    return {"id": record["id"], "month": record["month"], "source": record["source"],
+            "amountCents": record["amount_cents"], "version": record["version"],
+            "active": bool(record["active"])}
+
+
+def _expense(connection, user, identifier, *, active=True):
+    query = "SELECT * FROM budget_expenses WHERE id=:id AND household_id=:h"
+    if active:
+        query += " AND active=1"
+    record = row(connection, query, id=identifier, h=user["household_id"])
+    if not record:
+        raise DomainError(404, "This expense record was not found.")
+    return dict(record)
+
+
+def _expense_json(record):
+    return {"id": record["id"], "date": record["expense_on"], "category": record["category"],
+            "description": record["description"], "amountCents": record["amount_cents"],
+            "version": record["version"], "active": bool(record["active"])}
+
+
 def write(database, user, operation, target, data):
     _adult(user)
     if not permissions.allowed(user["role"], "budget.manage"):
@@ -307,7 +341,7 @@ def write(database, user, operation, target, data):
         if operation == "budget.income.record":
             if mutation.replay_id:
                 record = row(connection, "SELECT * FROM budget_income WHERE id=:id AND household_id=:h", id=entity, h=household)
-                return 201, {"id": entity, "month": record["month"], "source": record["source"], "amountCents": record["amount_cents"]}, None
+                return 201, _income_json(dict(record)), None
             month = validate_month(data.get("month"))
             record = {"month": month, "source": clean(data.get("source"), 100, required=True),
                       "amount": amount_in_cents(data.get("amount"))}
@@ -315,7 +349,37 @@ def write(database, user, operation, target, data):
                 VALUES(:id,:h,:month,:source,:amount,:actor)""", id=entity, h=household, actor=actor, **record)
             mutation.finish(entity, 1)
             connection.commit()
-            return 201, {"id": entity, "month": month, "source": record["source"], "amountCents": record["amount"]}, entity
+            return 201, {"id": entity, "month": month, "source": record["source"],
+                         "amountCents": record["amount"], "version": 1, "active": True}, entity
+
+        if operation.startswith("budget.income."):
+            if operation == "budget.income.record":
+                raise DomainError(404, "This budget operation was not found.")
+            record = _income(connection, user, target,
+                             active=not mutation.replay_id and operation != "budget.income.archive")
+            if mutation.replay_id:
+                return 200, _income_json(record), None
+            version = expected_version(data)
+            if version != record["version"]:
+                raise DomainError(409, "This income record changed. Refresh and try again.")
+            if operation == "budget.income.update":
+                fields = {"month": validate_month(data.get("month")),
+                          "source": clean(data.get("source"), 100, required=True),
+                          "amount": amount_in_cents(data.get("amount"))}
+                version += 1
+                statement(connection, """UPDATE budget_income SET month=:month,source=:source,amount_cents=:amount,
+                    version=:version WHERE household_id=:h AND id=:id""",
+                    **fields, version=version, h=household, id=target)
+            elif operation == "budget.income.archive":
+                version += 1
+                statement(connection, "UPDATE budget_income SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            else:
+                raise DomainError(404, "This budget operation was not found.")
+            current = _income(connection, user, target, active=False)
+            mutation.finish(target, version)
+            connection.commit()
+            return 200, _income_json(current), target
 
         if operation.startswith("budget.bill."):
             if operation == "budget.bill.create":
@@ -386,8 +450,7 @@ def write(database, user, operation, target, data):
         if operation == "budget.expense.create":
             if mutation.replay_id:
                 record = row(connection, "SELECT * FROM budget_expenses WHERE id=:id AND household_id=:h", id=entity, h=household)
-                return 201, {"id": entity, "date": record["expense_on"], "category": record["category"],
-                             "description": record["description"], "amountCents": record["amount_cents"]}, None
+                return 201, _expense_json(dict(record)), None
             fields = {"day": validate_date(data.get("date")).isoformat(), "category": _category(data.get("category")),
                       "description": clean(data.get("description"), 180, required=True),
                       "amount": amount_in_cents(data.get("amount"))}
@@ -397,7 +460,38 @@ def write(database, user, operation, target, data):
             mutation.finish(entity, 1)
             connection.commit()
             return 201, {"id": entity, "date": fields["day"], "category": fields["category"],
-                         "description": fields["description"], "amountCents": fields["amount"]}, entity
+                         "description": fields["description"], "amountCents": fields["amount"],
+                         "version": 1, "active": True}, entity
+
+        if operation.startswith("budget.expense."):
+            if operation == "budget.expense.create":
+                raise DomainError(404, "This budget operation was not found.")
+            record = _expense(connection, user, target,
+                              active=not mutation.replay_id and operation != "budget.expense.archive")
+            if mutation.replay_id:
+                return 200, _expense_json(record), None
+            version = expected_version(data)
+            if version != record["version"]:
+                raise DomainError(409, "This expense record changed. Refresh and try again.")
+            if operation == "budget.expense.update":
+                fields = {"day": validate_date(data.get("date")).isoformat(),
+                          "category": _category(data.get("category")),
+                          "description": clean(data.get("description"), 180, required=True),
+                          "amount": amount_in_cents(data.get("amount"))}
+                version += 1
+                statement(connection, """UPDATE budget_expenses SET expense_on=:day,category=:category,
+                    description=:description,amount_cents=:amount,version=:version
+                    WHERE household_id=:h AND id=:id""", **fields, version=version, h=household, id=target)
+            elif operation == "budget.expense.archive":
+                version += 1
+                statement(connection, "UPDATE budget_expenses SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            else:
+                raise DomainError(404, "This budget operation was not found.")
+            current = _expense(connection, user, target, active=False)
+            mutation.finish(target, version)
+            connection.commit()
+            return 200, _expense_json(current), target
 
         if operation.startswith("budget.target."):
             if operation == "budget.target.create":

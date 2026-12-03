@@ -87,7 +87,16 @@ export function budgetView(data) {
       <article class="card"><span class="item-detail">Expenses</span><strong>${dollars(summary.expenseCents)}</strong></article>
       <article class="card"><span class="item-detail">Surplus / deficit</span><strong>${dollars(summary.surplusCents)}</strong></article>
     </section>
-    ${panel('Monthly income', `${incomeForm}${data?.income?.length ? data.income.map(entry => `<article class="card row dashboard-shopping"><span>${h(entry.source)}</span><strong>${dollars(entry.amountCents)}</strong></article>`).join('') : '<p class="empty">No income recorded for this month.</p>'}`, 'income')}
+    ${panel('Monthly income', `${incomeForm}${data?.income?.length ? data.income.map(entry => `<article class="card domain-row budget-ledger-row">
+      <div class="actions"><strong>${h(entry.source)}</strong><span class="badge">${dollars(entry.amountCents)}</span></div>
+      <div class="actions"><button class="secondary danger" type="button" data-budget-income-archive="${h(entry.id)}">Archive</button></div>
+      <details data-panel="budget-edit-income-${h(entry.id)}"><summary>Edit income</summary><form class="form budget-form" data-budget-income-edit="${h(entry.id)}">
+        <input type="hidden" name="expectedVersion" value="${entry.version}">
+        <label class="field">Month<input name="month" type="month" value="${h(entry.month)}" required></label>
+        <label class="field">Source<input name="source" maxlength="100" value="${h(entry.source)}" required></label>
+        <label class="field">Amount in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" value="${amount(entry.amountCents)}" required></label>
+        <button class="secondary">Save income</button></form></details>
+    </article>`).join('') : '<p class="empty">No income recorded for this month.</p>'}`, 'income')}
     ${panel('Bills and upcoming obligations', `${billForm}${data?.bills?.length ? data.bills.map(bill => `<article class="card domain-row">
       <div class="actions"><strong>${h(bill.title)}</strong><span class="badge">${dollars(bill.amountCents)} · ${h(bill.frequency)}</span></div>
       <p class="item-detail">${h(bill.category)} · Due ${h(bill.dueOn)}</p>
@@ -103,7 +112,17 @@ export function budgetView(data) {
         <button class="secondary">Save bill</button></form></details>
     </article>`).join('') : '<p class="empty">No active bills or obligations.</p>'}
     ${data?.upcoming?.length ? `<p class="item-detail">Due in the next 30 days: ${h(data.upcoming.map(bill => `${bill.title} · ${bill.dueOn}`).join(' · '))}</p>` : ''}`, 'bills')}
-    ${panel('Expenses', `${expenseForm}${data?.expenses?.length ? data.expenses.map(entry => `<article class="card row dashboard-shopping"><div><strong>${h(entry.description)}</strong><div class="item-detail">${h(entry.category)} · ${h(entry.date)}</div></div><strong>${dollars(entry.amountCents)}</strong></article>`).join('') : '<p class="empty">No expenses for this month.</p>'}`, 'expenses')}
+    ${panel('Expenses', `${expenseForm}${data?.expenses?.length ? data.expenses.map(entry => `<article class="card domain-row budget-ledger-row">
+      <div class="actions"><div><strong>${h(entry.description)}</strong><div class="item-detail">${h(entry.category)} · ${h(entry.date)}</div></div><span class="badge">${dollars(entry.amountCents)}</span></div>
+      <div class="actions"><button class="secondary danger" type="button" data-budget-expense-archive="${h(entry.id)}">Archive</button></div>
+      <details data-panel="budget-edit-expense-${h(entry.id)}"><summary>Edit expense</summary><form class="form budget-form" data-budget-expense-edit="${h(entry.id)}">
+        <input type="hidden" name="expectedVersion" value="${entry.version}">
+        <label class="field">Date<input name="date" type="date" value="${h(entry.date)}" required></label>
+        <label class="field">Category<input name="category" maxlength="60" value="${h(entry.category)}" required></label>
+        <label class="field">Description<input name="description" maxlength="180" value="${h(entry.description)}" required></label>
+        <label class="field">Amount in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" value="${amount(entry.amountCents)}" required></label>
+        <button class="secondary">Save expense</button></form></details>
+    </article>`).join('') : '<p class="empty">No expenses for this month.</p>'}`, 'expenses')}
     ${panel('Spending by category', `${data?.categorySummaries?.length ? data.categorySummaries.map(item => `<article class="card row dashboard-shopping">
       <div><strong>${h(item.category)}</strong><div class="item-detail">Spent ${dollars(item.expenseCents)}${item.targetCents === null ? '' : ` · Target ${dollars(item.targetCents)}`}</div></div>
       ${item.remainingCents === null ? '' : `<strong>${dollars(item.remainingCents)} remaining</strong>`}</article>`).join('') : '<p class="empty">Category summaries appear when you add expenses or monthly targets.</p>'}`, 'category-summary')}
