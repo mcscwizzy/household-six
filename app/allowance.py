@@ -80,10 +80,12 @@ def load(database, user):
     household, actor = user["household_id"], user["id"]
     adult = user["role"] in ADULT_ROLES
     with database.connect() as connection:
-        wallets = statement(connection, WALLETS + ("" if adult else " AND u.id=:actor") +
-                            " GROUP BY u.id ORDER BY u.display_name,u.id", h=household, actor=actor).mappings()
-        entries = statement(connection, ENTRIES + ("" if adult else " AND a.member_id=:actor") +
-                            " ORDER BY a.created_at DESC,a.rowid DESC LIMIT 75", h=household, actor=actor).mappings()
+        wallets = statement(connection, WALLETS + " AND (:adult=1 OR u.id=:actor) "
+                            "GROUP BY u.id ORDER BY u.display_name,u.id",
+                            h=household, actor=actor, adult=int(adult)).mappings()
+        entries = statement(connection, ENTRIES + " AND (:adult=1 OR a.member_id=:actor) "
+                            "ORDER BY a.created_at DESC,a.rowid DESC LIMIT 75",
+                            h=household, actor=actor, adult=int(adult)).mappings()
         schedules = statement(connection, """SELECT s.*,u.display_name FROM allowance_schedules s
             JOIN users u ON u.id=s.member_id AND u.household_id=s.household_id
             WHERE s.household_id=:household AND s.state='active'

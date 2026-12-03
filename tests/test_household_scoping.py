@@ -36,8 +36,6 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
 # Local SQL variables/builders are not fully resolved yet. Keep every helper call
 # using one explicit so a new dynamic query path cannot bypass the static inventory.
 REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
-    ("app/allowance.py", "load", "ENTRIES + ('' if adult else ' AND a.member_id=:actor') + ' ORDER BY a.created_at DESC,a.rowid DESC LIMIT 75'"),
-    ("app/allowance.py", "load", "WALLETS + ('' if adult else ' AND u.id=:actor') + ' GROUP BY u.id ORDER BY u.display_name,u.id'"),
     ("app/announcements.py", "load", "NOTES + condition + ' ORDER BY pinned DESC,i.created_at DESC,i.id'"),
     ("app/calendar_service.py", "load", "EVENTS_SQL + condition"),
     ("app/chores.py", "load_dates", "HISTORY + history_filter + \" ORDER BY c.status<>'pending',c.submitted_at DESC,c.id LIMIT 150\""),

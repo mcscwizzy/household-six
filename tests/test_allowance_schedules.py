@@ -55,6 +55,31 @@ class AllowanceScheduleTest(unittest.TestCase):
         self.assertEqual((schedule["memberId"], schedule["amountCents"], schedule["recurrence"]),
                          ("child", 325, "weekly"))
 
+    def test_wallets_and_ledger_entries_are_limited_to_the_child_member(self):
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('sibling','home','sibling','unused','Sibling','child')""")
+        for suffix, member, amount in ((81, "child", "1.25"), (82, "sibling", "2.50")):
+            self.allowance.write(self.engine, self.actor(), "allowance.record", None, self.mutation(
+                suffix, memberId=member, note=f"Credit for {member}", direction="credit", amount=amount,
+                expectedVersion=1,
+            ))
+
+        adult_view = self.allowance.load(self.engine, self.actor())
+        child_view = self.allowance.load(self.engine, self.actor("child"))
+        sibling_view = self.allowance.load(self.engine, self.actor("sibling"))
+        foreign_view = self.allowance.load(self.engine, self.actor("foreign"))
+
+        self.assertEqual({wallet["id"] for wallet in adult_view["wallets"]},
+                         {"owner", "child", "disabled", "sibling"})
+        self.assertEqual({entry["member_id"] for entry in adult_view["entries"]}, {"child", "sibling"})
+        self.assertEqual([wallet["id"] for wallet in child_view["wallets"]], ["child"])
+        self.assertEqual({entry["member_id"] for entry in child_view["entries"]}, {"child"})
+        self.assertEqual([wallet["id"] for wallet in sibling_view["wallets"]], ["sibling"])
+        self.assertEqual({entry["member_id"] for entry in sibling_view["entries"]}, {"sibling"})
+        self.assertEqual([wallet["id"] for wallet in foreign_view["wallets"]], ["foreign"])
+        self.assertEqual(foreign_view["entries"], [])
+
     def test_schedule_create_replay_returns_same_record(self):
         request = self.mutation(21, memberId="child", amount="3.25", note="Weekly allowance",
                                 recurrence="weekly", startDate=self.today().isoformat())
