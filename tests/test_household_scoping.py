@@ -14,8 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Reviewed exceptions to a literal household predicate: unauthenticated lookups by
 # globally unique account/invitation identifiers; single-process scheduler/assistant
 # queue admission, recovery and due-job sweeps; session-token lookup joined to its
-# owner; and an opaque document storage-key collision check. The photos.load query is
-# assembled dynamically; service and live HTTP regressions verify its household scope.
+# owner; and an opaque document storage-key collision check.
 REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/accounts.py", "SELECT 1 FROM users WHERE username=:username COLLATE NOCASE"),
     ("app/server.py", "SELECT id,password_hash,disabled_at,managed_profile FROM users WHERE username=? COLLATE NOCASE LIMIT 1"),
@@ -50,8 +49,6 @@ REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
     ("app/property_care.py", "_history_page", "query"),
     ("app/rewards.py", "load", "REQUEST_SQL + filter_clause + \" ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200\""),
     ("app/server.py", "read", "'SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?' + disabled_clause + ' ORDER BY created_at'"),
-    ("app/shopping.py", "find_item", "items('id=:id')"),
-    ("app/shopping.py", "load", "items('shopping_list_id IS :id') + ' ORDER BY completed, category COLLATE NOCASE,title COLLATE NOCASE,id'"),
 }
 
 
@@ -179,25 +176,38 @@ def unresolved_dynamic_query_call_sites():
     return unresolved
 
 
-def sql_value(node, values):
+def sql_value(node, values, functions=None, depth=0):
+    functions = functions or {}
+    if depth > 8:
+        return None
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, str) else None
     if isinstance(node, ast.Name):
         return values.get(node.id)
     if isinstance(node, ast.JoinedStr):
-        return "".join(value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
-                       else " " for value in node.values)
+        parts = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                formatted = sql_value(value.value, values, functions, depth + 1)
+                if isinstance(formatted, str):
+                    parts.append(formatted)
+                else:
+                    return None
+        return "".join(parts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = sql_value(node.left, values), sql_value(node.right, values)
+        left = sql_value(node.left, values, functions, depth + 1)
+        right = sql_value(node.right, values, functions, depth + 1)
         return left + right if isinstance(left, str) and isinstance(right, str) else None
     if isinstance(node, (ast.List, ast.Tuple)):
-        return [sql_value(item, values) for item in node.elts]
+        return [sql_value(item, values, functions, depth + 1) for item in node.elts]
     if isinstance(node, ast.Dict):
-        return {sql_value(key, values): sql_value(value, values)
+        return {sql_value(key, values, functions, depth + 1): sql_value(value, values, functions, depth + 1)
                 for key, value in zip(node.keys, node.values)}
     if isinstance(node, ast.Subscript):
-        collection = sql_value(node.value, values)
-        key = sql_value(node.slice, values)
+        collection = sql_value(node.value, values, functions, depth + 1)
+        key = sql_value(node.slice, values, functions, depth + 1)
         if isinstance(collection, dict):
             if key in collection:
                 return collection[key]
@@ -205,15 +215,29 @@ def sql_value(node, values):
             return "\n".join(candidates) if candidates else None
         return None
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join":
-        separator = sql_value(node.func.value, values)
-        joined = sql_value(node.args[0], values) if node.args else None
+        separator = sql_value(node.func.value, values, functions, depth + 1)
+        joined = sql_value(node.args[0], values, functions, depth + 1) if node.args else None
         if isinstance(separator, str) and isinstance(joined, list):
             return separator.join(value for value in joined if isinstance(value, str))
+    if isinstance(node, ast.Call):
+        name = node.func.id if isinstance(node.func, ast.Name) else None
+        function = functions.get(name)
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if len(function.body) != 1 or not isinstance(function.body[0], ast.Return):
+                return None
+            local_values = dict(values)
+            positional = function.args.args
+            for parameter, argument in zip(positional, node.args):
+                local_values[parameter.arg] = sql_value(argument, values, functions, depth + 1)
+            for keyword in node.keywords:
+                if keyword.arg:
+                    local_values[keyword.arg] = sql_value(keyword.value, values, functions, depth + 1)
+            return sql_value(function.body[0].value, local_values, functions, depth + 1)
     return None
 
 
-def sql_text(node, values=None):
-    value = sql_value(node, values or {})
+def sql_text(node, values=None, functions=None):
+    value = sql_value(node, values or {}, functions)
     return value if isinstance(value, str) else ""
 
 
@@ -243,6 +267,8 @@ def module_sql_constants(tree):
 
 def sql_for_call(tree, call, query_node, constants=None, parents=None, scope_nodes_cache=None):
     values = dict(constants if constants is not None else module_sql_constants(tree))
+    functions = {node.name: node for node in tree.body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
     parents = parents if parents is not None else {
         child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
     }
@@ -273,12 +299,12 @@ def sql_for_call(tree, call, query_node, constants=None, parents=None, scope_nod
                 continue
             if isinstance(node, (ast.Assign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                value = sql_value(node.value, values)
+                value = sql_value(node.value, values, functions)
                 for target in targets:
                     if isinstance(target, ast.Name) and value is not None:
                         values[target.id] = value
             elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and isinstance(node.op, ast.Add):
-                current, addition = values.get(node.target.id), sql_value(node.value, values)
+                current, addition = values.get(node.target.id), sql_value(node.value, values, functions)
                 if isinstance(current, str) and isinstance(addition, str):
                     values[node.target.id] = current + addition
             elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
@@ -286,10 +312,10 @@ def sql_for_call(tree, call, query_node, constants=None, parents=None, scope_nod
                 if (isinstance(operation.func, ast.Attribute) and operation.func.attr == "append" and
                         isinstance(operation.func.value, ast.Name)):
                     sequence = values.get(operation.func.value.id)
-                    appended = sql_value(operation.args[0], values) if operation.args else None
+                    appended = sql_value(operation.args[0], values, functions) if operation.args else None
                     if isinstance(sequence, list):
                         sequence.append(appended)
-    return sql_text(query_node, values)
+    return sql_text(query_node, values, functions)
 
 
 def sql_calls(path):
@@ -387,6 +413,61 @@ class HouseholdScopingTest(unittest.TestCase):
 
         self.assertEqual(len(statements), 1)
         self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
+
+    def test_query_helper_sql_is_visible_to_the_household_guard(self):
+        source = "app/shopping.py"
+        tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        constants = module_sql_constants(tree)
+        calls = [call for call in ast.walk(tree) if isinstance(call, ast.Call) and
+                 isinstance(call.func, ast.Name) and call.func.id == "row" and
+                 len(call.args) >= 2 and isinstance(call.args[1], ast.Call) and
+                 isinstance(call.args[1].func, ast.Name) and call.args[1].func.id == "items"]
+
+        self.assertEqual(len(calls), 1)
+        sql = sql_for_call(tree, calls[0], calls[0].args[1], constants, parents, scope_nodes_cache)
+        self.assertTrue(has_household_predicate(sql), sql)
+        self.assertIn("id=:id", sql)
+
+    def test_query_helper_with_conditional_returns_stays_unresolved(self):
+        tree = ast.parse('''
+def query(unsafe):
+    if unsafe:
+        return "SELECT * FROM items WHERE id=:id"
+    return "SELECT * FROM items WHERE household_id=:h AND id=:id"
+def load(connection, household):
+    return row(connection, query(True), h=household)
+''')
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call) and
+                    isinstance(node.func, ast.Name) and node.func.id == "row")
+
+        sql = sql_for_call(tree, call, call.args[1], {}, parents, scope_nodes_cache)
+
+        self.assertEqual(sql, "")
+
+    def test_qualified_query_call_does_not_resolve_to_local_function(self):
+        tree = ast.parse('''
+def query():
+    return "SELECT * FROM items WHERE household_id=:h"
+def load(connection):
+    return row(connection, provider.query(), h="home")
+''')
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call) and
+                    isinstance(node.func, ast.Name) and node.func.id == "row")
+
+        sql = sql_for_call(tree, call, call.args[1], {}, parents, scope_nodes_cache)
+
+        self.assertEqual(sql, "")
+
+    def test_query_with_unknown_f_string_fragment_stays_unresolved(self):
+        expression = ast.parse('f"SELECT * FROM items WHERE {fragment}"', mode="eval").body
+
+        self.assertEqual(sql_text(expression, {}), "")
 
     def test_local_query_variable_is_resolved_with_its_household_predicate(self):
         tree = ast.parse((ROOT / "app/budget.py").read_text(encoding="utf-8"))
