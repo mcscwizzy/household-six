@@ -500,6 +500,108 @@ class RuntimeTest(unittest.TestCase):
             **changes, "mutationId": str(uuid.uuid4()), "expectedVersion": generated["version"],
         }, method="PUT")[0], 409)
 
+    def test_notification_preferences_are_member_scoped_and_display_cannot_change_them(self):
+        clients = {role: self.client() for role in ("owner", "adult", "child", "display")}
+        owner_auth = self.setup_owner(clients["owner"])
+        auth = {"owner": owner_auth}
+        for role in ("adult", "child", "display"):
+            self.assertEqual(self.request(clients["owner"], "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
+                "role": role, "password": "A disposable passphrase",
+            })[0], 201)
+            status, auth[role] = self.request(clients[role], "/api/login", {
+                "username": role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 200)
+
+        adult_settings = {"csrf": auth["adult"]["csrf"], "enabled": False,
+                          "quietStart": "21:00", "quietEnd": "07:00", "timezone": "America/Chicago"}
+        child_settings = {"csrf": auth["child"]["csrf"], "enabled": True,
+                          "quietStart": "20:30", "quietEnd": "06:30", "timezone": "America/Chicago"}
+        self.assertEqual(self.request(clients["adult"], "/api/notifications/preferences", adult_settings,
+                                      method="PUT")[0], 200)
+        self.assertEqual(self.request(clients["child"], "/api/notifications/preferences", child_settings,
+                                      method="PUT")[0], 200)
+        self.assertEqual(self.request(clients["adult"], "/api/notifications")[1]["preferences"]["enabled"], False)
+        self.assertEqual(self.request(clients["child"], "/api/notifications")[1]["preferences"]["quietStart"], "20:30")
+        self.assertEqual(self.request(clients["owner"], "/api/notifications")[1]["preferences"]["enabled"], True)
+        self.assertEqual(self.request(clients["display"], "/api/notifications/preferences", {
+            "csrf": auth["display"]["csrf"], "enabled": False,
+        }, method="PUT")[0], 403)
+        self.assertEqual(self.request(clients["child"], "/api/notifications/preferences", {
+            **child_settings, "memberId": auth["owner"]["user"]["id"],
+        }, method="PUT")[0], 422)
+
+    def test_notification_read_and_reminder_cancel_are_scoped_to_the_member(self):
+        from datetime import datetime, timedelta, timezone
+        from app import database, notifications
+
+        owner, child, sibling = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        member_ids = {}
+        auth = {"owner": owner_auth}
+        clients = {"owner": owner, "child": child, "sibling": sibling}
+        for role in ("child", "sibling"):
+            status, member = self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
+                "role": "child", "password": password,
+            })
+            self.assertEqual(status, 201)
+            member_ids[role] = member["id"]
+            status, auth[role] = self.request(clients[role], "/api/login", {
+                "username": role, "password": password,
+            })
+            self.assertEqual(status, 200)
+
+        due = datetime.now(timezone.utc) - timedelta(seconds=1)
+        status, shared = self.request(owner, "/api/reminders", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Family reminder", "category": "routine", "dueAt": due.isoformat(),
+            "memberIds": [member_ids["child"], member_ids["sibling"]],
+        })
+        self.assertEqual(status, 201)
+        notifications.process_due(database.engine(self.database_path), now=due)
+        child_inbox = self.request(child, "/api/notifications")[1]
+        sibling_inbox = self.request(sibling, "/api/notifications")[1]
+        self.assertEqual(len(child_inbox["notifications"]), 1)
+        self.assertEqual(len(sibling_inbox["notifications"]), 1)
+        child_notification = child_inbox["notifications"][0]["id"]
+        sibling_notification = sibling_inbox["notifications"][0]["id"]
+        self.assertNotEqual(child_notification, sibling_notification)
+        self.assertEqual(self.request(sibling, f"/api/notifications/{child_notification}/read", {
+            "csrf": auth["sibling"]["csrf"],
+        })[0], 404)
+        self.assertEqual(self.request(owner, f"/api/notifications/{child_notification}/read", {
+            "csrf": owner_auth["csrf"],
+        })[0], 404)
+        self.assertEqual(self.request(child, f"/api/notifications/{child_notification}/read", {
+            "csrf": auth["child"]["csrf"],
+        })[0], 200)
+        self.assertEqual(self.request(sibling, "/api/notifications")[1]["unreadCount"], 1)
+
+        shared_path = f"/api/reminders/{shared['id']}"
+        self.assertEqual(self.request(child, shared_path, {
+            "csrf": auth["child"]["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": shared["version"],
+        }, method="DELETE")[0], 404)
+        personal_status, personal = self.request(child, "/api/reminders", {
+            "csrf": auth["child"]["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Pack school bag", "category": "routine", "dueAt": (due + timedelta(days=1)).isoformat(),
+            "memberIds": [member_ids["child"]],
+        })
+        self.assertEqual(personal_status, 201)
+        cancel = {"csrf": auth["child"]["csrf"], "mutationId": str(uuid.uuid4()),
+                  "expectedVersion": personal["version"]}
+        self.assertEqual(self.request(sibling, f"/api/reminders/{personal['id']}", {
+            "csrf": auth["sibling"]["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": personal["version"],
+        }, method="DELETE")[0], 404)
+        self.assertEqual(self.request(child, f"/api/reminders/{personal['id']}", cancel, method="DELETE"),
+                         (200, {"cancelled": True, "id": personal["id"]}))
+        self.assertEqual(self.request(child, f"/api/reminders/{personal['id']}", cancel, method="DELETE"),
+                         (200, {"cancelled": True, "id": personal["id"]}))
+
 
     def setup_owner(self, client):
         status, result = self.request(client, "/api/setup", {
