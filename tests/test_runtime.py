@@ -1746,6 +1746,22 @@ class RuntimeTest(unittest.TestCase):
                 self.assertNotIn(announcement["id"], serialized)
                 self.assertNotIn(schedule["id"], serialized)
 
+        foreign_updates = (
+            (f"/api/chores/{chore['id']}", chore["version"]),
+            (f"/api/rewards/{reward['id']}", reward["version"]),
+            (f"/api/recipes/{recipe['id']}", recipe["version"]),
+            (f"/api/meals/{meal['id']}", meal["version"]),
+            (f"/api/habits/{habit['id']}", habit["version"]),
+            (f"/api/announcements/{announcement['id']}", announcement["version"]),
+        )
+        for path, version in foreign_updates:
+            with self.subTest(path=path, method="PUT"):
+                status, _ = self.request(foreign, path, {
+                    "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                    "expectedVersion": version,
+                }, method="PUT")
+                self.assertEqual(status, 404)
+
         foreign_mutations = (
             (f"/api/chores/{chore['id']}", chore["version"]),
             (f"/api/rewards/{reward['id']}", reward["version"]),
