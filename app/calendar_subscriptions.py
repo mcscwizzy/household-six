@@ -19,6 +19,7 @@ from app.mutations import DomainError, Mutation, clean, row, statement
 
 
 MAX_FEED_BYTES = 512 * 1024
+MAX_FEED_EVENTS = 5000
 FETCH_TIMEOUT_SECONDS = 5
 MAX_URL_LENGTH = 2048
 MAX_VALIDATOR_LENGTH = 512
@@ -246,7 +247,7 @@ def _caldav_ics(body):
                         seen_timezones.add(timezone_id)
                 elif component.name == "VEVENT":
                     event_count += 1
-                    if event_count > 5000:
+                    if event_count > MAX_FEED_EVENTS:
                         raise FeedFetchError("too_large")
                     aggregate.add_component(component)
         normalized = aggregate.to_ical()
@@ -860,7 +861,8 @@ def calendar_service_read_ics(raw, timezone_name):
         zone = ZoneInfo(timezone_name)
     except Exception:
         raise DomainError(422, "This household has an unsupported timezone.") from None
-    return calendar_service.read_ics(raw, zone, allow_empty=True, max_bytes=MAX_FEED_BYTES)
+    return calendar_service.read_ics(raw, zone, allow_empty=True, max_bytes=MAX_FEED_BYTES,
+                                     max_events=MAX_FEED_EVENTS)
 
 
 def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, allowed_sources=None):

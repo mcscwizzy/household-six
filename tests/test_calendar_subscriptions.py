@@ -64,6 +64,22 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
     def resolve(self, *addresses):
         return lambda _host: addresses
 
+    def test_subscription_parser_accepts_its_bounded_feed_limit_without_relaxing_manual_import(self):
+        from zoneinfo import ZoneInfo
+        from app.calendar_service import read_ics
+
+        events = "".join(
+            "BEGIN:VEVENT\r\nUID:event-{}@example.test\r\n".format(index)
+            + "DTSTART:20261203T090000Z\r\nDTEND:20261203T100000Z\r\n"
+            + "SUMMARY:Family event {}\r\nEND:VEVENT\r\n".format(index)
+            for index in range(101)
+        )
+        feed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + events + "END:VCALENDAR\r\n"
+
+        self.assertEqual(len(calendar_subscriptions.calendar_service_read_ics(feed, "UTC")), 101)
+        with self.assertRaises(DomainError):
+            read_ics(feed, ZoneInfo("UTC"))
+
     def test_caldav_report_uses_pinned_basic_auth_and_extracts_calendar_data(self):
         ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
                "UID:one@example.test\r\nDTSTART;VALUE=DATE:20270309\r\n"

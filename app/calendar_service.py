@@ -603,15 +603,19 @@ def write(database, user, operation, target, data):
         return 201 if operation == "calendar.create" else 200, event_data(record, zone), entity if not replay else None
 
 
-def read_ics(raw, zone, *, allow_empty=False, max_bytes=128_000):
+def read_ics(raw, zone, *, allow_empty=False, max_bytes=128_000, max_events=100):
     if not isinstance(raw, str) or not raw or len(raw.encode("utf-8")) > max_bytes:
         limit_kb = max(1, max_bytes // 1000)
         raise DomainError(422, f"Choose an iCalendar file up to {limit_kb} KB.")
+    if type(max_events) is not int or not 1 <= max_events <= 5000:
+        raise ValueError("max_events must be between 1 and 5000")
     try:
         calendar = Calendar.from_ical(raw)
         parts = calendar.walk("VEVENT")
-        if (not parts and not allow_empty) or len(parts) > 100:
-            raise DomainError(422, "Import between 1 and 100 events at a time.")
+        if (not parts and not allow_empty) or len(parts) > max_events:
+            message = ("Import between 1 and 100 events at a time." if max_events == 100
+                       else "This subscribed calendar contains too many events.")
+            raise DomainError(422, message)
         if not parts:
             return []
         records = {}
