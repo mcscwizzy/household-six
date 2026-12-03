@@ -40,7 +40,6 @@ REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
     ("app/allowance.py", "load", "WALLETS + ('' if adult else ' AND u.id=:actor') + ' GROUP BY u.id ORDER BY u.display_name,u.id'"),
     ("app/announcements.py", "load", "NOTES + condition + ' ORDER BY pinned DESC,i.created_at DESC,i.id'"),
     ("app/calendar_service.py", "load", "EVENTS_SQL + condition"),
-    ("app/calendar_subscriptions.py", "_current_source_event", "calendar_service.EVENTS_SQL + ' AND i.id=:id'"),
     ("app/chores.py", "load_dates", "HISTORY + history_filter + \" ORDER BY c.status<>'pending',c.submitted_at DESC,c.id LIMIT 150\""),
     ("app/inventory.py", "load", "'SELECT m.id,m.direction,m.amount,m.unit,m.created_at,i.title\\n            FROM stock_movements m JOIN items i ON i.id=m.item_id AND i.household_id=m.household_id\\n            LEFT JOIN inventory_stock s ON s.id=m.item_id AND s.household_id=m.household_id\\n            WHERE m.household_id=:h' + condition + ' ORDER BY m.created_at DESC,m.id DESC LIMIT 50'"),
     ("app/inventory.py", "load", "ITEMS + condition + ' ORDER BY i.title,i.id'"),
@@ -77,7 +76,7 @@ def literal_unscoped_tenant_queries():
         if "db_migrations" in source.parts:
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
-        constants = module_sql_constants(tree)
+        constants = module_sql_constants(tree, source)
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         scope_nodes_cache = {}
         for call in ast.walk(tree):
@@ -120,7 +119,7 @@ def literal_tenant_inserts_missing_household_column():
         if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
-        constants = module_sql_constants(tree)
+        constants = module_sql_constants(tree, source)
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         scope_nodes_cache = {}
         for call in ast.walk(tree):
@@ -150,7 +149,7 @@ def unresolved_dynamic_query_call_sites():
         if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
-        constants = module_sql_constants(tree)
+        constants = module_sql_constants(tree, source)
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         scope_nodes_cache = {}
         for call in ast.walk(tree):
@@ -184,6 +183,8 @@ def sql_value(node, values, functions=None, depth=0):
         return node.value if isinstance(node.value, str) else None
     if isinstance(node, ast.Name):
         return values.get(node.id)
+    if isinstance(node, ast.Attribute):
+        return values.get(ast.unparse(node))
     if isinstance(node, ast.JoinedStr):
         parts = []
         for value in node.values:
@@ -250,7 +251,7 @@ def insert_has_household_column(sql):
     return "household_id" in columns
 
 
-def module_sql_constants(tree):
+def _top_level_sql_constants(tree):
     constants = {}
     for node in tree.body:
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -262,6 +263,41 @@ def module_sql_constants(tree):
         for target in targets:
             if isinstance(target, ast.Name):
                 constants[target.id] = value
+    return constants
+
+
+def module_sql_constants(tree, source_path=None):
+    constants = _top_level_sql_constants(tree)
+    if source_path is None:
+        return constants
+    try:
+        Path(source_path).resolve().relative_to((ROOT / "app").resolve())
+    except ValueError:
+        return constants
+
+    # Resolve constants from simple imports within this repository. This is a
+    # static AST read: imported Python is never executed by the inventory.
+    imports = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "app":
+            for imported in node.names:
+                local_name = imported.asname or imported.name
+                imports[local_name] = (f"app.{imported.name}", local_name)
+        elif isinstance(node, ast.Import):
+            for imported in node.names:
+                if imported.name.startswith("app."):
+                    local_name = imported.asname or imported.name.split(".", 1)[0]
+                    imports[local_name] = (imported.name, local_name)
+
+    for local_name, (module_name, prefix) in imports.items():
+        module_path = ROOT.joinpath(*module_name.split(".")).with_suffix(".py")
+        try:
+            module_path.resolve().relative_to((ROOT / "app").resolve())
+            imported_tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, SyntaxError):
+            continue
+        for name, value in _top_level_sql_constants(imported_tree).items():
+            constants[f"{prefix}.{name}"] = value
     return constants
 
 
@@ -319,8 +355,9 @@ def sql_for_call(tree, call, query_node, constants=None, parents=None, scope_nod
 
 
 def sql_calls(path):
-    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-    constants = module_sql_constants(tree)
+    source_path = ROOT / path
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    constants = module_sql_constants(tree, source_path)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     scope_nodes_cache = {}
     for node in ast.walk(tree):
@@ -414,12 +451,22 @@ class HouseholdScopingTest(unittest.TestCase):
         self.assertEqual(len(statements), 1)
         self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
 
+    def test_imported_calendar_sql_constant_is_visible_to_the_query_guard(self):
+        tree = ast.parse((ROOT / "app/calendar_subscriptions.py").read_text(encoding="utf-8"))
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                        and node.name == "_current_source_event")
+        statements = [(call, sql) for call, sql in sql_calls("app/calendar_subscriptions.py")
+                      if function.lineno < call.lineno <= function.end_lineno]
+
+        self.assertEqual(len(statements), 1)
+        self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
+
     def test_query_helper_sql_is_visible_to_the_household_guard(self):
         source = "app/shopping.py"
         tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         scope_nodes_cache = {}
-        constants = module_sql_constants(tree)
+        constants = module_sql_constants(tree, ROOT / source)
         calls = [call for call in ast.walk(tree) if isinstance(call, ast.Call) and
                  isinstance(call.func, ast.Name) and call.func.id == "row" and
                  len(call.args) >= 2 and isinstance(call.args[1], ast.Call) and
