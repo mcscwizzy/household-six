@@ -28,6 +28,7 @@ class PhotosTest(unittest.TestCase):
             con.exec_driver_sql("INSERT INTO households(id,name) VALUES('home','Home'),('other','Other')")
             con.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
                 VALUES('owner','home','owner','unused','Owner','owner'),
+                      ('admin','home','admin','unused','Administrator','admin'),
                       ('adult','home','adult','unused','Adult','adult'),
                       ('child','home','child','unused','Child','child'),
                       ('display','home','display','unused','Display','display'),
@@ -76,10 +77,12 @@ class PhotosTest(unittest.TestCase):
         display = self.create(5, display=True, album="Display approved")[1]
         private = self.create(6, scope="adults", display=False, album="Adult only")[1]
 
-        self.assertCountEqual(
-            [photo["id"] for photo in self.service.load(self.engine, self.actor())["photos"]],
-            [private["id"], display["id"], household["id"]],
-        )
+        for member in ("owner", "admin", "adult"):
+            with self.subTest(member=member):
+                self.assertCountEqual(
+                    [photo["id"] for photo in self.service.load(self.engine, self.actor(member))["photos"]],
+                    [private["id"], display["id"], household["id"]],
+                )
         self.assertCountEqual(
             [photo["id"] for photo in self.service.load(self.engine, self.actor("child"))["photos"]],
             [display["id"], household["id"]],

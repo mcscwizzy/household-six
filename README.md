@@ -78,7 +78,7 @@ Run loopback HTTP tests on a host that permits local sockets:
 HOUSEHOLD_SIX_LIVE=1 python3 -m unittest discover -s tests -v
 ```
 
-Current verification (December 3, 2026): code commit `548f15a` passed all five jobs in push run [#187](https://github.com/mcscwizzy/household-six/actions/runs/47127717944) and PR run [#188](https://github.com/mcscwizzy/household-six/actions/runs/47127730561), both on documentation-only head `3f3427d`. Earlier PR run #186 had a browser timeout in offline profile replay; its later run #188 passed the browser suite. Local verification has since added a photo visibility query regression; the current worktree passes 392 Python tests (346 passed, 46 skipped), the 12 view tests and compile checks. Physical acceptance remains outstanding. See [testing](docs/TESTING.md) for artifacts and exact scope.
+Current verification (December 3, 2026): code commit `ba4e568` passed all five jobs in push run [#191](https://github.com/mcscwizzy/household-six/actions/runs/47130201477) and PR run [#192](https://github.com/mcscwizzy/household-six/actions/runs/47130215181), including 392 live Python tests, Compose persistence, Chromium/WebKit and both CodeQL jobs. Local verification passed 392 tests (346 passed, 46 skipped), all 12 view tests, compileall and diff checks. The photo-rendering CodeQL review thread remains unresolved; physical acceptance remains outstanding. See [testing](docs/TESTING.md) for artifacts and exact scope.
 
 The Playwright suite needs installed Chromium and WebKit browsers plus a local server configured with an HTTP `APP_URL`:
 
