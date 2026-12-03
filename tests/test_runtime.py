@@ -1401,6 +1401,92 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(owner_budget["summary"]["incomeCents"], 25000)
         self.assertEqual(owner_budget["income"][0]["source"], "Private paycheck")
 
+        expense_status, expense = self.request(first, "/api/budget/expenses", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "date": "2035-04-06",
+            "category": "Utilities", "description": "Private expense", "amount": "31.27",
+        })
+        self.assertEqual(expense_status, 201)
+        self.assertEqual(self.request(second, f"/api/budget/expenses/{expense['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "date": "2035-04-06", "category": "Utilities", "description": "Cross-household edit",
+            "amount": "1.00",
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/expenses/{expense['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+
+        bill_status, bill = self.request(first, "/api/budget/bills", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private bill",
+            "category": "Utilities", "amount": "84.15", "dueOn": "2035-04-10", "frequency": "monthly",
+        })
+        self.assertEqual(bill_status, 201)
+        self.assertEqual(self.request(second, f"/api/budget/bills/{bill['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "title": "Cross-household edit", "category": "Utilities", "amount": "1.00",
+            "dueOn": "2035-04-10", "frequency": "monthly",
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/bills/{bill['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/bills/{bill['id']}/pay", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "paidOn": "2035-04-06", "amount": "84.15",
+        })[0], 404)
+
+        target_status, target = self.request(first, "/api/budget/targets", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "month": "2035-04",
+            "category": "Utilities", "amount": "200.00",
+        })
+        self.assertEqual(target_status, 201)
+        self.assertEqual(self.request(second, f"/api/budget/targets/{target['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "amount": "1.00",
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/targets/{target['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+
+        goal_status, goal = self.request(first, "/api/budget/goals", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private savings goal",
+            "targetAmount": "1000.00", "savedAmount": "50.00", "targetDate": "2035-12-31",
+            "notes": "Private note",
+        })
+        self.assertEqual(goal_status, 201)
+        self.assertEqual(self.request(second, f"/api/budget/goals/{goal['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "title": "Cross-household edit", "targetAmount": "1.00", "targetDate": "2035-12-31",
+            "notes": "Changed",
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/goals/{goal['id']}/deposit", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "amount": "1.00",
+        })[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/goals/{goal['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+
+        owner_budget = self.request(first, "/api/budget?month=2035-04")[1]
+        self.assertEqual(owner_budget["income"][0]["source"], "Private paycheck")
+        self.assertEqual(owner_budget["expenses"][0]["description"], "Private expense")
+        self.assertEqual(owner_budget["bills"][0]["title"], "Private bill")
+        self.assertEqual(owner_budget["billPayments"], [])
+        self.assertEqual(owner_budget["targets"][0]["amountCents"], 20000)
+        self.assertEqual((owner_budget["goals"][0]["title"], owner_budget["goals"][0]["savedCents"]),
+                         ("Private savings goal", 5000))
+        for collection, record in (("income", income), ("expenses", expense)):
+            owner_archive = self.request(first, f"/api/budget/{collection}/{record['id']}", {
+                "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            }, method="DELETE")
+            self.assertEqual(owner_archive[0], 200)
+            self.assertEqual(self.request(second, f"/api/budget/{collection}/{record['id']}/restore", {
+                "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
+            })[0], 404)
+        archived_budget = self.request(first, "/api/budget?month=2035-04")[1]
+        self.assertEqual(archived_budget["summary"]["incomeCents"], 0)
+        self.assertEqual(archived_budget["summary"]["expenseCents"], 0)
+        self.assertFalse(archived_budget["archivedIncome"][0]["active"])
+        self.assertFalse(archived_budget["archivedExpenses"][0]["active"])
+
         contact_status, contact = self.request(first, "/api/emergency", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "category": "emergency_contact",
             "title": "Private emergency contact", "contactName": "Synthetic contact", "phone": "555-0182",
