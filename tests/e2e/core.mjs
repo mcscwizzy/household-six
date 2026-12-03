@@ -2214,15 +2214,14 @@ for (const engine of engines) {
   const sessions = await page.request.get(`${baseURL}/api/sessions`).then(response => response.json());
   const currentDevice = sessions.sessions.find(session => session.current)?.id;
   assert.ok(currentDevice, 'the enrolled online session can be identified for revocation');
-  const revoked = await page.evaluate(async ({ deviceId, csrfToken }) => {
-    const response = await fetch('/api/sessions/revoke', { method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-      body: JSON.stringify({ deviceId, csrf: csrfToken }) });
-    return { status: response.status, body: await response.json() };
-  }, { deviceId: currentDevice, csrfToken: activeSession.csrf });
-  assert.equal(revoked.status, 200, 'the server can revoke the enrolled session');
-  assert.equal(revoked.body.current, true, 'the test revokes the exact enrolled browser session');
   await context.setOffline(true);
+  const revokedResponse = await page.request.post(`${baseURL}/api/sessions/revoke`, {
+    data: { deviceId: currentDevice, csrf: activeSession.csrf },
+    headers: { 'X-CSRF-Token': activeSession.csrf },
+  });
+  assert.equal(revokedResponse.status(), 200, 'the server can revoke the enrolled session while its browser is offline');
+  const revoked = await revokedResponse.json();
+  assert.equal(revoked.current, true, 'the test revokes the exact enrolled browser session');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Unlock offline household' }).waitFor();
   assert.equal(await page.getByText(taskTitle).count(), 0, 'enrolled records remain hidden before local unlock');

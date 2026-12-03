@@ -6,6 +6,8 @@
 
 - Stabilized the WebKit child chore checklist journey after PR run #86 timed out waiting for its first step response. The test now waits for the child's chore and task lists and the rendered checklist before clicking, and logs only request outcome categories if the response is missing. Full local Chromium/WebKit and GitHub Actions push run #87 and PR run #88 passed; PR artifact [15675976894](https://github.com/mcscwizzy/household-six/actions/runs/47012832165/artifacts/15675976894) contains 62 screenshots and is retained through March 3, 2027.
 
+- Removed an SSE timing race from offline-session browser coverage. The test now disconnects the browser before revoking its server session through the separate Playwright API client, then checks that the encrypted snapshot opens offline and is cleared after reconnection. Full local Chromium/WebKit passed with 62 screenshots under `artifacts/e2e/homefront-offline-revocation-order-20261203`; this follow-up is pending CI.
+
 - Prevented Six from using vision inference to guess calendar dates from images. Calendar attachments now require OCR text that the deterministic parser can validate; unreadable or unsupported dates produce a clarification. A regression supplies known-wrong model dates and verifies that no proposal or calendar records are created. Live model/Compose OCR verification of this change remains pending.
 
 - Improved school-calendar extraction so a single clearly formatted OCR date row can produce one editable event proposal; unreadable dates still stop for clarification and never use vision inference.
