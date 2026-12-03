@@ -153,17 +153,26 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def store_csrf(con, session_id_hash, token):
+def store_csrf(con, session_id_hash, token, household_id):
     token_hash = digest(token)
-    con.execute("INSERT OR IGNORE INTO csrf_tokens(session_id_hash,token_hash) VALUES(?,?)", (session_id_hash,token_hash))
-    con.execute("DELETE FROM csrf_tokens WHERE session_id_hash=? AND token_hash NOT IN (SELECT token_hash FROM csrf_tokens WHERE session_id_hash=? ORDER BY created_at DESC,token_hash DESC LIMIT 16)", (session_id_hash,session_id_hash))
+    con.execute("""INSERT OR IGNORE INTO csrf_tokens(session_id_hash,token_hash)
+        SELECT ?,? WHERE EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
+            WHERE s.id_hash=? AND u.household_id=?)""",
+        (session_id_hash, token_hash, session_id_hash, household_id))
+    con.execute("""DELETE FROM csrf_tokens WHERE session_id_hash=?
+        AND token_hash NOT IN (SELECT token_hash FROM csrf_tokens WHERE session_id_hash=?
+            ORDER BY created_at DESC,token_hash DESC LIMIT 16)
+        AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
+            WHERE s.id_hash=? AND u.household_id=?)""",
+        (session_id_hash, session_id_hash, session_id_hash, household_id))
 
 
-def valid_csrf(con, session_id_hash, token):
+def valid_csrf(con, session_id_hash, token, household_id):
     token_hash = digest(token)
-    return con.execute("""SELECT 1 FROM sessions s LEFT JOIN csrf_tokens c
-        ON c.session_id_hash=s.id_hash AND c.token_hash=?
-        WHERE s.id_hash=? AND (s.csrf_hash=? OR c.token_hash IS NOT NULL)""", (token_hash,session_id_hash,token_hash)).fetchone() is not None
+    return con.execute("""SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
+        LEFT JOIN csrf_tokens c ON c.session_id_hash=s.id_hash AND c.token_hash=?
+        WHERE s.id_hash=? AND u.household_id=? AND (s.csrf_hash=? OR c.token_hash IS NOT NULL)""",
+        (token_hash, session_id_hash, household_id, token_hash)).fetchone() is not None
 
 
 def lookup_session(con, session_hash, now=None):
@@ -246,7 +255,7 @@ class RequestContext:
         if not isinstance(csrf, str) or not csrf or not self.session:
             return False
         with connect() as con:
-            return valid_csrf(con, self.session["id_hash"], csrf)
+            return valid_csrf(con, self.session["id_hash"], csrf, self.session["household_id"])
 
     def auth(self):
         token = self.request.cookies.get(COOKIE)
@@ -270,8 +279,10 @@ class RequestContext:
                     return self.json(200, {"user": None})
                 csrf = secrets.token_urlsafe(32)
                 with connect() as con:
-                    store_csrf(con,user["id_hash"],csrf)
-                    con.execute("UPDATE sessions SET csrf_hash=? WHERE id_hash=?", (digest(csrf), user["id_hash"]))
+                    store_csrf(con, user["id_hash"], csrf, user["household_id"])
+                    con.execute("""UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND user_id=?
+                        AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)""",
+                        (digest(csrf), user["id_hash"], user["id"], user["household_id"]))
                 return self.json(200, {"user": self.user_json(user), "csrf": csrf})
             user = self.auth()
             if not user:
@@ -410,7 +421,9 @@ class RequestContext:
             enforce_specialized_write_permission(operation, user, data)
             if path == "/api/logout":
                 with connect() as con:
-                    con.execute("DELETE FROM sessions WHERE id_hash=?", (user["id_hash"],))
+                    con.execute("""DELETE FROM sessions WHERE id_hash=? AND user_id=?
+                        AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)""",
+                        (user["id_hash"], user["id"], user["household_id"]))
                 response = Response(status_code=204)
                 response.delete_cookie(COOKIE, httponly=True, samesite="strict", secure=secure_cookie())
                 return response
@@ -454,9 +467,14 @@ class RequestContext:
                 csrf = secrets.token_urlsafe(32)
                 session_hash = user["id_hash"]
                 with connect() as con:
-                    con.execute("DELETE FROM csrf_tokens WHERE session_id_hash=?", (session_hash,))
-                    con.execute("UPDATE sessions SET csrf_hash=? WHERE id_hash=?", (digest(csrf), session_hash))
-                    store_csrf(con, session_hash, csrf)
+                    con.execute("""DELETE FROM csrf_tokens WHERE session_id_hash=?
+                        AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
+                            WHERE s.id_hash=csrf_tokens.session_id_hash AND u.household_id=?)""",
+                        (session_hash, user["household_id"]))
+                    con.execute("""UPDATE sessions SET csrf_hash=? WHERE id_hash=?
+                        AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)""",
+                        (digest(csrf), session_hash, user["household_id"]))
+                    store_csrf(con, session_hash, csrf, user["household_id"])
                     current = lookup_session(con, session_hash)
                 if not current:
                     raise DomainError(401, "Sign in to continue.")
@@ -588,9 +606,12 @@ class RequestContext:
         token, csrf = secrets.token_urlsafe(36), secrets.token_urlsafe(32)
         expiry = datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)
         with connect() as con:
+            user = con.execute("""SELECT u.*,h.name household_name,h.timezone FROM users u
+                JOIN households h ON h.id=u.household_id WHERE u.id=?""", (uid,)).fetchone()
+            if not user:
+                raise DomainError(401, "Sign in to continue.")
             con.execute("INSERT INTO sessions(id_hash,device_id,user_id,csrf_hash,expires_at) VALUES(?,?,?,?,?)", (digest(token),new_id(),uid,digest(csrf),expiry.isoformat()))
-            store_csrf(con,digest(token),csrf)
-            user = con.execute("SELECT u.*,h.name household_name,h.timezone FROM users u JOIN households h ON h.id=u.household_id WHERE u.id=?", (uid,)).fetchone()
+            store_csrf(con, digest(token), csrf, user["household_id"])
             con.execute("INSERT INTO audit_log(id,household_id,actor_id,action) VALUES(?,?,?,'session.login')", (new_id(),user["household_id"],uid))
         response = self.json(200, {"user": self.user_json(user), "csrf": csrf})
         response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
@@ -655,7 +676,9 @@ class RequestContext:
             if not row or not isinstance(current, str) or len(current) > 200 or not verify_password(current, row["password_hash"]):
                 return self.json(400, {"error": "Current password did not match."})
             con.execute("UPDATE users SET password_hash=? WHERE id=? AND household_id=?", (pw_hash(password),user["id"],user["household_id"]))
-            con.execute("DELETE FROM sessions WHERE user_id=? AND id_hash<>?", (user["id"],user["id_hash"]))
+            con.execute("""DELETE FROM sessions WHERE user_id=? AND id_hash<>
+                ? AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=?)""",
+                (user["id"], user["id_hash"], user["household_id"]))
             con.execute("INSERT INTO audit_log(id,household_id,actor_id,action) VALUES(?,?,?,'account.password.change')", (new_id(),user["household_id"],user["id"]))
         return self.json(200, {"ok": True})
 

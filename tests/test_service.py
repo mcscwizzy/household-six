@@ -53,8 +53,12 @@ class HouseholdServiceTest(unittest.TestCase):
         self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)", (s.digest("old"),))
         self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)", (s.digest("new"),))
         self.con.commit()
-        self.assertTrue(s.valid_csrf(self.con,"session-hash","old"))
-        self.assertTrue(s.valid_csrf(self.con,"session-hash","new"))
+        self.assertTrue(s.valid_csrf(self.con,"session-hash","old","home"))
+        self.assertTrue(s.valid_csrf(self.con,"session-hash","new","home"))
+        self.assertFalse(s.valid_csrf(self.con,"session-hash","old","other"))
+        s.store_csrf(self.con,"session-hash","foreign-household-token","other")
+        count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
+        self.assertEqual(count, 2)
 
     def test_household_queries_do_not_leak_other_household(self):
         s=self.service

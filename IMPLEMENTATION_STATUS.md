@@ -2,6 +2,8 @@
 
 Updated December 3, 2026. This is an incremental continuation; it does not claim full feature parity or physical-device acceptance.
 
+CSRF/session scope follow-up (December 3, 2026): CSRF token insertion, validation and pruning verify the session owner through a household-matched user; session CSRF-hash changes, logout and password-change cleanup retain household predicates. The multi-tab regression confirms same-household tokens remain valid and foreign-household validation/insertion is denied. The full Python suite passed 379 tests (333 passed, 46 skipped). Focused account/session/isolation tests, compileall, JavaScript syntax, Docker Compose v1 configuration validation and `git diff --check` also passed. CI for this working-tree change is pending. The repository-wide query-isolation and endpoint authorization audits remain incomplete.
+
 | Area | Available workflows |
 |---|---|
 | Runtime | FastAPI on Uvicorn, SQLAlchemy with SQLite/WAL, transactional Alembic upgrades through version 45 that preserve alpha data, and hashed runtime and browser dependency locks. HTTP access logging is disabled to keep request paths and identifiers out of container logs. |
