@@ -53,6 +53,10 @@ Application commit `2023aea` passed all five GitHub Actions jobs in [push run #2
 
 Compose v1.29.2 with Docker Engine 29.1.3 returned `KeyError: ContainerConfig` while recreating an existing stopped container: this Engine's image-inspect response omits the `ContainerConfig` field that Compose v1 reads. In the disposable project, removing only the exited app container (without deleting volumes) and creating a fresh app container against the same restored volume worked. This behavior is specific to that local Compose/Engine combination; validate upgrades and recovery on the target NAS before relying on them.
 
+## OAuth callback logging
+
+Google and Microsoft return a short-lived authorization code and state in the callback query string. Keep provider OAuth disabled unless DSM/reverse-proxy access logs omit or redact query strings for `/api/calendar/providers/*/callback`. The application redirects away after consuming the one-use session-bound state, but it cannot control NAS proxy logs.
+
 ## Backups, migrations and rollback
 
 Schedule [Backup and restore](BACKUP_AND_RESTORE.md) with DSM Task Scheduler. Copy archives to a second protected location independent of the app’s data volume. Before upgrading, stop writes, create a backup, record the commit/image and test the archive in a new empty volume. The archive includes the SQLite snapshot, documents, photo/video originals and thumbnails, and allowlisted non-secret configuration. It excludes credentials. Manually review and apply configuration after restore.
