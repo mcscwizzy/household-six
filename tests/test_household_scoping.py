@@ -39,8 +39,6 @@ REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
     ("app/announcements.py", "load", "NOTES + condition + ' ORDER BY pinned DESC,i.created_at DESC,i.id'"),
     ("app/calendar_service.py", "load", "EVENTS_SQL + condition"),
     ("app/chores.py", "load_dates", "HISTORY + history_filter + \" ORDER BY c.status<>'pending',c.submitted_at DESC,c.id LIMIT 150\""),
-    ("app/inventory.py", "load", "'SELECT m.id,m.direction,m.amount,m.unit,m.created_at,i.title\\n            FROM stock_movements m JOIN items i ON i.id=m.item_id AND i.household_id=m.household_id\\n            LEFT JOIN inventory_stock s ON s.id=m.item_id AND s.household_id=m.household_id\\n            WHERE m.household_id=:h' + condition + ' ORDER BY m.created_at DESC,m.id DESC LIMIT 50'"),
-    ("app/inventory.py", "load", "ITEMS + condition + ' ORDER BY i.title,i.id'"),
     ("app/meals.py", "current_entity", "sql + ' AND i.id=:id'"),
     ("app/property_care.py", "_history_page", "query"),
     ("app/rewards.py", "load", "REQUEST_SQL + filter_clause + \" ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200\""),
@@ -525,6 +523,19 @@ def load(connection):
 
     def test_dynamic_query_builders_are_an_explicit_review_inventory(self):
         self.assertEqual(unresolved_dynamic_query_call_sites(), REVIEWED_DYNAMIC_QUERY_CALL_SITES)
+
+    def test_inventory_load_queries_resolve_as_household_scoped_location_filters(self):
+        tree = ast.parse((ROOT / "app/inventory.py").read_text(encoding="utf-8"))
+        load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load")
+        statements = [(call, sql) for call, sql in sql_calls("app/inventory.py")
+                      if load.lineno < call.lineno < load.end_lineno
+                      if re.search(r"\b(?:FROM\s+items|FROM\s+stock_movements)\b", sql, re.IGNORECASE)]
+
+        self.assertEqual(len(statements), 2)
+        for call, sql in statements:
+            with self.subTest(line=call.lineno):
+                self.assertTrue(has_household_predicate(sql), sql)
+                self.assertRegex(sql, r"s\.location\s*=\s*:location\b")
 
     def test_guard_recognizes_qualified_id_and_household_predicates(self):
         self.assertTrue(_has_household_scoped_id(

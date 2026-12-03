@@ -15,6 +15,7 @@ LOCATIONS = ("pantry", "refrigerator", "freezer")
 ITEMS = """SELECT i.id,i.title,i.details,i.due_at AS legacy_date,i.version,s.location,s.quantity,s.unit,
     s.threshold,s.expires_on,s.barcode FROM items i LEFT JOIN inventory_stock s ON s.id=i.id AND s.household_id=i.household_id
     WHERE i.household_id=:h AND i.kind='inventory' AND i.deleted_at IS NULL"""
+LOCATION_FILTER = " AND (:filter_location=0 OR s.location=:location)"
 
 
 def quantity(value, *, positive=False):
@@ -45,15 +46,15 @@ def load(database, user, location):
     if location and location not in LOCATIONS:
         raise DomainError(422, "Choose an inventory location.")
     household = user["household_id"]
-    condition = " AND s.location=:location" if location else ""
+    filter_location = int(bool(location))
     with database.connect() as connection:
-        items = statement(connection, ITEMS + condition + " ORDER BY i.title,i.id",
-                          h=household, location=location).mappings()
+        items = statement(connection, ITEMS + LOCATION_FILTER + " ORDER BY i.title,i.id",
+                          h=household, filter_location=filter_location, location=location).mappings()
         movements = statement(connection, """SELECT m.id,m.direction,m.amount,m.unit,m.created_at,i.title
             FROM stock_movements m JOIN items i ON i.id=m.item_id AND i.household_id=m.household_id
             LEFT JOIN inventory_stock s ON s.id=m.item_id AND s.household_id=m.household_id
-            WHERE m.household_id=:h""" + condition + " ORDER BY m.created_at DESC,m.id DESC LIMIT 50",
-                              h=household, location=location).mappings()
+            WHERE m.household_id=:h""" + LOCATION_FILTER + " ORDER BY m.created_at DESC,m.id DESC LIMIT 50",
+                              h=household, filter_location=filter_location, location=location).mappings()
         return {"items": [exposed(item, user) for item in items], "history": [dict(item) for item in movements]}
 
 
