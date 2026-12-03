@@ -36,6 +36,26 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/photos.py", "SELECT * FROM photos WHERE ORDER BY created_at DESC,id LIMIT 500"),
 }
 
+# Local SQL variables/builders are not fully resolved yet. Keep every helper call
+# using one explicit so a new dynamic query path cannot bypass the static inventory.
+REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
+    ("app/budget.py", "_bill", "query"),
+    ("app/budget.py", "_goal", "query"),
+    ("app/budget.py", "_target", "query"),
+    ("app/budget.py", "_income", "query"),
+    ("app/budget.py", "_expense", "query"),
+    ("app/budget.py", "search_archives", "query_sql"),
+    ("app/devotional.py", "_get_prayer", "query"),
+    ("app/documents.py", "_visible_record", "query"),
+    ("app/documents.py", "_target_exists", "queries[target_type]"),
+    ("app/documents.py", "_attachments", "queries[link['type']]"),
+    ("app/documents.py", "load", "sql"),
+    ("app/emergency.py", "_get", "query"),
+    ("app/photos.py", "_record", "query"),
+    ("app/property_care.py", "_history_page", "query"),
+    ("app/shopping.py", "find_item", "items('id=:id')"),
+}
+
 
 def has_household_predicate(sql):
     parameterized = re.search(
@@ -89,6 +109,37 @@ def literal_unscoped_tenant_queries():
                 normalized = " ".join(sql.split())
                 unscoped.add((str(source.relative_to(ROOT)), normalized))
     return unscoped
+
+
+def unresolved_dynamic_query_call_sites():
+    unresolved = set()
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        constants = module_sql_constants(tree)
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            function = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
+            if function in {"row", "statement"} and len(call.args) >= 2:
+                query_node = call.args[1]
+            elif function in {"execute", "exec_driver_sql"} and call.args:
+                query_node = call.args[0]
+            else:
+                continue
+            if sql_text(query_node, constants):
+                continue
+            parent = call
+            scope = "module"
+            while parent in parents:
+                parent = parents[parent]
+                if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope = parent.name
+                    break
+            unresolved.add((str(source.relative_to(ROOT)), scope, ast.unparse(query_node)))
+    return unresolved
 
 
 def sql_text(node, constants=None):
@@ -200,6 +251,9 @@ class HouseholdScopingTest(unittest.TestCase):
 
         self.assertEqual(len(statements), 1)
         self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
+
+    def test_dynamic_query_builders_are_an_explicit_review_inventory(self):
+        self.assertEqual(unresolved_dynamic_query_call_sites(), REVIEWED_DYNAMIC_QUERY_CALL_SITES)
 
     def test_guard_recognizes_qualified_id_and_household_predicates(self):
         self.assertTrue(_has_household_scoped_id(
