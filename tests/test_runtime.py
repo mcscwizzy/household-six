@@ -1646,6 +1646,108 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(revoked, (200, {"revoked": True, "current": True}))
         self.assertIsNone(self.request(child, "/api/me")[1]["user"])
 
+    def test_disabled_and_revoked_member_sessions_fail_http_authentication(self):
+        owner, child = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        _, member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child",
+            "role": "child", "password": password,
+        })
+        self.assertEqual(self.request(child, "/api/login", {"username": "child", "password": password})[0], 200)
+        self.assertEqual(self.request(child, "/api/calendar?from=2035-04-06&to=2035-04-07")[0], 200)
+
+        status, _ = self.request(owner, "/api/members/status", {
+            "csrf": owner_auth["csrf"], "targetId": member["id"], "disabled": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.request(child, "/api/me")[1]["user"])
+        self.assertEqual(self.request(child, "/api/calendar?from=2035-04-06&to=2035-04-07")[0], 401)
+
+        status, _ = self.request(owner, "/api/members/status", {
+            "csrf": owner_auth["csrf"], "targetId": member["id"], "disabled": False,
+        })
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.request(child, "/api/me")[1]["user"],
+                          "reactivation must not revive the disabled session")
+
+        status, child_login = self.request(child, "/api/login", {"username": "child", "password": password})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request(child, "/api/calendar?from=2035-04-06&to=2035-04-07")[0], 200)
+        status, sessions = self.request(owner, "/api/sessions/list", {
+            "csrf": owner_auth["csrf"], "targetId": member["id"],
+        }, method="POST")
+        self.assertEqual(status, 200)
+        child_device = next(session["id"] for session in sessions["sessions"] if not session["current"])
+        status, revoked = self.request(owner, "/api/sessions/revoke", {
+            "csrf": owner_auth["csrf"], "deviceId": child_device,
+        })
+        self.assertEqual((status, revoked), (200, {"revoked": True, "current": False}))
+        self.assertIsNone(self.request(child, "/api/me")[1]["user"])
+        self.assertEqual(self.request(child, "/api/calendar?from=2035-04-06&to=2035-04-07")[0], 401)
+
+    def test_sensitive_read_routes_match_role_permissions_over_http(self):
+        clients = {role: self.client() for role in ("owner", "admin", "adult", "child", "display")}
+        owner, child, display = clients["owner"], clients["child"], clients["display"]
+        owner_auth = self.setup_owner(owner)
+        password = "A disposable passphrase"
+        for role in ("admin", "adult", "child", "display"):
+            self.assertEqual(self.request(owner, "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
+                "role": role, "password": password,
+            })[0], 201)
+        for role in ("admin", "adult", "child", "display"):
+            self.assertEqual(self.request(clients[role], "/api/login", {
+                "username": role, "password": password,
+            })[0], 200)
+
+        adult_only = (
+            "/api/inventory", "/api/inventory/history", "/api/maintenance", "/api/maintenance/history",
+            "/api/maintenance/templates", "/api/vehicles", "/api/vehicles/history",
+            "/api/budget?month=2035-04", "/api/budget/report?startMonth=2035-04&endMonth=2035-04",
+            "/api/emergency", "/api/parent-pin/status", "/api/documents/targets", "/api/six",
+        )
+        for path in adult_only:
+            with self.subTest(path=path):
+                for role in ("owner", "admin", "adult"):
+                    self.assertEqual(self.request(clients[role], path)[0], 200, role)
+                for role in ("child", "display"):
+                    self.assertEqual(self.request(clients[role], path)[0], 403, role)
+
+        for role in ("owner", "admin"):
+            self.assertEqual(self.request(clients[role], "/api/invitations")[0], 200)
+        for role in ("adult", "child", "display"):
+            self.assertEqual(self.request(clients[role], "/api/invitations")[0], 403, role)
+
+        child_and_display_readable = (
+            "/api/calendar?from=2035-04-06&to=2035-04-07", "/api/calendars", "/api/dashboard",
+            "/api/dashboard/display-preferences", "/api/chores", "/api/recipes",
+            "/api/meals", "/api/announcements", "/api/members", "/api/items?kind=task",
+            "/api/items?kind=meal", "/api/items?kind=announcement", "/api/photos/display",
+        )
+        for path in child_and_display_readable:
+            with self.subTest(path=path):
+                for role, client in clients.items():
+                    self.assertEqual(self.request(client, path)[0], 200, role)
+
+        for path in ("/api/rewards", "/api/items?kind=shopping"):
+            with self.subTest(path=path):
+                for role in ("owner", "admin", "adult", "child"):
+                    self.assertEqual(self.request(clients[role], path)[0], 200, role)
+                self.assertEqual(self.request(display, path)[0], 403)
+
+        child_readable = (
+            "/api/allowance", "/api/habits", "/api/devotional", "/api/documents",
+            "/api/photos", "/api/notifications", "/api/sessions", "/api/dashboard/preferences",
+        )
+        for path in child_readable:
+            with self.subTest(path=path):
+                for role in ("owner", "admin", "adult", "child"):
+                    self.assertEqual(self.request(clients[role], path)[0], 200, role)
+                self.assertEqual(self.request(display, path)[0], 403)
+
+        self.assertEqual(self.request(display, "/api/summary")[1], {"counts": {}, "members": []})
+
     def test_budget_http_is_adult_only_and_csv_is_authorized(self):
         owner, child = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
