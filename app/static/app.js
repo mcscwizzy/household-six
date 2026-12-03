@@ -38,6 +38,7 @@ let calendarSubscriptionData = null;
 let calendarSubscriptionsEnabled = false;
 let calendarSubscriptionSaving = false;
 let calendarSubscriptionBusy = '';
+let calendarDiscoveryBusy = false;
 let dashboardData = null;
 let dashboardPreferences = null;
 let wallDisplayPreferences = null;
@@ -999,6 +1000,62 @@ async function changeCalendarSubscription(action, subscriptionId = '', fields = 
   }
 }
 
+async function discoverCalDAV(form) {
+  if (calendarDiscoveryBusy || !form || form.elements.sourceType?.value !== 'caldav') return;
+  const url = String(form.elements.url?.value || '').trim();
+  const username = String(form.elements.username?.value || '').trim();
+  const appPassword = String(form.elements.appPassword?.value || '');
+  if (!url || !username || !appPassword) {
+    const status = form.querySelector('[data-caldav-discovery-status]');
+    if (status) status.textContent = 'Enter the CalDAV server URL and account credentials first.';
+    return;
+  }
+  const button = form.querySelector('[data-caldav-discover]');
+  const panel = form.querySelector('[data-caldav-discovery]');
+  const selector = form.querySelector('[data-caldav-select]');
+  const status = form.querySelector('[data-caldav-discovery-status]');
+  if (!button || !panel || !selector || !status) return;
+  const memberId = me?.id;
+  calendarDiscoveryBusy = true;
+  button.disabled = true;
+  panel.hidden = false;
+  selector.replaceChildren();
+  status.textContent = 'Finding calendars…';
+  try {
+    const response = await api('/api/calendar/subscriptions/discover', {
+      method: 'POST', cache: 'no-store', body: JSON.stringify({
+        csrf, mutationId: crypto.randomUUID(), url, username, appPassword,
+      }),
+    });
+    if (me?.id !== memberId || screen !== 'calendar') return;
+    if (response.status === 401) return expireLocalSession();
+    const data = await response.json();
+    if (!response.ok) throw Error(data?.error || 'Calendar discovery failed.');
+    const calendars = Array.isArray(data.calendars) ? data.calendars : [];
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Choose a calendar';
+    selector.append(placeholder);
+    for (const calendar of calendars) {
+      if (typeof calendar?.url !== 'string' || typeof calendar?.name !== 'string') continue;
+      const option = document.createElement('option');
+      option.value = calendar.url;
+      option.textContent = calendar.name;
+      selector.append(option);
+    }
+    status.textContent = selector.options.length > 1
+      ? `Found ${selector.options.length - 1} event calendars. Choose one to fill the source URL.`
+      : 'No event calendars were found on this account.';
+  } catch (err) {
+    if (me?.id !== memberId || screen !== 'calendar') return;
+    status.textContent = err instanceof TypeError
+      ? 'Reconnect to discover calendars.' : err.message;
+  } finally {
+    calendarDiscoveryBusy = false;
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
 function showFormError(text) {
   error = text;
   const main = document.querySelector('.main');
@@ -1024,6 +1081,10 @@ app.addEventListener('click', event => {
     return;
   }
   if ('calendarNew' in action) return openCalendarForm();
+  if ('caldavDiscover' in action) {
+    void discoverCalDAV(button.closest('#calendar-subscription-form'));
+    return;
+  }
   if ('calendarEdit' in action) {
     const selected = [...(calendarData?.events || []), ...(calendarData?.unscheduled || [])]
       .find(entry => entry.id === action.calendarEdit
@@ -3032,9 +3093,9 @@ app.addEventListener('submit', event => {
 app.addEventListener('change', event => {
   if (event.target.name === 'sourceType' && event.target.closest('#calendar-subscription-form')) {
     const form = event.target.closest('#calendar-subscription-form');
+    const enabled = event.target.value === 'caldav';
     const credentials = form.querySelector('[data-caldav-credentials]');
     if (credentials) {
-      const enabled = event.target.value === 'caldav';
       credentials.hidden = !enabled;
       const username = credentials.querySelector('[name=username]');
       const password = credentials.querySelector('[name=appPassword]');
@@ -3045,6 +3106,17 @@ app.addEventListener('change', event => {
         if (password) password.value = '';
       }
     }
+    const discoveryButton = form.querySelector('[data-caldav-discover]');
+    const discoveryPanel = form.querySelector('[data-caldav-discovery]');
+    if (discoveryButton) discoveryButton.hidden = !enabled;
+    if (!enabled && discoveryPanel) {
+      discoveryPanel.hidden = true;
+      form.querySelector('[data-caldav-select]')?.replaceChildren();
+    }
+  }
+  if (event.target.matches('[data-caldav-select]')) {
+    const form = event.target.closest('#calendar-subscription-form');
+    if (form && event.target.value) form.elements.url.value = event.target.value;
   }
   if (event.target.name === 'category' && event.target.closest('.document-form') && event.target.value === 'medical') {
     const scope = event.target.closest('.document-form').querySelector('[name=accessScope]');

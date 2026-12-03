@@ -64,6 +64,129 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
     def resolve(self, *addresses):
         return lambda _host: addresses
 
+    def test_caldav_discovery_uses_same_origin_principal_home_and_calendar_requests(self):
+        ns = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
+        responses = [
+            FakeResponse(status=207, body=(
+                f'<d:multistatus {ns}><d:response><d:propstat><d:prop>'
+                '<d:current-user-principal><d:href>/principals/users/household/</d:href>'
+                '</d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status>'
+                '</d:propstat></d:response></d:multistatus>'
+            ).encode()),
+            FakeResponse(status=207, body=(
+                f'<d:multistatus {ns}><d:response><d:propstat><d:prop>'
+                '<c:calendar-home-set><d:href>/calendars/household/</d:href>'
+                '</c:calendar-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status>'
+                '</d:propstat></d:response></d:multistatus>'
+            ).encode()),
+            FakeResponse(status=207, body=(
+                f'<d:multistatus {ns}>'
+                '<d:response><d:href>/calendars/household/family/</d:href><d:propstat><d:prop>'
+                '<d:displayname>Family &amp; school</d:displayname><d:resourcetype>'
+                '<d:collection/><c:calendar/></d:resourcetype><c:supported-calendar-component-set>'
+                '<c:comp name="VEVENT"/></c:supported-calendar-component-set>'
+                '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
+                '<d:response><d:href>/calendars/household/tasks/</d:href><d:propstat><d:prop>'
+                '<d:displayname>Tasks</d:displayname><d:resourcetype><d:collection/><c:calendar/>'
+                '</d:resourcetype><c:supported-calendar-component-set><c:comp name="VTODO"/>'
+                '</c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status>'
+                '</d:propstat></d:response>'
+                '</d:multistatus>'
+            ).encode()),
+        ]
+        connections = []
+
+        def connection_factory(*_args):
+            connection = FakeCalDAVConnection(responses.pop(0))
+            connections.append(connection)
+            return connection
+
+        calendars = calendar_subscriptions.discover_caldav_calendars(
+            "https://calendar.example/", "family@example.test", "app-password",
+            resolver=self.resolve("8.8.4.4"), connection_factory=connection_factory,
+        )
+
+        self.assertEqual(calendars, [{
+            "name": "Family & school", "url": "https://calendar.example/calendars/household/family/",
+        }])
+        self.assertEqual(len(connections), 3)
+        self.assertEqual([item.request_args[:2] for item in connections], [
+            ("PROPFIND", "/"),
+            ("PROPFIND", "/principals/users/household/"),
+            ("PROPFIND", "/calendars/household/"),
+        ])
+        for connection, expected_depth in zip(connections, ("0", "0", "1")):
+            method, _target, body, headers = connection.request_args
+            self.assertEqual(method, "PROPFIND")
+            self.assertEqual(headers["Depth"], expected_depth)
+            self.assertEqual(headers["Authorization"], "Basic " + base64.b64encode(
+                b"family@example.test:app-password").decode("ascii"))
+            self.assertTrue(connection.closed)
+        self.assertIn(b"current-user-principal", connections[0].request_args[2])
+        self.assertIn(b"calendar-home-set", connections[1].request_args[2])
+        self.assertIn(b"supported-calendar-component-set", connections[2].request_args[2])
+
+    def test_caldav_discovery_rejects_cross_origin_hrefs_and_xml_declarations(self):
+        ns = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
+        outside = FakeCalDAVConnection(FakeResponse(status=207, body=(
+            f'<d:multistatus {ns}><d:response><d:propstat><d:prop>'
+            '<d:current-user-principal><d:href>https://other.example/principal/</d:href>'
+            '</d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status>'
+            '</d:propstat></d:response></d:multistatus>'
+        ).encode()))
+        with self.assertRaises(FeedFetchError) as rejected_origin:
+            calendar_subscriptions.discover_caldav_calendars(
+                "https://calendar.example/", "family@example.test", "app-password",
+                resolver=self.resolve("8.8.4.4"), connection_factory=lambda *_args: outside,
+            )
+        self.assertEqual(rejected_origin.exception.code, "invalid_response")
+        self.assertTrue(outside.closed)
+
+        xml = (b'<!DOCTYPE x [<!ENTITY secret SYSTEM "file:///etc/passwd">]>'
+               b'<d:multistatus xmlns:d="DAV:"/>')
+        with self.assertRaises(FeedFetchError) as rejected_xml:
+            calendar_subscriptions._dav_multistatus(xml)
+        self.assertEqual(rejected_xml.exception.code, "invalid_response")
+
+    def test_caldav_discovery_supports_a_public_ip_literal_without_dns(self):
+        connection = FakeCalDAVConnection(FakeResponse(status=207, body=(
+            b'<d:multistatus xmlns:d="DAV:"/>'
+        )))
+        cancelled = threading.Event()
+        connection_state = {"connection": None}
+        response = calendar_subscriptions._discovery_request(
+            "8.8.8.8", "8.8.8.8", "https://8.8.8.8/", 0,
+            "family@example.test", "app-password", "principal",
+            connection_factory=lambda *_args: connection, timeout=1, cancelled=cancelled,
+            connection_state=connection_state, connection_lock=threading.Lock(),
+        )
+
+        self.assertEqual(response.tag, "{DAV:}multistatus")
+        self.assertEqual(connection.request_args[0:2], ("PROPFIND", "/"))
+        self.assertEqual(calendar_subscriptions._dav_href(
+            "https://[2001:4860:4860::8888]/", "/calendar/", "2001:4860:4860::8888"),
+            ("https://[2001:4860:4860::8888]/calendar/", "/calendar/"))
+
+    def test_caldav_discovery_has_a_caller_deadline_even_if_dns_is_slow(self):
+        connections = []
+
+        def slow_resolver(_host):
+            time.sleep(0.2)
+            return ["8.8.4.4"]
+
+        started = time.monotonic()
+        with patch.object(calendar_subscriptions, "FETCH_TIMEOUT_SECONDS", 0.05):
+            with self.assertRaises(FeedFetchError) as rejected:
+                calendar_subscriptions.discover_caldav_calendars(
+                    "https://calendar.example/", "family@example.test", "app-password",
+                    resolver=slow_resolver,
+                    connection_factory=lambda *_args: connections.append(True),
+                )
+        self.assertEqual(rejected.exception.code, "network_error")
+        self.assertLess(time.monotonic() - started, 0.15)
+        self.wait_for_fetch_slot()
+        self.assertEqual(connections, [], "a DNS lookup finishing after timeout must not start a request")
+
     def test_subscription_parser_accepts_its_bounded_feed_limit_without_relaxing_manual_import(self):
         from zoneinfo import ZoneInfo
         from app.calendar_service import read_ics

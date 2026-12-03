@@ -163,6 +163,11 @@ class RuntimeTest(unittest.TestCase):
                          "calendarId": "", "mutationId": str(uuid.uuid4()), "csrf": owner_auth["csrf"]}
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions")[0], 404)
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions", create_fields)[0], 404)
+        self.assertEqual(self.request(owner, "/api/calendar/subscriptions/discover", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "url": "https://calendar.example/", "username": "family@example.test",
+            "appPassword": "private-app-password",
+        })[0], 404)
 
         self.start_subscription_server()
         clients = {role: self.client() for role in ("owner", "admin", "adult", "child", "display")}
@@ -251,7 +256,7 @@ class RuntimeTest(unittest.TestCase):
 
     def test_caldav_routes_require_explicit_enablement_and_hide_credentials(self):
         self.start_subscription_server(caldav_enabled=True)
-        owner, child, foreign = self.client(), self.client(), self.client()
+        owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
         calendar_id = self.request(owner, "/api/calendars")[1]["calendars"][0]["id"]
         status, child_profile = self.request(owner, "/api/members", {
@@ -262,9 +267,29 @@ class RuntimeTest(unittest.TestCase):
         child_auth = self.request(child, "/api/login", {
             "username": "child", "password": "A disposable passphrase",
         })[1]
+        status, display_profile = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Display", "username": "display",
+            "role": "display", "password": "A disposable passphrase",
+        })
+        self.assertEqual(status, 201)
+        display_auth = self.request(display, "/api/login", {
+            "username": "display", "password": "A disposable passphrase",
+        })[1]
         visible = self.request(owner, "/api/calendar/subscriptions")[1]
         self.assertTrue(visible["caldavEnabled"])
         self.assertTrue(visible["icsEnabled"])
+
+        discover_fields = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                           "url": "https://127.0.0.1/", "username": "family@example.test",
+                           "appPassword": "private-app-password"}
+        status, rejected_discovery = self.request(owner, "/api/calendar/subscriptions/discover", discover_fields)
+        self.assertEqual(status, 422)
+        self.assertNotIn("family@example.test", repr(rejected_discovery))
+        self.assertNotIn("private-app-password", repr(rejected_discovery))
+        for actor, auth in ((child, child_auth), (display, display_auth)):
+            self.assertEqual(self.request(actor, "/api/calendar/subscriptions/discover", {
+                **discover_fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })[0], 403)
 
         secret_fields = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
                          "name": "Family account", "sourceType": "caldav",

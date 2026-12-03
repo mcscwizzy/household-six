@@ -88,6 +88,10 @@ assert.match(caldavCalendar, /data-caldav-credentials hidden/,
   'CalDAV credentials stay hidden until that source type is selected');
 assert.match(caldavCalendar, /type="password" name="appPassword"/,
   'CalDAV app passwords use a password input');
+assert.match(caldavCalendar, /data-caldav-discover[^>]*hidden/,
+  'CalDAV discovery is an explicit action and starts hidden until the provider is selected');
+assert.match(caldavCalendar, /data-caldav-discovery[\s\S]*hidden/,
+  'discovered provider URLs are not displayed until a successful discovery request');
 assert.match(caldavCalendar, /CalDAV · read-only/,
   'provider cards distinguish read-only CalDAV from local calendars');
 assert.doesNotMatch(caldavCalendar, /secret-app-password/,

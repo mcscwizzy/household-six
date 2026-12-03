@@ -366,15 +366,53 @@ for (const engine of engines) {
   await page.locator('#calendar-collection').selectOption({ label: calendarName });
   const subscriptionStatus = await page.request.get(`${baseURL}/api/calendar/subscriptions`);
   if (subscriptionStatus.status() === 200) {
-    const feedName = `Read-only school feed ${engine.name()}`;
-    const secretUrl = `https://calendar.example/${engine.name()}.ics?secret=do-not-render-${engine.name()}`;
-    await page.getByLabel('Feed name').fill(feedName);
-    await page.getByLabel('Public HTTPS feed URL').fill(secretUrl);
-    await page.getByLabel('Add events to').selectOption({ label: calendarName });
-    await page.getByRole('button', { name: 'Add read-only feed' }).click();
-    await page.getByText(feedName, { exact: true }).waitFor();
-    assert.ok(!(await page.locator('body').innerText()).includes('do-not-render'),
-      `${engine.name()} saved feed URL must not be displayed`);
+    const subscriptionOptions = await subscriptionStatus.json();
+    let feedName = null;
+    if (subscriptionOptions.caldavEnabled) {
+      const appPassword = `CalDAV-${crypto.randomUUID()}-Private`;
+      await page.evaluate(engineName => {
+        const originalFetch = window.fetch.bind(window);
+        window.__householdDiscoveryOriginalFetch = originalFetch;
+        window.fetch = async (input, init = {}) => {
+          const url = typeof input === 'string' ? input : input.url;
+          if (new URL(url, location.href).pathname === '/api/calendar/subscriptions/discover') {
+            window.__householdDiscoveryRequest = JSON.parse(init.body || '{}');
+            return new Response(JSON.stringify({ calendars: [{
+              name: `Family & school ${engineName}`,
+              url: `https://calendar.example/${engineName}/family/`,
+            }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          return originalFetch(input, init);
+        };
+      }, engine.name());
+      await page.locator('#calendar-subscription-form [name=sourceType]').selectOption('caldav');
+      await page.getByLabel('Public feed or CalDAV server URL').fill('https://calendar.example/dav/');
+      await page.getByLabel('Account name').fill(`family-${engine.name()}@example.test`);
+      await page.getByLabel('App-specific password').fill(appPassword);
+      await page.getByRole('button', { name: 'Find calendars on this server' }).click();
+      await page.getByText(/Found 1 event calendars/).waitFor();
+      const discoveryRequest = await page.evaluate(() => window.__householdDiscoveryRequest);
+      assert.equal(discoveryRequest?.appPassword, appPassword,
+        `${engine.name()} discovery should send the password only in its explicit request`);
+      await page.getByLabel('Discovered event calendar').selectOption({ label: `Family & school ${engine.name()}` });
+      assert.equal(await page.getByLabel('Public feed or CalDAV server URL').inputValue(),
+        `https://calendar.example/${engine.name()}/family/`);
+      assert.ok(!(await page.locator('body').innerText()).includes(appPassword),
+        `${engine.name()} discovery must not render the password`);
+      await page.evaluate(() => { window.fetch = window.__householdDiscoveryOriginalFetch; });
+    }
+    if (subscriptionOptions.icsEnabled) {
+      feedName = `Read-only school feed ${engine.name()}`;
+      const secretUrl = `https://calendar.example/${engine.name()}.ics?secret=do-not-render-${engine.name()}`;
+      await page.locator('#calendar-subscription-form [name=sourceType]').selectOption('ics');
+      await page.getByLabel('Feed name').fill(feedName);
+      await page.getByLabel('Public feed or CalDAV server URL').fill(secretUrl);
+      await page.getByLabel('Add events to').selectOption({ label: calendarName });
+      await page.getByRole('button', { name: 'Add read-only source' }).click();
+      await page.getByText(feedName, { exact: true }).waitFor();
+      assert.ok(!(await page.locator('body').innerText()).includes('do-not-render'),
+        `${engine.name()} saved feed URL must not be displayed`);
+    }
     await page.locator('.calendar-subscriptions').screenshot({
       path: `${artifactDir}/${engine.name()}-calendar-subscriptions.png`,
     });
@@ -385,9 +423,11 @@ for (const engine of engines) {
         `${engine.name()} subscription panel overflow at ${width}px`);
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', { name: 'Remove feed' }).click();
-    await page.getByText(feedName, { exact: true }).waitFor({ state: 'detached' });
+    if (feedName) {
+      page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('button', { name: 'Remove source' }).click();
+      await page.getByText(feedName, { exact: true }).waitFor({ state: 'detached' });
+    }
   } else {
     assert.equal(subscriptionStatus.status(), 404, 'disabled feed management stays hidden');
     assert.equal(await page.locator('#calendar-subscription-form').count(), 0);

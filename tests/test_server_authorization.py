@@ -1,7 +1,10 @@
 """Fail-closed checks for shared and specialized write dispatchers."""
+import asyncio
+import json
 import sqlite3
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app import permissions, server
 from app.mutations import DomainError
@@ -194,6 +197,7 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         expected = {
             ("GET", "/api/calendar/subscriptions"),
             ("POST", "/api/calendar/subscriptions"),
+            ("POST", "/api/calendar/subscriptions/discover"),
             ("POST", "/api/calendar/subscriptions/{subscription_id}/sync"),
             ("DELETE", "/api/calendar/subscriptions/{subscription_id}"),
         }
@@ -205,11 +209,37 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         }
         self.assertEqual(actual, expected)
         self.assertEqual(server.write_permission("calendar.subscription.create", "adult"), "calendar.write")
+        self.assertEqual(server.write_permission("calendar.subscription.discover", "adult"), "calendar.write")
         self.assertEqual(server.write_permission("calendar.subscription.sync", "adult"), "calendar.write")
         self.assertEqual(server.write_permission("calendar.subscription.delete", "adult"), "calendar.write")
         self.assertTrue(permissions.allowed("adult", "calendar.write"))
         self.assertFalse(permissions.allowed("child", "calendar.write"))
         self.assertFalse(permissions.allowed("display", "calendar.write"))
+
+    def test_caldav_discovery_handler_returns_private_non_cached_calendar_choices(self):
+        fields = {"url": "https://calendar.example/", "username": "adult@example.test",
+                  "appPassword": "private-value"}
+        calendars = [{"name": "Family", "url": "https://calendar.example/calendars/family/"}]
+
+        async def write_context(_request):
+            return None, fields, {"id": "adult-id", "household_id": "home-id", "role": "adult"}
+
+        async def immediate_threadpool(callback):
+            return callback()
+
+        with patch.object(server, "_subscription_write_context", write_context), \
+                patch.object(server, "_require_calendar_subscription_feature") as require_enabled, \
+                patch.object(server.calendar_subscriptions, "discover_caldav_calendars", return_value=calendars) as discover, \
+                patch.object(server, "run_in_threadpool", immediate_threadpool):
+            response = asyncio.run(server.calendar_subscription_discover(object()))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.body), {"calendars": calendars})
+        self.assertEqual(response.headers.get("cache-control"), "private, no-store")
+        self.assertEqual(response.headers.get("pragma"), "no-cache")
+        self.assertNotIn("private-value", response.body.decode())
+        require_enabled.assert_called_once_with("caldav")
+        discover.assert_called_once_with(fields["url"], fields["username"], fields["appPassword"])
 
 
 if __name__ == "__main__":

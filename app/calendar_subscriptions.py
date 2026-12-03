@@ -12,7 +12,7 @@ import ssl
 import threading
 import uuid
 import xml.etree.ElementTree as ET
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from app.mutations import DomainError, Mutation, clean, row, statement
@@ -25,6 +25,8 @@ MAX_URL_LENGTH = 2048
 MAX_VALIDATOR_LENGTH = 512
 SYNC_INTERVAL = timedelta(hours=6)
 MAX_FAILURE_COUNT = 12
+MAX_CALDAV_CALENDARS = 100
+MAX_CALDAV_HOME_SETS = 3
 CALDAV_NAMESPACE = "urn:ietf:params:xml:ns:caldav"
 DAV_NAMESPACE = "DAV:"
 RETRY_DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
@@ -215,7 +217,7 @@ def decrypt_caldav_credentials(ciphertext, subscription_id, household_id):
         raise DomainError(503, "CalDAV credentials are unavailable.") from None
 
 
-def _caldav_ics(body):
+def _dav_multistatus(body):
     if not isinstance(body, bytes) or not body or len(body) > MAX_FEED_BYTES:
         raise FeedFetchError("invalid_response")
     try:
@@ -231,6 +233,16 @@ def _caldav_ics(body):
         root = ET.fromstring(xml_text)
         if root.tag != f"{{{DAV_NAMESPACE}}}multistatus":
             raise ValueError
+        return root
+    except FeedFetchError:
+        raise
+    except Exception:
+        raise FeedFetchError("invalid_response") from None
+
+
+def _caldav_ics(body):
+    root = _dav_multistatus(body)
+    try:
         calendar_data = [node.text for node in root.iter(f"{{{CALDAV_NAMESPACE}}}calendar-data")
                          if node.text and node.text.strip()]
         if not calendar_data:
@@ -264,6 +276,232 @@ def _caldav_ics(body):
         raise
     except Exception:
         raise FeedFetchError("invalid_response") from None
+
+
+def _caldav_discovery_body(properties):
+    names = {
+        "principal": b"<D:current-user-principal/>",
+        "home": b"<C:calendar-home-set/>",
+        "calendars": (b"<D:displayname/><D:resourcetype/>"
+                      b"<C:supported-calendar-component-set/>"),
+    }
+    if properties not in names:
+        raise FeedFetchError("invalid_response")
+    return (b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:prop>" + names[properties] + b"</D:prop></D:propfind>")
+
+
+def _dav_href(base_url, value, origin_host):
+    if (not isinstance(value, str) or not 1 <= len(value) <= MAX_URL_LENGTH
+            or any(ord(character) < 0x20 or ord(character) == 0x7f or character.isspace()
+                   for character in value) or "\\" in value):
+        raise FeedFetchError("invalid_response")
+    try:
+        resolved = urljoin(base_url, value)
+        parsed = urlsplit(resolved)
+        host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        try:
+            same_host = ipaddress.ip_address(host) == ipaddress.ip_address(origin_host)
+        except ValueError:
+            same_host = host == origin_host
+        if (parsed.scheme.lower() != "https" or not same_host or parsed.username is not None
+                or parsed.password is not None or parsed.port not in (None, 443)
+                or parsed.query or parsed.fragment or not parsed.path.startswith("/")):
+            raise FeedFetchError("invalid_response")
+        target = parsed.path
+        target.encode("ascii")
+        if len(target) > MAX_URL_LENGTH or "\\" in target:
+            raise FeedFetchError("invalid_response")
+        authority = f"[{origin_host}]" if ":" in origin_host else origin_host
+        return f"https://{authority}{target}", target
+    except FeedFetchError:
+        raise
+    except Exception:
+        raise FeedFetchError("invalid_response") from None
+
+
+def _successful_dav_properties(response):
+    for propstat in response.findall(f"{{{DAV_NAMESPACE}}}propstat"):
+        status = (propstat.findtext(f"{{{DAV_NAMESPACE}}}status") or "").split()
+        if len(status) < 2 or status[1] != "200":
+            continue
+        prop = propstat.find(f"{{{DAV_NAMESPACE}}}prop")
+        if prop is not None:
+            yield prop
+
+
+def _dav_property_hrefs(root, property_name):
+    namespace = DAV_NAMESPACE if property_name == "current-user-principal" else CALDAV_NAMESPACE
+    tag = f"{{{namespace}}}{property_name}"
+    for response in root.findall(f"{{{DAV_NAMESPACE}}}response"):
+        for prop in _successful_dav_properties(response):
+            value = prop.find(tag)
+            if value is not None:
+                hrefs = [node.text for node in value.findall(f"{{{DAV_NAMESPACE}}}href")]
+                if hrefs:
+                    return hrefs
+    raise FeedFetchError("invalid_response")
+
+
+def _propfind_response(host, address, target, depth, username, password, properties, *,
+                       connection_factory, timeout, cancelled, connection_state, connection_lock):
+    token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    headers = {"Accept": "application/xml", "Accept-Encoding": "identity",
+               "Authorization": "Basic " + token, "Content-Type": "application/xml; charset=utf-8",
+               "Depth": str(depth), "User-Agent": "HouseholdSix-Calendar/1.0"}
+    connection = None
+    try:
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
+        connection = connection_factory(host, address, timeout, ssl.create_default_context())
+        with connection_lock:
+            connection_state["connection"] = connection
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
+        connection.request("PROPFIND", target, body=_caldav_discovery_body(properties),
+                           headers=headers)
+        response = connection.getresponse()
+        status = int(response.status)
+        if 300 <= status < 400:
+            raise FeedFetchError("redirect")
+        if status != 207:
+            raise FeedFetchError("invalid_status")
+        encoding = response.getheader("Content-Encoding")
+        if encoding and encoding.strip().lower() not in {"", "identity"}:
+            raise FeedFetchError("invalid_response")
+        length = response.getheader("Content-Length")
+        if length is not None:
+            if not length.isascii() or not length.isdecimal():
+                raise FeedFetchError("invalid_response")
+            if int(length) > MAX_FEED_BYTES:
+                raise FeedFetchError("too_large")
+        body = response.read(MAX_FEED_BYTES + 1)
+        if not isinstance(body, bytes) or len(body) > MAX_FEED_BYTES:
+            raise FeedFetchError("too_large" if isinstance(body, bytes) else "invalid_response")
+        return _dav_multistatus(body)
+    except FeedFetchError:
+        raise
+    except (OSError, TimeoutError, ssl.SSLError, http.client.HTTPException, ValueError):
+        raise FeedFetchError("network_error") from None
+    except Exception:
+        raise FeedFetchError("network_error") from None
+    finally:
+        if connection is not None:
+            _abort_connection(connection)
+            with connection_lock:
+                if connection_state.get("connection") is connection:
+                    connection_state["connection"] = None
+
+
+def _discovery_request(host, address, url, depth, username, password, properties, *,
+                       connection_factory, timeout, cancelled, connection_state, connection_lock):
+    _validated_host, _validated_address, target = validate_feed_url(url, resolver=None)
+    if _validated_host != host or _validated_address not in (None, address):
+        raise FeedFetchError("invalid_response")
+    factory = connection_factory or _PinnedHTTPSConnection
+    return _propfind_response(host, address, target, depth, username, password, properties,
+                              connection_factory=factory, timeout=timeout, cancelled=cancelled,
+                              connection_state=connection_state, connection_lock=connection_lock)
+
+
+def _discover_caldav_calendars(url, username, password, *, resolver, connection_factory, timeout,
+                               cancelled, connection_state, connection_lock):
+    host, address, target = validate_feed_url(url, resolver=resolver)
+    if cancelled.is_set():
+        raise FeedFetchError("network_error")
+    parsed = urlsplit(url)
+    if parsed.query or parsed.fragment:
+        raise FeedFetchError("invalid_url")
+    origin = f"https://[{host}]" if ":" in host else f"https://{host}"
+    base_url = origin + target
+    principal_root = _discovery_request(host, address, base_url, 0, username, password, "principal",
+                                        connection_factory=connection_factory,
+                                        timeout=timeout, cancelled=cancelled,
+                                        connection_state=connection_state, connection_lock=connection_lock)
+    principal_hrefs = _dav_property_hrefs(principal_root, "current-user-principal")
+    _principal_url, principal_target = _dav_href(base_url, principal_hrefs[0], host)
+    home_root = _discovery_request(host, address, origin + principal_target, 0, username, password, "home",
+                                   connection_factory=connection_factory, timeout=timeout, cancelled=cancelled,
+                                   connection_state=connection_state, connection_lock=connection_lock)
+    home_hrefs = _dav_property_hrefs(home_root, "calendar-home-set")[:MAX_CALDAV_HOME_SETS]
+    found = []
+    seen = set()
+    for home_href in home_hrefs:
+        _home_url, home_target = _dav_href(origin + principal_target, home_href, host)
+        calendars_root = _discovery_request(host, address, origin + home_target, 1, username, password, "calendars",
+                                            connection_factory=connection_factory,
+                                            timeout=timeout, cancelled=cancelled,
+                                            connection_state=connection_state, connection_lock=connection_lock)
+        for response in calendars_root.findall(f"{{{DAV_NAMESPACE}}}response"):
+            props = next(_successful_dav_properties(response), None)
+            if props is None:
+                continue
+            resource_type = props.find(f"{{{DAV_NAMESPACE}}}resourcetype")
+            if (resource_type is None
+                    or resource_type.find(f"{{{CALDAV_NAMESPACE}}}calendar") is None):
+                continue
+            components = props.find(f"{{{CALDAV_NAMESPACE}}}supported-calendar-component-set")
+            supported = {node.get("name", "").upper() for node in components.findall(
+                f"{{{CALDAV_NAMESPACE}}}comp")} if components is not None else set()
+            if "VEVENT" not in supported:
+                continue
+            href = response.findtext(f"{{{DAV_NAMESPACE}}}href")
+            if not href:
+                continue
+            calendar_url, _calendar_target = _dav_href(origin + home_target, href, host)
+            if calendar_url in seen:
+                continue
+            if len(found) >= MAX_CALDAV_CALENDARS:
+                raise FeedFetchError("too_large")
+            seen.add(calendar_url)
+            name = props.findtext(f"{{{DAV_NAMESPACE}}}displayname") or calendar_url.rstrip("/").rsplit("/", 1)[-1]
+            name = " ".join(str(name).split())[:160] or "Calendar"
+            found.append({"name": name, "url": calendar_url})
+    return found
+
+
+def discover_caldav_calendars(url, username, password, *, resolver=_system_resolver, connection_factory=None):
+    """Discover VEVENT calendars on one pinned HTTPS CalDAV origin using read-only DAV requests."""
+    if (not isinstance(username, str) or not 1 <= len(username) <= 320 or ":" in username
+            or not isinstance(password, str) or not 1 <= len(password) <= 512
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in username + password)):
+        raise FeedFetchError("invalid_response")
+    if not _ACTIVE_FETCH.acquire(blocking=False):
+        raise FeedFetchError("network_error")
+    completion = queue.Queue(maxsize=1)
+    cancelled = threading.Event()
+    connection_state = {"connection": None}
+    connection_lock = threading.Lock()
+
+    def run_discovery():
+        outcome = None
+        try:
+            outcome = (True, _discover_caldav_calendars(
+                url, username, password, resolver=resolver, connection_factory=connection_factory,
+                timeout=FETCH_TIMEOUT_SECONDS, cancelled=cancelled,
+                connection_state=connection_state, connection_lock=connection_lock))
+        except FeedFetchError as error:
+            outcome = (False, error)
+        except Exception:
+            outcome = (False, FeedFetchError("network_error"))
+        finally:
+            completion.put_nowait(outcome or (False, FeedFetchError("network_error")))
+            _ACTIVE_FETCH.release()
+
+    threading.Thread(target=run_discovery, name="caldav-discovery", daemon=True).start()
+    try:
+        succeeded, result = completion.get(timeout=FETCH_TIMEOUT_SECONDS)
+    except queue.Empty:
+        cancelled.set()
+        with connection_lock:
+            connection = connection_state["connection"]
+        if connection is not None:
+            _abort_connection(connection)
+        raise FeedFetchError("network_error") from None
+    if not succeeded:
+        raise result
+    return result
 
 
 def _caldav_report_body():

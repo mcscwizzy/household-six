@@ -102,12 +102,17 @@ function subscriptionPanel(state, canManage) {
         <option value="ics">Public iCalendar feed</option>
         ${state.caldavEnabled ? '<option value="caldav">CalDAV account</option>' : ''}
       </select></label>
-      <label class="field">Public HTTPS feed or CalDAV calendar URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/family.ics" required></label>
+      <label class="field">Public feed or CalDAV server URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/calendar/" required></label>
       ${state.caldavEnabled ? `<fieldset data-caldav-credentials hidden><legend>CalDAV credentials</legend>
         <label class="field">Account name<input name="username" maxlength="320" autocomplete="username"></label>
         <label class="field">App-specific password<input type="password" name="appPassword" maxlength="512" autocomplete="new-password"></label>
         <p class="item-detail">For iCloud, use an app-specific password. Credentials are encrypted on this server and used only for read-only sync.</p>
-      </fieldset>` : ''}
+      </fieldset>
+      <button class="secondary" type="button" data-caldav-discover hidden>Find calendars on this server</button>
+      <div data-caldav-discovery hidden aria-live="polite">
+        <label class="field">Discovered event calendar<select data-caldav-select></select></label>
+        <p class="item-detail" data-caldav-discovery-status></p>
+      </div>` : ''}
       <label class="field">Add events to<select name="calendarId" required>
         ${(state.calendars || []).map(calendar => `<option value="${h(calendar.id)}">${h(calendar.name)}</option>`).join('')}
       </select></label>

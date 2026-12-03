@@ -1215,6 +1215,28 @@ async def calendar_subscription_create(request: Request):
     return await run_in_threadpool(save)
 
 
+@app.post("/api/calendar/subscriptions/discover", name="calendar.subscription.discover")
+async def calendar_subscription_discover(request: Request):
+    _context, data, user = await _subscription_write_context(request)
+
+    def discover():
+        _require_calendar_subscription_feature("caldav")
+        allowed_fields = {"csrf", "mutationId", "url", "username", "appPassword"}
+        if (not isinstance(data, dict) or set(data) - allowed_fields
+                or not {"url", "username", "appPassword"}.issubset(data)):
+            raise DomainError(422, "Check the calendar server details and try again.")
+        try:
+            calendars = calendar_subscriptions.discover_caldav_calendars(
+                data["url"], data["username"], data["appPassword"])
+        except calendar_subscriptions.FeedFetchError:
+            raise DomainError(422, "Calendar discovery failed. Check the server address and credentials.") from None
+        return JSONResponse({"calendars": calendars}, headers={
+            "Cache-Control": "private, no-store", "Pragma": "no-cache",
+        })
+
+    return await run_in_threadpool(discover)
+
+
 @app.post("/api/calendar/subscriptions/{subscription_id}/sync", name="calendar.subscription.sync")
 async def calendar_subscription_sync(request: Request, subscription_id: str):
     context, _data, user = await _subscription_write_context(request)
