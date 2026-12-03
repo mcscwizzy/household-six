@@ -1384,12 +1384,22 @@ class RuntimeTest(unittest.TestCase):
             "costCents": 0,
         })[0], 404)
 
-        income_status, _ = self.request(first, "/api/budget/income", {
+        income_status, income = self.request(first, "/api/budget/income", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "month": "2035-04",
             "source": "Private paycheck", "amount": "250.00",
         })
         self.assertEqual(income_status, 201)
         self.assertEqual(self.request(second, "/api/budget?month=2035-04")[1]["summary"]["incomeCents"], 0)
+        self.assertEqual(self.request(second, f"/api/budget/income/{income['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": income["version"],
+            "month": "2035-04", "source": "Cross-household edit", "amount": "1.00",
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/budget/income/{income['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": income["version"],
+        }, method="DELETE")[0], 404)
+        owner_budget = self.request(first, "/api/budget?month=2035-04")[1]
+        self.assertEqual(owner_budget["summary"]["incomeCents"], 25000)
+        self.assertEqual(owner_budget["income"][0]["source"], "Private paycheck")
 
         contact_status, contact = self.request(first, "/api/emergency", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "category": "emergency_contact",
@@ -1402,6 +1412,12 @@ class RuntimeTest(unittest.TestCase):
             "category": "emergency_contact", "title": "Cross-household edit", "contactName": "Changed",
             "phone": "555-0182",
         }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/emergency/{contact['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+        owner_emergency = self.request(first, "/api/emergency")[1]["records"]
+        self.assertEqual([record["id"] for record in owner_emergency], [contact["id"]])
+        self.assertEqual(owner_emergency[0]["title"], "Private emergency contact")
 
     def test_cross_household_specialized_collections_and_aggregates_are_scoped(self):
         owner, foreign = self.client(), self.client()
