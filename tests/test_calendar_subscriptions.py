@@ -127,6 +127,13 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 b'<d:multistatus xmlns:d="DAV:"/>')
         self.assertEqual(rejected_xml.exception.code, "invalid_response")
 
+        utf16_dtd = ('<?xml version="1.0" encoding="UTF-16"?>'
+                     '<!DOCTYPE d:multistatus [<!ENTITY harmless "value">]>'
+                     '<d:multistatus xmlns:d="DAV:"/>').encode("utf-16")
+        with self.assertRaises(FeedFetchError) as rejected_encoded_xml:
+            calendar_subscriptions._caldav_ics(utf16_dtd)
+        self.assertEqual(rejected_encoded_xml.exception.code, "invalid_response")
+
     def test_caldav_credentials_are_encrypted_and_bound_to_the_household(self):
         with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
             encrypt = getattr(calendar_subscriptions, "encrypt_caldav_credentials", None)

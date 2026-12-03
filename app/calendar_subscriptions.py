@@ -218,11 +218,17 @@ def decrypt_caldav_credentials(ciphertext, subscription_id, household_id):
 def _caldav_ics(body):
     if not isinstance(body, bytes) or not body or len(body) > MAX_FEED_BYTES:
         raise FeedFetchError("invalid_response")
-    upper = body.upper()
-    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+    try:
+        # Decode before checking declarations so alternate XML byte encodings
+        # cannot hide a DTD or entity declaration from the safety check.
+        xml_text = body.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        raise FeedFetchError("invalid_response") from None
+    upper = xml_text.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         raise FeedFetchError("invalid_response")
     try:
-        root = ET.fromstring(body)
+        root = ET.fromstring(xml_text)
         if root.tag != f"{{{DAV_NAMESPACE}}}multistatus":
             raise ValueError
         calendar_data = [node.text for node in root.iter(f"{{{CALDAV_NAMESPACE}}}calendar-data")
