@@ -34,17 +34,50 @@ def bound_household_expression(call):
     return ast.unparse(values[0]).replace("'", '"')
 
 
+def _where_column_bindings(sql, column):
+    where = re.search(r"\bWHERE\b(.*)", sql, re.IGNORECASE | re.DOTALL)
+    if not where:
+        return []
+    bindings = []
+    for condition in re.split(r"\bAND\b", where.group(1), flags=re.IGNORECASE):
+        match = re.fullmatch(
+            rf"\s*(?:(?P<alias>[A-Za-z_]\w*)\s*\.\s*)?{column}\s*=\s*:[A-Za-z_]\w*\s*",
+            condition,
+            re.IGNORECASE,
+        )
+        if match:
+            bindings.append(match.group("alias"))
+    return bindings
+
+
+def _has_household_scoped_id(sql):
+    id_aliases = _where_column_bindings(sql, "id")
+    household_aliases = _where_column_bindings(sql, "household_id")
+    return any(id_alias == household_alias
+               for id_alias in id_aliases for household_alias in household_aliases)
+
+
 class HouseholdScopingTest(unittest.TestCase):
+    def test_guard_recognizes_qualified_id_and_household_predicates(self):
+        self.assertTrue(_has_household_scoped_id(
+            "UPDATE scheduled_reminders r SET state='cancelled' "
+            "WHERE r.id=:id AND r.household_id=:household AND r.state='active'"
+        ))
+        self.assertFalse(_has_household_scoped_id(
+            "UPDATE scheduled_reminders r SET state='cancelled' "
+            "WHERE r.id=:id AND household_id=:household"
+        ))
+
     def test_id_based_scheduled_reminder_reads_and_writes_include_household(self):
         statements = [(call, sql) for call, sql in sql_calls("app/notifications.py")
                       if re.search(r"\b(?:SELECT\b.*\bFROM\s+scheduled_reminders|UPDATE\s+scheduled_reminders)\b",
                                    sql, re.IGNORECASE | re.DOTALL)
-                      and re.search(r"\bWHERE\s+id\s*=", sql, re.IGNORECASE)]
+                      and _where_column_bindings(sql, "id")]
 
         self.assertTrue(statements, "expected ID-based scheduled reminder statements")
         for call, sql in statements:
             with self.subTest(sql=sql.splitlines()[0].strip()):
-                self.assertRegex(sql, r"WHERE\s+id\s*=\s*:[\w]+\s+AND\s+household_id\s*=\s*:[\w]+")
+                self.assertTrue(_has_household_scoped_id(sql), sql)
                 self.assertIn(bound_household_expression(call), {
                     "household", 'actor["household_id"]', 'job["household_id"]',
                 })
@@ -52,12 +85,12 @@ class HouseholdScopingTest(unittest.TestCase):
     def test_invitation_consumption_write_includes_household(self):
         statements = [(call, sql) for call, sql in sql_calls("app/accounts.py")
                       if re.search(r"\bUPDATE\s+household_invitations\b", sql, re.IGNORECASE)
-                      and re.search(r"\bWHERE\s+id\s*=", sql, re.IGNORECASE)]
+                      and _where_column_bindings(sql, "id")]
 
         self.assertTrue(statements, "expected invitation consumption update")
         for call, sql in statements:
             with self.subTest(sql=sql.strip()):
-                self.assertRegex(sql, r"WHERE\s+id\s*=\s*:[\w]+\s+AND\s+household_id\s*=\s*:[\w]+")
+                self.assertTrue(_has_household_scoped_id(sql), sql)
                 self.assertIn(bound_household_expression(call), {
                     'actor["household_id"]', 'invitation["household_id"]',
                 })
