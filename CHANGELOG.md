@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added an adult-only custom budget comparison for 1–60 whole months, with exact-cent monthly totals, expense-category totals and CSV export. The report stays household-scoped and private/no-store, and the selected-month plan continues to show unpaid obligations separately. The focused budget service tests, live HTTP authorization/export test and full Chromium/WebKit suite passed; the local Python suite completed 345 tests (307 passed, 38 optional skips), and browser captures are in `artifacts/e2e/homefront-budget-custom-range`.
+
 - Added a visible date-check warning to image-derived calendar proposals. The job response exposes only a `hasImage` boolean and continues to omit the private attachment payload and extracted source text. Python response privacy and Six view regressions cover both the warning and plain-text behavior; the full local suite passed 342 tests (304 passed, 38 skipped), and Chromium/WebKit passed with 62 screenshots in `artifacts/e2e/homefront-image-warning-20261203`. This is a review aid, not an OCR accuracy guarantee.
 
 - Stabilized the WebKit child chore checklist journey after PR run #86 timed out waiting for its first step response. The test now waits for the child's chore and task lists and the rendered checklist before clicking, and logs only request outcome categories if the response is missing. Full local Chromium/WebKit and GitHub Actions push run #87 and PR run #88 passed; PR artifact [15675976894](https://github.com/mcscwizzy/household-six/actions/runs/47012832165/artifacts/15675976894) contains 62 screenshots and is retained through March 3, 2027.

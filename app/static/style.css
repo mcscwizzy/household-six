@@ -209,6 +209,18 @@ button:disabled { opacity:.65; cursor:default; }
 .budget-form h3 { margin:0; font-size:1rem; }
 .budget-form .field { min-width:0; }
 .budget-form input, .budget-form textarea, .budget-form select { min-width:0; }
+.budget-range-report { display:grid; gap:12px; margin-top:14px; }
+.budget-range-report h2, .budget-range-report h3 { margin:0; }
+.budget-range-report .form-grid { align-items:end; }
+.budget-range-table { max-width:100%; overflow-x:auto; border:1px solid var(--line); border-radius:10px; }
+.budget-range-table table { width:100%; min-width:660px; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.budget-range-table th, .budget-range-table td { padding:10px 12px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+.budget-range-table thead th { color:var(--muted); font-size:.85rem; }
+.budget-range-table th:first-child, .budget-range-table td:first-child { text-align:left; }
+.budget-range-table tbody tr:last-child th, .budget-range-table tbody tr:last-child td { border-bottom:0; }
+.budget-range-total { background:var(--paper); font-weight:700; }
+.budget-range-categories { list-style:none; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:8px; padding:0; margin:0; }
+.budget-range-categories li { display:flex; justify-content:space-between; gap:10px; padding:10px 12px; border-radius:10px; background:var(--paper); overflow-wrap:anywhere; }
 .button-link { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; min-height:44px; padding:9px 14px; border-radius:10px; border:1px solid var(--line); color:var(--ink); background:var(--card); }
 @media(max-width:520px) { .budget-period { justify-content:stretch; } .budget-month { max-width:none; width:100%; } }
 .devotional-section { margin:24px 0; }

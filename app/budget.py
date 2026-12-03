@@ -10,6 +10,7 @@ from app import notifications, permissions
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
 MAX_CENTS = 999_999_999
+MAX_RANGE_MONTHS = 60
 ADULT_ROLES = {"owner", "admin", "adult"}
 
 
@@ -52,6 +53,24 @@ def _next_month(period):
 
 def _month_for_day(day):
     return day[:7]
+
+
+def validate_month_range(start_month, end_month):
+    start = validate_month(start_month)
+    end = validate_month(end_month)
+    start_year, start_number = map(int, start.split("-"))
+    end_year, end_number = map(int, end.split("-"))
+    count = (end_year - start_year) * 12 + end_number - start_number + 1
+    if count < 1:
+        raise DomainError(422, "Choose an end month that is not before the start month.")
+    if count > MAX_RANGE_MONTHS:
+        raise DomainError(422, "Choose a date range of no more than 60 months.")
+    months = []
+    cursor = start
+    for _ in range(count):
+        months.append(cursor)
+        cursor = _next_month(cursor)
+    return start, end, months
 
 
 def _add_period(day, frequency):
@@ -162,6 +181,41 @@ def load(database, user, month=None):
                 "categorySummaries": category_summaries,
                 "categoryTrends": category_trends,
                 "upcoming": upcoming, "history": history}
+
+
+def range_report(database, user, start_month, end_month):
+    """Return an adult-only, household-scoped recorded cash-flow comparison."""
+    _adult(user)
+    start, end, months = validate_month_range(start_month, end_month)
+    household = user["household_id"]
+    first_day, after_last_day = start + "-01", _next_month(end) + "-01"
+    with database.connect() as connection:
+        income_rows = list(statement(connection, """SELECT month,SUM(amount_cents) AS amountCents FROM budget_income
+            WHERE household_id=:h AND month>=:start AND month<=:end GROUP BY month""",
+            h=household, start=start, end=end).mappings())
+        payment_rows = list(statement(connection, """SELECT substr(paid_on,1,7) AS month,SUM(amount_cents) AS amountCents
+            FROM budget_bill_payments WHERE household_id=:h AND paid_on>=:start AND paid_on<:end
+            GROUP BY substr(paid_on,1,7)""", h=household, start=first_day, end=after_last_day).mappings())
+        expense_rows = list(statement(connection, """SELECT substr(expense_on,1,7) AS month,SUM(amount_cents) AS amountCents
+            FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+            GROUP BY substr(expense_on,1,7)""", h=household, start=first_day, end=after_last_day).mappings())
+        category_rows = list(statement(connection, """SELECT category,SUM(amount_cents) AS expenseCents
+            FROM budget_expenses WHERE household_id=:h AND expense_on>=:start AND expense_on<:end
+            GROUP BY category ORDER BY lower(category),category""",
+            h=household, start=first_day, end=after_last_day).mappings())
+    income = {item["month"]: item["amountCents"] for item in income_rows}
+    paid = {item["month"]: item["amountCents"] for item in payment_rows}
+    expenses = {item["month"]: item["amountCents"] for item in expense_rows}
+    periods = [{"month": month, "incomeCents": income.get(month, 0),
+                "paidBillCents": paid.get(month, 0), "expenseCents": expenses.get(month, 0),
+                "surplusCents": income.get(month, 0) - paid.get(month, 0) - expenses.get(month, 0)}
+               for month in months]
+    categories = [{"category": item["category"], "expenseCents": item["expenseCents"]}
+                  for item in category_rows]
+    totals = {key: sum(item[key] for item in periods)
+              for key in ("incomeCents", "paidBillCents", "expenseCents", "surplusCents")}
+    return {"startMonth": start, "endMonth": end, "periods": periods,
+            "totals": totals, "categories": categories}
 
 
 def _bill(connection, user, identifier, *, active=True):
@@ -453,6 +507,25 @@ def csv_export(database, user, month):
         writer.writerow(["Savings goal", goal["targetDate"] or "", _csv_text(goal["title"]), "", "", _usd(goal["targetCents"])])
     writer.writerow(["Summary", data["month"], "Income", "", "", _usd(data["summary"]["incomeCents"])])
     writer.writerow(["Summary", data["month"], "Surplus or deficit", "", "", _usd(data["summary"]["surplusCents"])])
+    return output.getvalue()
+
+
+def csv_range_export(database, user, start_month, end_month):
+    report = range_report(database, user, start_month, end_month)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["Household Six budget range", report["startMonth"], report["endMonth"]])
+    writer.writerow(["Month", "Income USD", "Bills paid USD", "Expenses USD", "Surplus or deficit USD"])
+    for period in report["periods"]:
+        writer.writerow([period["month"], _usd(period["incomeCents"]), _usd(period["paidBillCents"]),
+                         _usd(period["expenseCents"]), _usd(period["surplusCents"])])
+    totals = report["totals"]
+    writer.writerow(["Totals", _usd(totals["incomeCents"]), _usd(totals["paidBillCents"]),
+                     _usd(totals["expenseCents"]), _usd(totals["surplusCents"])])
+    writer.writerow([])
+    writer.writerow(["Expense category", "Expenses USD"])
+    for category in report["categories"]:
+        writer.writerow([_csv_text(category["category"]), _usd(category["expenseCents"])])
     return output.getvalue()
 
 

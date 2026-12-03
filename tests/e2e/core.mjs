@@ -1253,6 +1253,17 @@ for (const engine of engines) {
   }, budgetMonth);
   assert.ok((await foodPeriods.last().textContent()).includes(expectedFoodAmount),
     `${engine.name()} Food trend should match recorded expenses (${expectedFoodAmount})`);
+  const rangeForm = page.locator('#budget-range-report-form');
+  await rangeForm.getByLabel('From month').fill(budgetMonth);
+  await rangeForm.getByLabel('Through month').fill(budgetMonth);
+  await rangeForm.getByRole('button', { name: 'Show comparison' }).click();
+  const rangeRows = page.locator('.budget-range-table tbody tr');
+  await rangeRows.first().getByRole('rowheader', { name: budgetMonth }).waitFor();
+  assert.equal(await rangeRows.count(), 2, `${engine.name()} custom budget comparison should show the month and total`);
+  const [rangeCsvDownload] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('link', { name: 'Export this range as CSV' }).click(),
+  ]);
+  assert.match(rangeCsvDownload.suggestedFilename(), /household-budget\.csv/);
   for (const width of [320, 375, 390, 430, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

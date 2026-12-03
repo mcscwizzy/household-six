@@ -1,5 +1,7 @@
 # Testing
 
+The custom budget-report continuation passed the standard Python suite (345 tests: 307 passed, 38 optional skips), the focused live-Uvicorn adult-authorization/CSV test, and the full Chromium/WebKit suite. The browser run exercised the custom month range, category totals and CSV download at the supported viewport widths and saved 62 populated-household screenshots under `artifacts/e2e/homefront-budget-custom-range`. Compileall, JavaScript syntax checks and `git diff --check` passed. This local browser run used a disposable loopback app and temporary data directory, which were removed afterward; the new head's GitHub Actions checks are still pending.
+
 Install the runtime dependencies in a Python 3.12 virtual environment before running tests.
 
 ```sh

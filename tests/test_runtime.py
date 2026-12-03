@@ -1656,6 +1656,7 @@ class RuntimeTest(unittest.TestCase):
         _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
         url = "/api/budget?month=2026-11"
         self.assertEqual(self.request(child, url)[0], 403)
+        self.assertEqual(self.request(child, "/api/budget/report?startMonth=2026-11&endMonth=2026-11")[0], 403)
         status, income = self.request(owner, "/api/budget/income", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
             "month": "2026-11", "source": "Paycheck", "amount": "1250.05",
@@ -1669,6 +1670,12 @@ class RuntimeTest(unittest.TestCase):
         status, budget = self.request(owner, url)
         self.assertEqual((status, budget["summary"]["surplusCents"]), (200, 123406))
         self.assertEqual(self.request(child, "/api/budget/export?month=2026-11")[0], 403)
+        report_status, report = self.request(owner, "/api/budget/report?startMonth=2026-11&endMonth=2026-11")
+        self.assertEqual(report_status, 200)
+        self.assertEqual(report["totals"], {
+            "incomeCents": 125005, "paidBillCents": 0, "expenseCents": 1599, "surplusCents": 123406,
+        })
+        self.assertEqual(self.request(child, "/api/budget/export?startMonth=2026-11&endMonth=2026-11")[0], 403)
         bill_status, bill = self.request(owner, "/api/budget/bills", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
             "title": "Private utility bill", "category": "Utilities", "amount": "42.50",
@@ -1692,6 +1699,13 @@ class RuntimeTest(unittest.TestCase):
             csv = response.read().decode()
         self.assertIn("Paycheck", csv)
         self.assertIn("15.99", csv)
+        with owner.open(self.base + "/api/budget/export?startMonth=2026-11&endMonth=2026-11", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+            self.assertIn("text/csv", response.headers["Content-Type"])
+            range_csv = response.read().decode()
+        self.assertIn("Household Six budget range,2026-11,2026-11", range_csv)
+        self.assertIn("2026-11,1250.05,0.00,15.99,1234.06", range_csv)
 
     def test_devotional_http_scopes_private_readings_notes_and_prayer_actions(self):
         owner, child, display = self.client(), self.client(), self.client()

@@ -1325,11 +1325,24 @@ def budget_read(request: Request, month: str | None = None):
     return budget.load(database.engine(DB_PATH), user, month)
 
 
-@app.get("/api/budget/export")
-def budget_export(request: Request, month: str | None = None):
+@app.get("/api/budget/report")
+def budget_range_report(request: Request, startMonth: str | None = None, endMonth: str | None = None):
     user = authorized(RequestContext(request))
     require_permission(user, "budget.read")
-    content = budget.csv_export(database.engine(DB_PATH), user, month)
+    return budget.range_report(database.engine(DB_PATH), user, startMonth, endMonth)
+
+
+@app.get("/api/budget/export")
+def budget_export(request: Request, month: str | None = None,
+                  startMonth: str | None = None, endMonth: str | None = None):
+    user = authorized(RequestContext(request))
+    require_permission(user, "budget.read")
+    if startMonth is not None or endMonth is not None:
+        if month is not None or not startMonth or not endMonth:
+            raise DomainError(422, "Choose a complete custom budget date range.")
+        content = budget.csv_range_export(database.engine(DB_PATH), user, startMonth, endMonth)
+    else:
+        content = budget.csv_export(database.engine(DB_PATH), user, month)
     return Response(content, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="household-budget.csv"',
                              "Cache-Control": "no-store, private"})

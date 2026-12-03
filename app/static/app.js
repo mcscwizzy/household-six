@@ -87,6 +87,7 @@ let maintenanceHistorySearch = null;
 let vehicleHistorySearch = null;
 let budgetData = null;
 let budgetMonth = null;
+let budgetReportRange = null;
 let devotionalData = null;
 let emergencyData = null;
 let documentData = null;
@@ -133,6 +134,7 @@ function resetPrivateViews() {
   vehicleHistorySearch = null;
   budgetData = null;
   budgetMonth = null;
+  budgetReportRange = null;
   devotionalData = null;
   emergencyData = null;
   documentData = null;
@@ -717,7 +719,8 @@ async function loadData({ background = false } = {}) {
     ? ['/api/rewards'] : view === 'meals' ? [`/api/meals?date=${encodeURIComponent(mealDate)}`]
     : view === 'recipes' ? ['/api/recipes'] : view === 'six' ? ['/api/six']
     : view === 'habits' ? ['/api/habits'] : view === 'allowance' ? ['/api/allowance']
-    : view === 'budget' ? [`/api/budget?month=${encodeURIComponent(budgetMonth)}`]
+    : view === 'budget' ? [`/api/budget?month=${encodeURIComponent(budgetMonth)}`,
+        ...(budgetReportRange ? [`/api/budget/report?${new URLSearchParams(budgetReportRange)}`] : [])]
     : view === 'documents' ? [{ path: '/api/documents/search', options: { method: 'POST', body: JSON.stringify({ q: documentQuery, category: documentCategory }) } },
         ...(['owner','admin','adult'].includes(me.role) ? ['/api/documents/targets'] : [])]
     : view === 'photos' ? [{ path: '/api/photos/search', options: { method: 'POST', body: JSON.stringify({ q: photoQuery, album: photoAlbum, favoritesOnly: photoFavoritesOnly }) } }]
@@ -781,6 +784,7 @@ async function loadData({ background = false } = {}) {
       items = [];
     } else if (view === 'budget') {
       [budgetData] = records;
+      if (budgetReportRange) budgetData.rangeReport = records[1];
       items = [];
     } else if (view === 'devotional') {
       [devotionalData] = records;
@@ -2867,7 +2871,10 @@ app.addEventListener('submit', event => {
   document.activeElement?.blur();
   const fields = Object.fromEntries(new FormData(form));
   if (fields.expectedVersion) fields.expectedVersion = Number(fields.expectedVersion);
-  if (form.id === 'budget-income-form') {
+  if (form.id === 'budget-range-report-form') {
+    budgetReportRange = { startMonth: fields.startMonth, endMonth: fields.endMonth };
+    void loadData();
+  } else if (form.id === 'budget-income-form') {
     void saveDomain('/api/budget/income', 'POST', fields, 'Income recorded.');
   } else if (form.id === 'budget-bill-form') {
     void saveDomain('/api/budget/bills', 'POST', fields, 'Bill saved.');

@@ -104,6 +104,63 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual((trends[1]["totalCents"], trends[1]["periods"][0]["expenseCents"],
                           trends[1]["periods"][-1]["month"]), (1700, 1700, "2026-01"))
 
+    def test_custom_range_report_aggregates_exact_cents_and_is_household_scoped(self):
+        for suffix, month, amount in ((30, "2025-12", "1000.01"), (31, "2026-01", "2000.02"),
+                                      (32, "2026-02", "3000.03")):
+            self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+                self.mutation(suffix, month=month, source="Pay", amount=amount))
+        for suffix, day, category, description, amount in (
+                (33, "2025-12-12", "Food", "Groceries", "10.10"),
+                (34, "2026-01-12", "Food", "Market", "20.20"),
+                (35, "2026-02-12", "Travel", "Train", "30.30"),
+                (36, "2026-03-12", "Food", "Outside range", "99.99")):
+            self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+                self.mutation(suffix, date=day, category=category, description=description, amount=amount))
+        foreign = self.actor("foreign")
+        self.budget.write(self.engine, foreign, "budget.income.record", None,
+            self.mutation(37, month="2026-01", source="Foreign", amount="9000.00"))
+        self.budget.write(self.engine, foreign, "budget.expense.create", None,
+            self.mutation(38, date="2026-01-12", category="Food", description="Foreign", amount="900.00"))
+        bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
+            self.mutation(39, title="Water", category="Utilities", amount="25.00",
+                          dueOn="2026-01-20", frequency="monthly"))[1]
+        self.budget.write(self.engine, self.actor(), "budget.bill.pay", bill["id"],
+            self.mutation(40, expectedVersion=1, paidOn="2026-01-21", amount="25.55"))
+
+        report = self.budget.range_report(self.engine, self.actor(), "2025-12", "2026-02")
+
+        self.assertEqual((report["startMonth"], report["endMonth"]), ("2025-12", "2026-02"))
+        self.assertEqual([period["month"] for period in report["periods"]], ["2025-12", "2026-01", "2026-02"])
+        self.assertEqual(report["totals"], {
+            "incomeCents": 600006, "paidBillCents": 2555, "expenseCents": 6060,
+            "surplusCents": 591391,
+        })
+        self.assertEqual(report["categories"], [
+            {"category": "Food", "expenseCents": 3030},
+            {"category": "Travel", "expenseCents": 3030},
+        ])
+        self.assertEqual(report["periods"][1]["surplusCents"], 195427)
+
+    def test_custom_range_rejects_invalid_reversed_and_unbounded_ranges(self):
+        for start, end in (("2026-13", "2027-01"), ("2026-02", "2026-01"),
+                           ("2020-01", "2026-01")):
+            with self.subTest(start=start, end=end), self.assertRaises(self.budget.DomainError):
+                self.budget.range_report(self.engine, self.actor(), start, end)
+
+    def test_custom_range_csv_exports_monthly_cash_flow_and_totals(self):
+        self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+            self.mutation(41, month="2026-01", source="=unsafe", amount="1.01"))
+        self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(42, date="2026-01-12", category="=Food", description="Lunch", amount="0.29"))
+
+        csv_text = self.budget.csv_range_export(self.engine, self.actor(), "2026-01", "2026-02")
+
+        self.assertIn('Household Six budget range,2026-01,2026-02', csv_text)
+        self.assertIn("2026-01,1.01,0.00,0.29,0.72", csv_text)
+        self.assertIn("2026-02,0.00,0.00,0.00,0.00", csv_text)
+        self.assertIn("Totals,1.01,0.00,0.29,0.72", csv_text)
+        self.assertIn("'=Food,0.29", csv_text)
+
     def test_bill_payment_advances_due_date_and_replays_once(self):
         bill = self.budget.write(self.engine, self.actor(), "budget.bill.create", None,
             self.mutation(6, title="Water", category="Utilities", amount="30.00",

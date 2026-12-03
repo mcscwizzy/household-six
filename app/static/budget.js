@@ -8,6 +8,38 @@ function monthSelect(data) {
   return `<label class="field budget-month">Month<input id="budget-month" type="month" value="${h(data?.month || '')}"></label>`;
 }
 
+function offsetMonth(value, offset) {
+  const [year, month] = (value || '').split('-').map(Number);
+  if (!year || !month) return '';
+  const date = new Date(year, month - 1 + offset, 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function customRangeReport(data) {
+  const current = data?.month || '';
+  const report = data?.rangeReport;
+  const startMonth = report?.startMonth || offsetMonth(current, -11);
+  const endMonth = report?.endMonth || current;
+  const query = new URLSearchParams({ startMonth, endMonth });
+  return `<section class="card budget-range-report" aria-labelledby="budget-range-title">
+    <h2 id="budget-range-title">Custom date range</h2>
+    <p class="item-detail">Compare recorded income, paid bills and expenses by month. Select 1–60 whole months; amounts use exact cents and unpaid planned bills are excluded.</p>
+    <form class="form form-grid budget-form" id="budget-range-report-form">
+      <label class="field">From month<input type="month" name="startMonth" value="${h(startMonth)}" required></label>
+      <label class="field">Through month<input type="month" name="endMonth" value="${h(endMonth)}" required></label>
+      <button class="primary">Show comparison</button>
+    </form>
+    ${report ? `<a class="secondary button-link" href="/api/budget/export?${query}">Export this range as CSV</a>
+      <div class="budget-range-table" tabindex="0" aria-label="Budget month comparison">
+        <table><thead><tr><th scope="col">Month</th><th scope="col">Income</th><th scope="col">Bills paid</th><th scope="col">Expenses</th><th scope="col">Surplus / deficit</th></tr></thead>
+        <tbody>${report.periods.map(period => `<tr><th scope="row">${h(period.month)}</th><td>${dollars(period.incomeCents)}</td><td>${dollars(period.paidBillCents)}</td><td>${dollars(period.expenseCents)}</td><td>${dollars(period.surplusCents)}</td></tr>`).join('')}
+        <tr class="budget-range-total"><th scope="row">Total</th><td>${dollars(report.totals.incomeCents)}</td><td>${dollars(report.totals.paidBillCents)}</td><td>${dollars(report.totals.expenseCents)}</td><td>${dollars(report.totals.surplusCents)}</td></tr></tbody></table>
+      </div>
+      <h3>Expense categories</h3>
+      ${report.categories.length ? `<ul class="budget-range-categories">${report.categories.map(category => `<li><span>${h(category.category)}</span><strong>${dollars(category.expenseCents)}</strong></li>`).join('')}</ul>` : '<p class="empty">No expenses were recorded in this range.</p>'}` : ''}
+  </section>`;
+}
+
 function panel(title, content, id) {
   return `<details class="card domain-details" data-panel="budget-${id}"><summary>${h(title)}</summary><div class="list">${content}</div></details>`;
 }
@@ -96,5 +128,6 @@ export function budgetView(data) {
     ${panel('12-month category trends', `${data?.categoryTrends?.length ? `<p class="item-detail">Top 24 categories by recorded expense total.</p>${data.categoryTrends.map(trend => `<article class="card budget-trend-card">
       <div class="actions"><strong>${h(trend.category)}</strong><span class="badge">12-month total ${dollars(trend.totalCents)}</span></div>
       <div class="budget-trend-periods">${trend.periods.map(period => `<div class="budget-trend-period"><span>${h(period.month)}</span><strong>${dollars(period.expenseCents)}</strong></div>`).join('')}</div>
-    </article>`).join('')}` : '<p class="empty">Category trends appear after you record expenses.</p>'}`, 'category-trends')}`;
+    </article>`).join('')}` : '<p class="empty">Category trends appear after you record expenses.</p>'}`, 'category-trends')}
+    ${customRangeReport(data)}`;
 }
