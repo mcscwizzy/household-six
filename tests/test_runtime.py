@@ -1746,6 +1746,35 @@ class RuntimeTest(unittest.TestCase):
                 self.assertNotIn(announcement["id"], serialized)
                 self.assertNotIn(schedule["id"], serialized)
 
+        foreign_mutations = (
+            (f"/api/chores/{chore['id']}", chore["version"]),
+            (f"/api/rewards/{reward['id']}", reward["version"]),
+            (f"/api/recipes/{recipe['id']}", recipe["version"]),
+            (f"/api/meals/{meal['id']}", meal["version"]),
+            (f"/api/habits/{habit['id']}", habit["version"]),
+            (f"/api/announcements/{announcement['id']}", announcement["version"]),
+            (f"/api/allowance/schedules/{schedule['id']}", schedule["version"]),
+        )
+        for path, version in foreign_mutations:
+            with self.subTest(path=path):
+                status, _ = self.request(foreign, path, {
+                    "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                    "expectedVersion": version,
+                }, method="DELETE")
+                self.assertEqual(status, 404)
+
+        owner_records = (
+            (f"/api/chores?date={date_value}", chore["id"]),
+            ("/api/rewards", reward["id"]), ("/api/recipes", recipe["id"]),
+            (f"/api/meals?date={date_value}", meal["id"]), ("/api/habits", habit["id"]),
+            ("/api/announcements", announcement["id"]), ("/api/allowance", schedule["id"]),
+        )
+        for path, record_id in owner_records:
+            with self.subTest(owner_path=path):
+                status, payload = self.request(owner, path)
+                self.assertEqual(status, 200)
+                self.assertIn(record_id, json.dumps(payload, sort_keys=True))
+
     def test_announcements_expire_and_acknowledge_per_member(self):
         owner, child = self.client(), self.client()
         auth = self.setup_owner(owner)
