@@ -70,6 +70,7 @@ def literal_unscoped_tenant_queries():
         if "db_migrations" in source.parts:
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
+        constants = module_sql_constants(tree)
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -80,7 +81,7 @@ def literal_unscoped_tenant_queries():
                 query_node = call.args[0]
             else:
                 continue
-            sql = sql_text(query_node)
+            sql = sql_text(query_node, constants)
             if not re.match(r"\s*(?:SELECT|UPDATE|DELETE)\b", sql, re.IGNORECASE):
                 continue
             referenced_tables = {match.group(1).lower() for match in table_reference.finditer(sql)}
@@ -90,19 +91,38 @@ def literal_unscoped_tenant_queries():
     return unscoped
 
 
-def sql_text(node):
+def sql_text(node, constants=None):
+    constants = constants or {}
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.Name):
+        return constants.get(node.id, "")
     if isinstance(node, ast.JoinedStr):
         return "".join(value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
                        else " " for value in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return sql_text(node.left) + sql_text(node.right)
+        return sql_text(node.left, constants) + sql_text(node.right, constants)
     return ""
+
+
+def module_sql_constants(tree):
+    constants = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        value = sql_text(node.value, constants)
+        if not value:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                constants[target.id] = value
+    return constants
 
 
 def sql_calls(path):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    constants = module_sql_constants(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or len(node.args) < 2:
             continue
@@ -110,7 +130,7 @@ def sql_calls(path):
         if function not in {"row", "statement"}:
             continue
         query = node.args[1]
-        sql = sql_text(query)
+        sql = sql_text(query, constants)
         if not sql:
             continue
         yield node, sql
@@ -173,6 +193,13 @@ class HouseholdScopingTest(unittest.TestCase):
             "SELECT c.id FROM chores c JOIN users u ON u.id=c.created_by AND u.household_id=:household"
         ))
         self.assertFalse(has_household_predicate("SELECT * FROM chores WHERE id=:id"))
+
+    def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
+        statements = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")
+                      if isinstance(call.args[1], ast.Name) and call.args[1].id == "EVENTS_SQL"]
+
+        self.assertEqual(len(statements), 1)
+        self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
 
     def test_guard_recognizes_qualified_id_and_household_predicates(self):
         self.assertTrue(_has_household_scoped_id(
