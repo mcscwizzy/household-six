@@ -1,4 +1,5 @@
 import { escapeHtml as h } from './html.js';
+import { photoMediaPath } from './photos.js';
 
 export function announcementsView(data, role, expired, members = []) {
   const adult = ['owner','admin','adult'].includes(role);
@@ -97,9 +98,13 @@ export function wallView(dashboard, data, household, timezone, now = new Date(),
   const photoInterval = Math.max(5, Math.min(300, Number(photoData?.preferences?.intervalSeconds) || 10));
   const photoOrder = photoData?.preferences?.playbackOrder === 'random' ? 'random' : 'sequential';
   const photoWidget = widgets.has('photos') ? `<section class="card wall-photo-card"><h2>Family photos</h2>${photos.length
-    ? `<div class="wall-photo-stage" data-photo-interval="${photoInterval}" data-photo-order="${photoOrder}">${photos.map((photo, index) => `<figure data-photo-slide ${index ? 'hidden' : ''}>
-      ${photo.mediaType === 'video' ? `<video src="${h(photo.imageUrl)}" poster="${h(photo.thumbnailUrl)}" aria-label="${h(photo.caption || `Video in ${photo.album}`)}" playsinline muted loop preload="none"></video>`
-        : `<img src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}">`}<figcaption>${h(photo.caption || photo.album)}</figcaption></figure>`).join('')}</div>`
+    ? `<div class="wall-photo-stage" data-photo-interval="${photoInterval}" data-photo-order="${photoOrder}">${photos.map((photo, index) => {
+      const thumbnailUrl = h(photoMediaPath(photo.id, 'thumbnail'));
+      const imageUrl = h(photoMediaPath(photo.id, 'image'));
+      return `<figure data-photo-slide ${index ? 'hidden' : ''}>
+      ${photo.mediaType === 'video' ? `<video src="${imageUrl}" poster="${thumbnailUrl}" aria-label="${h(photo.caption || `Video in ${photo.album}`)}" playsinline muted loop preload="none"></video>`
+        : `<img src="${thumbnailUrl}" alt="${h(photo.caption || `Photo in ${photo.album}`)}">`}<figcaption>${h(photo.caption || photo.album)}</figcaption></figure>`;
+    }).join('')}</div>`
     : '<p class="subtle">No photos are approved for the household display.</p>'}</section>` : '';
   return `<main class="wall"><header class="wall-head"><div><p class="eyebrow">${h(household)}</p>
     ${overlay}</div>

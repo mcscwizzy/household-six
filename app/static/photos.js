@@ -1,5 +1,11 @@
 import { escapeHtml as h } from './html.js';
 
+export function photoMediaPath(id, rendition) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)
+      || !['image', 'thumbnail'].includes(rendition)) return '';
+  return `/api/photos/${encodeURIComponent(id)}/${rendition}`;
+}
+
 function scopeSelect(value = 'household') {
   return `<select name="accessScope"><option value="household" ${value === 'household' ? 'selected' : ''}>Household members</option>
     <option value="adults" ${value === 'adults' ? 'selected' : ''}>Adults only</option></select>`;
@@ -23,9 +29,12 @@ export function photosView(data, canManage, query = '', album = '', favoritesOnl
         <label class="field">Slide interval in seconds<input type="number" name="intervalSeconds" min="5" max="300" step="1" value="${preferences.intervalSeconds}" required></label>
         <label class="field">Playback order<select name="playbackOrder"><option value="sequential" ${preferences.playbackOrder === 'sequential' ? 'selected' : ''}>Sequential</option><option value="random" ${preferences.playbackOrder === 'random' ? 'selected' : ''}>Random</option></select></label>
         <input type="hidden" name="expectedVersion" value="${preferences.version}"><button class="secondary">Save slideshow settings</button></form>` : ''}
-    <section class="photo-list"><h2>Saved photos</h2>${photos.length ? `<div class="photo-grid">${photos.map(photo => `<article class="card photo-card">
-      ${photo.mediaType === 'video' ? `<video class="photo-thumbnail" controls playsinline preload="none" poster="${h(photo.thumbnailUrl)}" src="${h(photo.imageUrl)}" aria-label="${h(photo.caption || `Video in ${photo.album}`)}"></video>`
-        : `<img class="photo-thumbnail" src="${h(photo.thumbnailUrl)}" alt="${h(photo.caption || `Photo in ${photo.album}`)}" loading="lazy">`}
+    <section class="photo-list"><h2>Saved photos</h2>${photos.length ? `<div class="photo-grid">${photos.map(photo => {
+      const thumbnailUrl = h(photoMediaPath(photo.id, 'thumbnail'));
+      const imageUrl = h(photoMediaPath(photo.id, 'image'));
+      return `<article class="card photo-card">
+      ${photo.mediaType === 'video' ? `<video class="photo-thumbnail" controls playsinline preload="none" poster="${thumbnailUrl}" src="${imageUrl}" aria-label="${h(photo.caption || `Video in ${photo.album}`)}"></video>`
+        : `<img class="photo-thumbnail" src="${thumbnailUrl}" alt="${h(photo.caption || `Photo in ${photo.album}`)}" loading="lazy">`}
       <div class="photo-caption"><strong>${h(photo.caption || photo.album)}</strong><div class="item-detail">${h(photo.album)} · ${h(photo.originalName)} · ${Math.max(1, Math.ceil(photo.sizeBytes / 1024))} KB</div>
         <div class="actions"><span class="badge">${photo.accessScope === 'adults' ? 'Adults only' : 'Household'}</span>${photo.displayAllowed ? '<span class="badge">Display approved</span>' : ''}${photo.favorite ? '<span class="badge">Favorite</span>' : ''}</div></div>
       ${canManage ? `<details data-panel="photo-edit-${h(photo.id)}"><summary>Edit photo</summary><form class="form photo-form" data-photo-edit="${h(photo.id)}">
@@ -34,7 +43,8 @@ export function photosView(data, canManage, query = '', album = '', favoritesOnl
         <label class="checkbox-field"><input type="checkbox" name="displayAllowed" ${photo.displayAllowed ? 'checked' : ''}> Allow on household display</label>
         <label class="checkbox-field"><input type="checkbox" name="favorite" ${photo.favorite ? 'checked' : ''}> Favorite</label><button class="secondary">Save photo details</button></form>
         <button class="secondary danger" data-photo-archive="${h(photo.id)}" data-version="${photo.version}">Archive photo</button></details>` : ''}
-      </article>`).join('')}</div>` : '<p class="empty">No photos match these filters.</p>'}</section>`;
+      </article>`;
+    }).join('')}</div>` : '<p class="empty">No photos match these filters.</p>'}</section>`;
 }
 
 export async function createThumbnail(file) {

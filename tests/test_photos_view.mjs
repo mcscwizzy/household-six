@@ -29,6 +29,13 @@ assert.doesNotMatch(hostileView, /<svg onload=/, 'user text and media URLs never
 assert.match(hostileView, /&lt;svg onload=&quot;window\.__photoXss=1&quot;&gt;&lt;\/svg&gt;/,
   'untrusted photo fields are encoded for both text and quoted attribute contexts');
 
+const hostileUrls = { ...photo, thumbnailUrl: 'javascript:alert(1)', imageUrl: '//outside.example/track' };
+const safeGalleryUrls = photosView({ photos: [hostileUrls] }, false);
+assert.match(safeGalleryUrls, /src="\/api\/photos\/one\/thumbnail"/,
+  'gallery thumbnails use the fixed same-origin photo route');
+assert.doesNotMatch(safeGalleryUrls, /javascript:|outside\.example/,
+  'gallery rendering ignores response-provided media URLs');
+
 const now = new Date('2026-12-01T18:30:00Z');
 const wall = wallView({ wallPreferences: { enabledWidgets: ['photos'], showClock: true, showCalendar: true,
   screensaverEnabled: true }, appointments: [], chores: [], meals: [] }, { items: [] }, 'Home', 'America/Chicago', now,
@@ -41,6 +48,12 @@ const videoWall = wallView({ wallPreferences: { enabledWidgets: ['photos'] }, ap
   { items: [] }, 'Home', 'America/Chicago', now, { photos: [video], preferences: { intervalSeconds: 20 } });
 assert.match(videoWall, /<video[^>]*src="\/api\/photos\/clip\/image"[^>]*playsinline[^>]*muted/,
   'approved videos use muted inline playback on the household display');
+const unsafeWall = wallView({ wallPreferences: { enabledWidgets: ['photos'] }, appointments: [], chores: [], meals: [] },
+  { items: [] }, 'Home', 'America/Chicago', now, { photos: [hostileUrls] });
+assert.match(unsafeWall, /src="\/api\/photos\/one\/thumbnail"/,
+  'wall display thumbnails use the fixed same-origin photo route');
+assert.doesNotMatch(unsafeWall, /javascript:|outside\.example/,
+  'wall display ignores response-provided media URLs');
 
 const realSetInterval = globalThis.setInterval;
 let tick;
