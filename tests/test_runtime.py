@@ -536,8 +536,9 @@ class RuntimeTest(unittest.TestCase):
         from datetime import datetime, timedelta, timezone
         from app import database, notifications
 
-        owner, child, sibling = self.client(), self.client(), self.client()
+        owner, child, sibling, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         member_ids = {}
         auth = {"owner": owner_auth}
@@ -575,6 +576,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(owner, f"/api/notifications/{child_notification}/read", {
             "csrf": owner_auth["csrf"],
         })[0], 404)
+        self.assertEqual(self.request(foreign, f"/api/notifications/{child_notification}/read", {
+            "csrf": foreign_auth["csrf"],
+        })[0], 404)
         self.assertEqual(self.request(child, f"/api/notifications/{child_notification}/read", {
             "csrf": auth["child"]["csrf"],
         })[0], 200)
@@ -595,6 +599,10 @@ class RuntimeTest(unittest.TestCase):
                   "expectedVersion": personal["version"]}
         self.assertEqual(self.request(sibling, f"/api/reminders/{personal['id']}", {
             "csrf": auth["sibling"]["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": personal["version"],
+        }, method="DELETE")[0], 404)
+        self.assertEqual(self.request(foreign, f"/api/reminders/{personal['id']}", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
             "expectedVersion": personal["version"],
         }, method="DELETE")[0], 404)
         self.assertEqual(self.request(child, f"/api/reminders/{personal['id']}", cancel, method="DELETE"),
