@@ -1863,13 +1863,13 @@ for (const engine of engines) {
   await page.locator('button[data-nav=members]:visible').click();
   const raceManagedCard = page.locator('article.card.domain-row').filter({ hasText: managedName });
   await raceManagedCard.locator('input[name=pin]').fill('539182');
+  const childReplayResponse = page.waitForResponse(response =>
+    response.url().endsWith(`/api/items/${childRaceTask.id}/complete`)
+      && response.request().method() === 'POST', { timeout: 10000 });
   const raceChildSwitch = page.waitForResponse(response => response.url().endsWith('/api/profiles/switch'));
   await raceManagedCard.getByRole('button', { name: `Switch to ${managedName}` }).click();
   assert.equal((await raceChildSwitch).status(), 200, `${engine.name()} should switch during the adult replay`);
   await page.getByText(`Switched to ${managedName}.`, { exact: true }).waitFor();
-  const childReplayResponse = page.waitForResponse(response =>
-    response.url().endsWith(`/api/items/${childRaceTask.id}/complete`)
-      && response.request().method() === 'POST', { timeout: 10000 });
   releaseAdultReplay();
   const childReplay = await childReplayResponse;
   assert.equal(childReplay.status(), 200, `${engine.name()} follow-up replay should complete the child task`);

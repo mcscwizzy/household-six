@@ -4,6 +4,8 @@
 
 - Prevented Six from using vision inference to guess calendar dates from images. Calendar attachments now require OCR text that the deterministic parser can validate; unreadable or unsupported dates produce a clarification. A regression supplies known-wrong model dates and verifies that no proposal or calendar records are created. Live model/Compose OCR verification of this change remains pending.
 
+- Fixed an intermittent Chromium/WebKit offline profile-switch regression: the browser test now subscribes for the child completion response before switching profiles, so it cannot miss a replay delivered while household data is refreshing. A fresh local core journey passed in both engines and saved 62 screenshots; the same-head PR run also passed. The follow-up CI rerun after this test-only fix is pending.
+
 - Hardened the chore checklist browser regression: each step now waits for its successful server response and checked UI state before the child submits the chore. Fresh disposable Chromium and WebKit core journeys pass; the application behavior did not change.
 
 - Added authenticated inline PDF previews for household-visible documents. Preview files keep the existing per-record household and adult checks, are served with no-store headers inside a script-disabled same-origin sandbox, and only the PDF preview route permits same-origin framing. Chromium and WebKit cover household access, adult-only medical PDFs, response headers and responsive document screens. Their headless runs do not render PDF pages; physical iPhone/iPad viewer behavior remains unverified.
