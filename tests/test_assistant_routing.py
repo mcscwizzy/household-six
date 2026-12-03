@@ -3,6 +3,7 @@ from pathlib import Path
 import base64
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -241,11 +242,89 @@ March 15, 2027 | Spring Music Night"""
         self.assertEqual(child_environment["OMP_THREAD_LIMIT"], "1")
         self.assertNotIn("APP_SECRET", child_environment)
 
+    def test_recipe_image_ocr_reconstructs_lines_and_requires_confidence(self):
+        tsv = """level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
+5\t1\t1\t1\t1\t1\t0\t0\t20\t10\t92.0\tTitle:
+5\t1\t1\t1\t1\t2\t22\t0\t90\t10\t88.0\tChickpea
+5\t1\t1\t1\t1\t3\t114\t0\t35\t10\t90.0\tStew
+5\t1\t1\t1\t2\t1\t0\t14\t35\t10\t86.0\tServes
+5\t1\t1\t1\t2\t2\t40\t14\t8\t10\t94.0\t4
+"""
+        with patch("app.assistant.subprocess.run", return_value=subprocess.CompletedProcess(
+                args=["tesseract"], returncode=0, stdout=tsv, stderr="")) as run:
+            text, confidence = assistant.extract_image_ocr(b"synthetic-image", "png")
+
+        self.assertEqual(text, "Title: Chickpea Stew\nServes 4")
+        self.assertGreaterEqual(confidence, assistant.RECIPE_IMAGE_OCR_MIN_CONFIDENCE)
+        self.assertEqual(run.call_args.args[0][-1], "tsv")
+
+        fixture = Path(__file__).parent / "fixtures" / "six" / "recipe-card-photo-small.png"
+        encoded = base64.b64encode(fixture.read_bytes()).decode("ascii")
+        clean_card = """Title: Chickpea Stew
+Serves: 4
+Ingredients:
+- 1 cup chickpeas
+Instructions:
+- Warm the chickpeas.
+"""
+        with patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
+                patch("app.assistant.extract_image_ocr", return_value=(clean_card, 94.0)):
+            source_text, image = assistant.decode_attachment({
+                "attachment": encoded, "fileType": "image/png", "kind": "recipe"})
+        routed = assistant.deterministic_interpret("recipe", "Extract this photo.", USER,
+                                                   image=image, source_text=source_text)
+        self.assertEqual(routed["processingMode"], "deterministic")
+        self.assertEqual(routed["result"]["data"]["title"], "Chickpea Stew")
+
+        with patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
+                patch("app.assistant.extract_image_ocr", return_value=("garbled OCR", 59.1)):
+            text, image = assistant.decode_attachment({"attachment": encoded, "fileType": "image/png", "kind": "recipe"})
+
+        self.assertEqual(text, "")
+        self.assertEqual(image, encoded)
+
+    def test_low_confidence_schedule_ocr_clarifies_instead_of_proposing_wrong_dates(self):
+        fixture = Path(__file__).parent / "fixtures" / "six" / "printed-school-schedule-small.png"
+        encoded = base64.b64encode(fixture.read_bytes()).decode("ascii")
+        unreliable = "March 9, 2027 | Science Fair Open House\nMarch 21, 2027 | Grade 6 Field Trip"
+        with patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
+                patch("app.assistant.extract_image_ocr", return_value=(unreliable, 77.1)), \
+                patch("app.assistant.extract_file", return_value=unreliable):
+            source_text, image = assistant.decode_attachment({
+                "attachment": encoded, "fileType": "image/png", "kind": "calendar"})
+
+        self.assertEqual(source_text, "")
+        routed = assistant.deterministic_interpret("calendar", "Read this schedule.", USER,
+                                                   image=image, source_text=source_text)
+        self.assertEqual(routed["state"], "clarification")
+        self.assertIn("couldn't read the schedule dates reliably", routed["result"]["message"])
+
+    def test_high_confidence_schedule_ocr_stays_deterministic(self):
+        fixture = Path(__file__).parent / "fixtures" / "six" / "printed-school-schedule-640.jpg"
+        encoded = base64.b64encode(fixture.read_bytes()).decode("ascii")
+        schedule = """Science Fair Open House | March 9, 2027
+Grade 5 Field Trip | March 11, 2027
+Spring Music Night | March 15, 2027
+"""
+        with patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
+                patch("app.assistant.extract_image_ocr", return_value=(schedule, 92.0)), \
+                patch("app.assistant.extract_file", side_effect=AssertionError("confidence OCR should be used")):
+            source_text, image = assistant.decode_attachment({
+                "attachment": encoded, "fileType": "image/jpeg", "kind": "calendar"})
+        routed = assistant.deterministic_interpret("calendar", "Read every dated activity.", USER,
+                                                   image=image, source_text=source_text)
+
+        self.assertEqual(routed["processingMode"], "deterministic")
+        self.assertEqual([event["title"] for event in routed["result"]["data"]["events"]], [
+            "Science Fair Open House", "Grade 5 Field Trip", "Spring Music Night",
+        ])
+
     @unittest.skipUnless(shutil.which("tesseract"), "requires optional local OCR tools")
     def test_local_ocr_of_browser_sized_schedule_proposes_all_dates_deterministically(self):
         fixture = Path(__file__).parent / "fixtures" / "six" / "printed-school-schedule-640.jpg"
         encoded = base64.b64encode(fixture.read_bytes()).decode("ascii")
-        source_text, image = assistant.decode_attachment({"attachment": encoded, "fileType": "image/jpeg"})
+        source_text, image = assistant.decode_attachment({
+            "attachment": encoded, "fileType": "image/jpeg", "kind": "calendar"})
 
         routed = assistant.deterministic_interpret(
             "calendar", "Create events from this school schedule.", USER, image=image, source_text=source_text)

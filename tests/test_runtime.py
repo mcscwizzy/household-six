@@ -1089,7 +1089,7 @@ class RuntimeTest(unittest.TestCase):
             ("calendar", "Schedule Library visit tomorrow from 09:00 to 10:00.", "proposal", "local_model"),
             ("calendar", "Create two events: school concert on 2027-03-09 and class trip on 2027-03-11.", "proposal", "deterministic"),
             ("chore", "Every morning starting tomorrow, feed the cat.", "proposal", "local_model"),
-            ("question", "How many items are on the shopping list?", "result", "local_model"),
+            ("question", "How many items are on the shopping list?", "result", "deterministic"),
             ("recipe", "Banana oats. Serves 2. Ingredients: 1 cup oats; 2 bananas. Bring to a simmer and serve.", "proposal", "local_model"),
             ("document", "Library reminder: book club meets on the first Friday. Bring your library card.", "result", "deterministic"),
         ]
@@ -1706,7 +1706,7 @@ class RuntimeTest(unittest.TestCase):
         has_local_ocr = bool(shutil.which("tesseract"))
         cases = [
             ("note.png", "image/png", "document", "Extract the printed text in this note.", "result"),
-            ("printed-school-schedule-small.png", "image/png", "calendar",
+            ("printed-school-schedule-640.jpg", "image/jpeg", "calendar",
              "Create one all-day event for each dated activity in this school schedule. Do not omit any row.",
              "proposal" if has_local_ocr else "clarification"),
             ("recipe-card-photo-small.png", "image/png", "recipe",
@@ -1730,7 +1730,7 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(job["state"], expected_state, job["result"])
                 if kind == "document":
                     self.assertIn("library", job["result"]["extracted_text"].lower())
-                    expected_mode = "local_model" if mime == "image/png" and not shutil.which("tesseract") else "deterministic"
+                    expected_mode = "local_model" if mime.startswith("image/") else "deterministic"
                     self.assertEqual(job["result"]["processingMode"], expected_mode)
                 elif kind == "calendar":
                     if has_local_ocr:

@@ -123,6 +123,39 @@ Instructions:
                          "Stir the oats and milk together.\nCover overnight, then add the bananas.")
         self.assertEqual(assistant.parse_recipe_import_ingredient("1 ½ cups oats")["quantity"], "1.5")
 
+    def test_recipe_photo_ocr_uses_printed_title_sections_and_card_tags(self):
+        source = """FAMILY RECIPE CARD · DINNER · VEGETARIAN
+Skillet Chickpeas
+Serves 3
+Ingredients
+• 1 can chickpeas, drained
+• 2 tablespoons olive oil
+• 1 clove garlic, minced
+• 1 cup fresh spinach
+• 1/2 teaspoon salt
+Instructions
+1. Warm the olive oil in a skillet.
+2. Add garlic and chickpeas; cook for 5 minutes.
+3. Fold in spinach and salt. Cook until wilted,
+then serve.
+"""
+
+        imported = assistant.deterministic_interpret(
+            "recipe", "Extract the recipe from this image.", self.owner,
+            image="validated-image", source_text=source)
+
+        self.assertEqual(imported["processingMode"], "deterministic")
+        data = imported["result"]["data"]
+        self.assertEqual((data["title"], data["servings"], data["tags"]),
+                         ("Skillet Chickpeas", 3, ["Dinner", "Vegetarian"]))
+        self.assertEqual([item["name"] for item in data["ingredients"]],
+                         ["chickpeas, drained", "olive oil", "garlic, minced", "fresh spinach", "salt"])
+        self.assertEqual(data["instructions"], "Warm the olive oil in a skillet.\n"
+                         "Add garlic and chickpeas; cook for 5 minutes.\n"
+                         "Fold in spinach and salt. Cook until wilted,\nthen serve.")
+        wrapped_banner = assistant.deterministic_recipe(source.replace(" · VEGETARIAN", "\nVEGETARIAN"))
+        self.assertEqual(wrapped_banner["result"]["data"]["title"], "Skillet Chickpeas")
+
     def test_recipe_import_parses_schema_org_jsonld_without_network_access(self):
         source = json.dumps({
             "@context": "https://schema.org", "@type": "Recipe", "name": "Skillet beans",

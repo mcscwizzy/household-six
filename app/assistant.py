@@ -1,5 +1,7 @@
 """Local assistant jobs, structured results, and explicit household writes."""
 import base64
+import csv
+import io
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
@@ -25,6 +27,8 @@ from app.ollama import Ollama
 
 JOBS = """SELECT id,kind,state,result,version,created_at,payload FROM assistant_jobs
           WHERE household_id=:h AND actor_id=:actor AND expires_at>CURRENT_TIMESTAMP"""
+RECIPE_IMAGE_OCR_MIN_CONFIDENCE = 72.0
+CALENDAR_IMAGE_OCR_MIN_CONFIDENCE = 85.0
 
 
 class StrictOutput(BaseModel):
@@ -162,7 +166,17 @@ def decode_attachment(data):
         if not dimensions or not all(dimensions) or max(dimensions) > 768:
             raise DomainError(422, "Prepare images at 768 pixels or smaller before sending them to Six.")
         if shutil.which("tesseract"):
-            text = extract_file(raw, "png" if png else "jpg")
+            image_kind = data.get("kind")
+            minimum_confidence = {
+                "recipe": RECIPE_IMAGE_OCR_MIN_CONFIDENCE,
+                "calendar": CALENDAR_IMAGE_OCR_MIN_CONFIDENCE,
+            }.get(image_kind)
+            if minimum_confidence is not None:
+                text, confidence = extract_image_ocr(raw, "png" if png else "jpg")
+                if confidence < minimum_confidence:
+                    text = ""
+            else:
+                text = extract_file(raw, "png" if png else "jpg")
             if text:
                 return text, encoded
         return "", encoded
@@ -221,6 +235,45 @@ def extract_file(raw, suffix):
             raise DomainError(422, "The local text extractor could not read that file.") from None
         output.seek(0)
         return output.read(18_000).decode("utf-8", errors="replace")[:6000].strip()
+
+
+def extract_image_ocr(raw, suffix):
+    """Return reconstructed OCR lines and mean word confidence for a small image."""
+    if suffix not in {"png", "jpg"}:
+        raise DomainError(422, "Choose a supported image file.")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / ("input." + suffix)
+        path.write_bytes(raw)
+        command = ["tesseract", str(path), "stdout", "--psm", "6", "tsv"]
+        child_environment = {"PATH": os.environ.get("PATH", os.defpath), "OMP_THREAD_LIMIT": "1"}
+        if os.environ.get("TESSDATA_PREFIX"):
+            child_environment["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
+        try:
+            completed = subprocess.run(command, check=True, timeout=30, env=child_environment,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except (TypeError, OSError, subprocess.SubprocessError):
+            raise DomainError(422, "The local text extractor could not read that file.") from None
+    output = completed.stdout
+    if not isinstance(output, str) or len(output) > 100_000:
+        return "", 0.0
+    lines = {}
+    confidences = []
+    try:
+        for record in csv.DictReader(io.StringIO(output), delimiter="\t"):
+            if int(record.get("level", "0")) != 5:
+                continue
+            word = (record.get("text") or "").strip()
+            confidence = float(record.get("conf", "-1"))
+            if not word or not 0 <= confidence <= 100:
+                continue
+            key = tuple(record.get(field, "") for field in ("page_num", "block_num", "par_num", "line_num"))
+            lines.setdefault(key, []).append(word)
+            confidences.append(confidence)
+    except (TypeError, ValueError, csv.Error):
+        return "", 0.0
+    text = "\n".join(" ".join(words) for words in lines.values()).strip()[:6000]
+    confidence = sum(confidences) / len(confidences) if confidences else 0.0
+    return text, confidence
 
 
 def expire(connection):
@@ -746,6 +799,7 @@ def recipe_from_jsonld(text):
 
 def recipe_from_labeled_text(text):
     title = ""
+    title_candidate = ""
     servings = None
     ingredients = []
     instructions = []
@@ -756,26 +810,35 @@ def recipe_from_labeled_text(text):
         if not line:
             continue
         title_match = re.fullmatch(r"(?:title|recipe)\s*:\s*(.+)", line, re.IGNORECASE)
-        serving_match = re.fullmatch(r"(?:serves|servings|yield)\s*:\s*([0-9]{1,4})(?:\s+servings?)?", line, re.IGNORECASE)
-        tag_match = re.fullmatch(r"(?:tags|category|keywords)\s*:\s*(.*)", line, re.IGNORECASE)
-        heading = re.fullmatch(r"(?:ingredients|instructions|directions|method)\s*:\s*(.*)", line, re.IGNORECASE)
+        serving_match = re.fullmatch(r"(?:serves?|servings?|yield)\s*:?\s*([0-9]{1,4})(?:\s+servings?)?", line, re.IGNORECASE)
+        tag_match = re.fullmatch(r"(?:tags|category|keywords)\s*:?\s*(.*)", line, re.IGNORECASE)
+        heading = re.fullmatch(r"(?:ingredients|instructions|directions|method)\s*:?\s*(.*)", line, re.IGNORECASE)
+        banner = re.fullmatch(r"(?:family\s+)?recipe\s+card(?:\s*[|•·–—-]\s*(.*))?", line, re.IGNORECASE)
         if title_match:
             title, section = title_match.group(1).strip(), ""
         elif serving_match:
+            if not title:
+                title = title_candidate
             servings, section = int(serving_match.group(1)), ""
         elif tag_match:
             tags.extend(part.strip() for part in tag_match.group(1).split(",") if part.strip())
             section = ""
+        elif banner:
+            tags.extend(part.strip().title() for part in re.split(r"\s*[|•·–—-]\s*", banner.group(1) or "") if part.strip())
+            section = ""
         elif heading:
             label = line.split(":", 1)[0].casefold()
+            label = re.split(r"\s+", label, maxsplit=1)[0]
             section = "ingredients" if label == "ingredients" else "instructions"
             inline = heading.group(1).strip()
             if inline:
                 (ingredients if section == "ingredients" else instructions).append(inline)
         elif section:
-            line = re.sub(r"^(?:[-*•]+|[0-9]{1,3}[.)])\s*", "", line).strip()
+            line = re.sub(r"^(?:[-*+•]+|[0-9]{1,3}[.)])\s*", "", line).strip()
             if line:
                 (ingredients if section == "ingredients" else instructions).append(line)
+        elif not title and not servings:
+            title_candidate = line
     if not title or not servings or not 1 <= len(ingredients) <= 20 or not instructions:
         return None
     parsed_ingredients = [parse_recipe_import_ingredient(value) for value in ingredients]
@@ -841,7 +904,7 @@ def deterministic_interpret(kind, text, user, image=None, source_text=None):
     if kind == "chore":
         return deterministic_chore(text, user)
     if kind == "recipe":
-        return deterministic_recipe(text)
+        return deterministic_recipe(source_text or text)
     if kind == "question":
         intent = deterministic_question(text, user)
         if intent:

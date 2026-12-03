@@ -1,6 +1,27 @@
 # AI evaluation
 
-## Current-tree live rerun — December 2, 2026
+## Latest live evaluation and attachment checks — December 3, 2026
+
+The checked-in 112-fixture evaluation ran against the actual local Ollama `qwen3.5:0.8b` service using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-recipe-ocr-20261203/`. Ollama used two CPU equivalents, a 4 GiB memory limit, one concurrent inference, a 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal. This run did not collect resource samples.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 112 / 112 (100%) |
+| Processing path | 105 deterministic, 7 local-model |
+| Requests confirmed or applied by the evaluator | 0 |
+| All-request latency | 1.143 s median, 5.286 s p95 |
+| Deterministic-path latency | 1.138 s median, 1.200 s p95 |
+| Local-model-path latency | 5.313 s median, 18.113 s p95 |
+
+All 22 fixture groups passed. The seven local-model requests were one invalid-date request and six question-topic routes. This measures the checked fixture set and runtime only; the fixtures do not measure image recognition or general model accuracy.
+
+The authenticated live attachment regression passed 1/1 in 87.469 seconds against the actual local model. It used disposable data and covered a scanned note image, a printed synthetic school schedule, a synthetic recipe-card image and a text-bearing PDF. Actual Tesseract runs measured 90.57 mean word confidence for the schedule JPEG and deterministic parsing proposed its three expected dates. A lower-quality schedule PNG measured 77.13, below the 85 calendar threshold, and returns a clarification without event proposals. The recipe-card OCR measured 59.06, below the 72 threshold, so its image falls through to local vision inference; the proposal passed checked title, servings, ingredient and instruction fields. The note image used local inference and the PDF used deterministic local extraction. No attachment proposal was confirmed.
+
+The separate authenticated live proposal/confirmation regression passed 1/1 in 41.004 seconds. It used the actual local model and a disposable database to exercise editable pending proposals, stale-version rejection, idempotent confirmation and application of the confirmed grocery and calendar proposals. The test app was limited to one CPU and 512 MiB; Ollama retained its two-CPU and 4-GiB limits. No resource utilization was measured during these two HTTP tests.
+
+Confidence gates reduce unsafe guesses but do not prove OCR correctness: a high-confidence row may still contain a wrong date, so adults must compare every image-derived date with its source. These checks cover one synthetic schedule and one synthetic recipe card, not real household documents or a real food photograph. General vision/OCR accuracy, malformed live-model output and physical NAS resource behavior remain unevaluated.
+
+## Earlier current-tree live rerun — December 2, 2026
 
 The checked-in 112-fixture suite was rerun against the current application code and actual local Ollama `qwen3.5:0.8b` service, using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report is `artifacts/ai-evaluation/homefront-six-live-20261203-complete.json`; its three batch reports are alongside it. No proposal was confirmed or applied. Cloud fallback was disabled. This rerun did not collect Docker resource samples.
 
@@ -15,7 +36,7 @@ The checked-in 112-fixture suite was rerun against the current application code 
 
 All 112 fixture checks passed. The seven local-model requests were one invalid-date request and six household-question routes; new inventory, maintenance, vehicle and schedule routing plus grocery, calendar, chore, recipe, inventory-addition and maintenance proposals used deterministic application logic. The invalid-date request took 101.295 seconds and ended in the expected `failed` state. This score measures end-to-end behavior on the checked fixtures, not general model accuracy. It does not evaluate printed school schedules, recipe photographs, or OCR quality; the separate attachment findings below remain applicable.
 
-## Current live attachment probes — December 2, 2026
+## Earlier live attachment probes — December 2, 2026
 
 A fresh FastAPI instance used an isolated disposable database and the already-running local Ollama `qwen3.5:0.8b` endpoint. The host has `pdftotext` but no Tesseract, so the school-schedule image correctly produced a deterministic clarification with zero proposed events instead of vision-derived dates. The scanned note and small synthetic recipe-card image reached actual local-model inference; the note contained the expected “library” text, and the recipe proposal passed checks for the title “Skillet Chickpeas,” three servings, chickpeas/olive oil/garlic/spinach/salt, and skillet instructions. The text-bearing PDF used deterministic local extraction and contained the expected text. Measured request times were 28.362 seconds for the note, 56.383 seconds for the recipe photo, 1.114 seconds for schedule clarification and 1.122 seconds for PDF extraction. The updated opt-in authenticated HTTP regression for all four cases passed 1/1 in 85.662 seconds. No proposal was confirmed. This checks one synthetic image of each type; it does not establish general vision, OCR or photo accuracy.
 
