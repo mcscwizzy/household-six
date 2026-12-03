@@ -26,9 +26,9 @@ export function photosView(data, canManage, query = '', album = '', favoritesOnl
         <span class="item-detail">PNG, JPEG or WebP up to 10 MB; MP4 or WebM up to 25 MB. Thumbnails are created on this device; videos play without transcoding.</span></label>
       <button class="primary">Upload media</button></form>
       <form class="card form photo-form" id="photo-preferences-form"><h2>Household slideshow</h2>
-        <label class="field">Slide interval in seconds<input type="number" name="intervalSeconds" min="5" max="300" step="1" value="${preferences.intervalSeconds}" required></label>
+        <label class="field">Slide interval in seconds<input type="number" name="intervalSeconds" min="5" max="300" step="1" value="${h(preferences.intervalSeconds)}" required></label>
         <label class="field">Playback order<select name="playbackOrder"><option value="sequential" ${preferences.playbackOrder === 'sequential' ? 'selected' : ''}>Sequential</option><option value="random" ${preferences.playbackOrder === 'random' ? 'selected' : ''}>Random</option></select></label>
-        <input type="hidden" name="expectedVersion" value="${preferences.version}"><button class="secondary">Save slideshow settings</button></form>` : ''}
+        <input type="hidden" name="expectedVersion" value="${h(preferences.version)}"><button class="secondary">Save slideshow settings</button></form>` : ''}
     <section class="photo-list"><h2>Saved photos</h2>${photos.length ? `<div class="photo-grid">${photos.map(photo => {
       const thumbnailUrl = h(photoMediaPath(photo.id, 'thumbnail'));
       const imageUrl = h(photoMediaPath(photo.id, 'image'));
@@ -38,11 +38,11 @@ export function photosView(data, canManage, query = '', album = '', favoritesOnl
       <div class="photo-caption"><strong>${h(photo.caption || photo.album)}</strong><div class="item-detail">${h(photo.album)} · ${h(photo.originalName)} · ${Math.max(1, Math.ceil(photo.sizeBytes / 1024))} KB</div>
         <div class="actions"><span class="badge">${photo.accessScope === 'adults' ? 'Adults only' : 'Household'}</span>${photo.displayAllowed ? '<span class="badge">Display approved</span>' : ''}${photo.favorite ? '<span class="badge">Favorite</span>' : ''}</div></div>
       ${canManage ? `<details data-panel="photo-edit-${h(photo.id)}"><summary>Edit photo</summary><form class="form photo-form" data-photo-edit="${h(photo.id)}">
-        <input type="hidden" name="expectedVersion" value="${photo.version}"><label class="field">Album<input name="album" maxlength="80" value="${h(photo.album)}" required></label>
+        <input type="hidden" name="expectedVersion" value="${h(photo.version)}"><label class="field">Album<input name="album" maxlength="80" value="${h(photo.album)}" required></label>
         <label class="field">Caption<input name="caption" maxlength="500" value="${h(photo.caption)}"></label><label class="field">Access${scopeSelect(photo.accessScope)}</label>
         <label class="checkbox-field"><input type="checkbox" name="displayAllowed" ${photo.displayAllowed ? 'checked' : ''}> Allow on household display</label>
         <label class="checkbox-field"><input type="checkbox" name="favorite" ${photo.favorite ? 'checked' : ''}> Favorite</label><button class="secondary">Save photo details</button></form>
-        <button class="secondary danger" data-photo-archive="${h(photo.id)}" data-version="${photo.version}">Archive photo</button></details>` : ''}
+        <button class="secondary danger" data-photo-archive="${h(photo.id)}" data-version="${h(photo.version)}">Archive photo</button></details>` : ''}
       </article>`;
     }).join('')}</div>` : '<p class="empty">No photos match these filters.</p>'}</section>`;
 }

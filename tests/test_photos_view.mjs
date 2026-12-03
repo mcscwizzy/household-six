@@ -74,6 +74,13 @@ assert.doesNotMatch(hostileView, /<svg onload=/, 'user text and media URLs never
 assert.match(hostileView, /&lt;svg onload=&quot;window\.__photoXss=1&quot;&gt;&lt;\/svg&gt;/,
   'untrusted photo fields are encoded for both text and quoted attribute contexts');
 
+const hostileVersionView = photosView({
+  photos: [{ ...photo, version: hostileText }],
+  preferences: { intervalSeconds: hostileText, playbackOrder: 'sequential', version: hostileText },
+}, true);
+assert.doesNotMatch(hostileVersionView, /<svg onload=/,
+  'photo versions and slideshow settings are encoded before entering HTML attributes');
+
 const hostileUrls = { ...photo, thumbnailUrl: 'javascript:alert(1)', imageUrl: '//outside.example/track' };
 const safeGalleryUrls = photosView({ photos: [hostileUrls] }, false);
 assert.match(safeGalleryUrls, /src="\/api\/photos\/one\/thumbnail"/,
