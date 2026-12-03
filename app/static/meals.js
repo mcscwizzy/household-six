@@ -61,7 +61,7 @@ export function mealForm(draft, recipes, fallbackDay) {
   </form>`;
 }
 
-export function recipesView(recipes, canEdit, role, query = '', selectedTag = '') {
+export function recipesView(recipes, canEdit, role, query = '', selectedTag = '', displayPreferences = {}) {
   const tags = [...new Set((recipes || []).flatMap(recipe => recipe.tags || []))].sort();
   const search = query.trim().toLocaleLowerCase();
   const cooking = role !== 'display';
@@ -71,19 +71,27 @@ export function recipesView(recipes, canEdit, role, query = '', selectedTag = ''
   return `<div class="recipes-view"><header class="greeting"><h1>Recipes</h1>${canEdit ? '<button class="primary" data-domain-open="recipe">New recipe</button>' : ''}</header>
     <div class="recipe-filters"><label class="field">Search recipes<input id="recipe-search" type="search" maxlength="80" value="${h(query)}" placeholder="Name, ingredient, or tag"></label>
       <label class="field">Tag<select id="recipe-tag"><option value="">All tags</option>${tags.map(tag => `<option value="${h(tag)}" ${tag === selectedTag ? 'selected' : ''}>${h(tag)}</option>`).join('')}</select></label></div>
-    <div class="list" id="recipe-list">${recipes?.length ? recipes.map(recipe => `<details class="card domain-details recipe-card" data-recipe-id="${h(recipe.id)}"
+    <div class="list" id="recipe-list">${recipes?.length ? recipes.map(recipe => {
+      const preference = displayPreferences?.[recipe.id] || {};
+      const preferredServings = Number(preference.servings);
+      const servings = Number.isInteger(preferredServings) && preferredServings >= 1 && preferredServings <= 1000
+        ? preferredServings : recipe.servings;
+      const unitSystem = ['saved', 'us', 'metric'].includes(preference.unitSystem) ? preference.unitSystem : 'saved';
+      return `<details class="card domain-details recipe-card" data-recipe-id="${h(recipe.id)}"
       data-recipe-search="${h([recipe.title, recipe.details, recipe.instructions, ...(recipe.tags || []), ...(recipe.ingredients || []).map(item => item.name)].join(' ').toLocaleLowerCase())}"
       data-recipe-tags="${h(JSON.stringify(recipe.tags || []))}" data-panel="recipe-${h(recipe.id)}" ${visible(recipe) ? '' : 'hidden'}>
       <summary>${h(recipe.title)}${recipe.servings ? ` · ${recipe.servings} servings` : ''}</summary>
       ${recipe.details ? `<p>${h(recipe.details)}</p>` : ''}
       ${recipe.tags?.length ? `<div class="recipe-tags" aria-label="Recipe tags">${recipe.tags.map(tag => `<span class="badge">${h(tag)}</span>`).join('')}</div>` : ''}
       ${recipe.servings ? `<div class="recipe-scale"><label class="field">Scale to servings
-        <input type="number" min="1" max="1000" value="${recipe.servings}" data-recipe-scale="${recipe.servings}">
+        <input type="number" min="1" max="1000" value="${servings}" data-recipe-scale="${recipe.servings}">
       </label><label class="field">Ingredient units<select data-recipe-unit-system aria-label="Ingredient units for ${h(recipe.title)}">
-        <option value="saved">As saved</option><option value="us">US customary</option><option value="metric">Metric</option>
+        <option value="saved" ${unitSystem === 'saved' ? 'selected' : ''}>As saved</option>
+        <option value="us" ${unitSystem === 'us' ? 'selected' : ''}>US customary</option>
+        <option value="metric" ${unitSystem === 'metric' ? 'selected' : ''}>Metric</option>
       </select></label></div><p class="item-detail">Known volume and weight units convert using fixed ratios. Other units stay as saved.</p>
       <ul class="recipe-ingredients">${recipe.ingredients.map(item => `<li>
-        <span data-recipe-ingredient data-base-quantity="${h(item.quantity)}" data-base-unit="${h(item.unit)}">${h(formatRecipeIngredient(item.quantity, item.unit, recipe.servings, recipe.servings))}</span>
+        <span data-recipe-ingredient data-base-quantity="${h(item.quantity)}" data-base-unit="${h(item.unit)}">${h(formatRecipeIngredient(item.quantity, item.unit, servings, recipe.servings, unitSystem))}</span>
         ${h(item.name)}</li>`).join('')}</ul>` : ''}
       ${recipe.instructions ? `<p class="recipe-instructions">${h(recipe.instructions)}</p>` : ''}
       <div class="actions">${role !== 'display' ? `<button class="secondary" data-recipe-favorite="${h(recipe.id)}" aria-pressed="${recipe.favorite ? 'true' : 'false'}"
@@ -100,14 +108,15 @@ export function recipesView(recipes, canEdit, role, query = '', selectedTag = ''
             <button class="secondary" type="button" data-cooking-close>Exit cooking mode</button></div>
           <p class="item-detail" data-cooking-progress role="status">0 of ${steps.length} steps complete</p>
           <h4>Ingredients</h4><ul class="cooking-ingredients">${recipe.ingredients.map(item => `<li><label class="cooking-check-row">
-            <input type="checkbox" data-cooking-ingredient><span><span data-recipe-ingredient data-base-quantity="${h(item.quantity)}" data-base-unit="${h(item.unit)}">${h(formatRecipeIngredient(item.quantity, item.unit, recipe.servings, recipe.servings))}</span>
+            <input type="checkbox" data-cooking-ingredient><span><span data-recipe-ingredient data-base-quantity="${h(item.quantity)}" data-base-unit="${h(item.unit)}">${h(formatRecipeIngredient(item.quantity, item.unit, servings, recipe.servings, unitSystem))}</span>
             ${h(item.name)}</span></label></li>`).join('')}</ul>
           <h4>Instructions</h4>${steps.length ? `<ol class="cooking-steps">${steps.map(step => `<li><label class="cooking-check-row">
             <input type="checkbox" data-cooking-step><span>${h(step)}</span></label></li>`).join('')}</ol>`
             : '<p class="empty">No instructions saved for this recipe.</p>'}
         </section>`;
       })() : ''}
-    </details>`).join('') : ''}</div>
+    </details>`;
+    }).join('') : ''}</div>
     <p class="empty" id="recipe-empty" ${recipes?.length ? 'hidden' : ''}>No recipes saved yet.</p>
     <p class="empty" id="recipe-no-results" hidden>No recipes match those filters.</p></div>`;
 }

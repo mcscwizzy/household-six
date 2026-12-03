@@ -97,6 +97,17 @@ export function budgetView(data) {
         <label class="field">Amount in USD<input name="amount" type="number" inputmode="decimal" min="0.01" max="9999999.99" step="0.01" value="${amount(entry.amountCents)}" required></label>
         <button class="secondary">Save income</button></form></details>
     </article>`).join('') : '<p class="empty">No income recorded for this month.</p>'}`, 'income')}
+    ${panel('Archived budget records', `<p class="item-detail">Archived records for ${h(data?.month || 'this month')}. Restoring keeps the original amount and date and returns it to summaries.</p>
+      ${data?.archivedIncome?.length ? data.archivedIncome.map(entry => `<article class="card domain-row budget-ledger-row">
+        <div class="actions"><strong>${h(entry.source)} · income</strong><span class="badge">${dollars(entry.amountCents)}</span></div>
+        <div class="item-detail">${h(entry.month)}</div>
+        <button class="secondary" type="button" data-budget-income-restore="${h(entry.id)}" data-version="${entry.version}">Restore income</button>
+      </article>`).join('') : ''}
+      ${data?.archivedExpenses?.length ? data.archivedExpenses.map(entry => `<article class="card domain-row budget-ledger-row">
+        <div class="actions"><div><strong>${h(entry.description)} · expense</strong><div class="item-detail">${h(entry.category)} · ${h(entry.date)}</div></div><span class="badge">${dollars(entry.amountCents)}</span></div>
+        <button class="secondary" type="button" data-budget-expense-restore="${h(entry.id)}" data-version="${entry.version}">Restore expense</button>
+      </article>`).join('') : ''}
+      ${data?.archivedIncome?.length || data?.archivedExpenses?.length ? '' : '<p class="empty">No archived income or expenses for this month.</p>'}`, 'archived')}
     ${panel('Bills and upcoming obligations', `${billForm}${data?.bills?.length ? data.bills.map(bill => `<article class="card domain-row">
       <div class="actions"><strong>${h(bill.title)}</strong><span class="badge">${dollars(bill.amountCents)} · ${h(bill.frequency)}</span></div>
       <p class="item-detail">${h(bill.category)} · Due ${h(bill.dueOn)}</p>

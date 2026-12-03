@@ -208,12 +208,69 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(loaded["summary"]["incomeCents"], 0)
         self.assertEqual(loaded["summary"]["expenseCents"], 0)
         self.assertEqual((loaded["income"], loaded["expenses"], loaded["categorySummaries"]), ([], [], []))
+        self.assertEqual((loaded["archivedIncome"][0]["source"], loaded["archivedExpenses"][0]["description"]),
+                         ("Corrected paycheck", "Corrected groceries"))
         report = self.budget.range_report(self.engine, self.actor(), "2026-11", "2026-11")
         self.assertEqual(report["totals"]["incomeCents"], 0)
         self.assertEqual(report["totals"]["expenseCents"], 0)
         csv_text = self.budget.csv_range_export(self.engine, self.actor(), "2026-11", "2026-11")
         self.assertNotIn("Corrected paycheck", csv_text)
         self.assertNotIn("Corrected groceries", csv_text)
+
+    def test_archived_income_and_expenses_can_be_restored_with_version_and_replay_checks(self):
+        income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+            self.mutation(60, month="2026-11", source="Paycheck", amount="1250.05"))[1]
+        expense = self.budget.write(self.engine, self.actor(), "budget.expense.create", None,
+            self.mutation(61, date="2026-11-10", category="Food", description="Groceries", amount="15.99"))[1]
+        self.budget.write(self.engine, self.actor(), "budget.income.archive", income["id"],
+            self.mutation(62, expectedVersion=1))
+        self.budget.write(self.engine, self.actor(), "budget.expense.archive", expense["id"],
+            self.mutation(63, expectedVersion=1))
+
+        restore_income = self.mutation(64, expectedVersion=2)
+        restored_income = self.budget.write(self.engine, self.actor(), "budget.income.restore", income["id"],
+                                            restore_income)
+        self.assertEqual(restored_income[1], {
+            "id": income["id"], "month": "2026-11", "source": "Paycheck",
+            "amountCents": 125005, "version": 3, "active": True,
+        })
+        self.assertEqual(self.budget.write(self.engine, self.actor(), "budget.income.restore", income["id"],
+                                           restore_income)[1], restored_income[1])
+
+        restore_expense = self.mutation(65, expectedVersion=2)
+        restored_expense = self.budget.write(self.engine, self.actor(), "budget.expense.restore", expense["id"],
+                                             restore_expense)
+        self.assertEqual(restored_expense[1], {
+            "id": expense["id"], "date": "2026-11-10", "category": "Food",
+            "description": "Groceries", "amountCents": 1599, "version": 3, "active": True,
+        })
+        self.assertEqual(self.budget.write(self.engine, self.actor(), "budget.expense.restore", expense["id"],
+                                           restore_expense)[1], restored_expense[1])
+        with self.assertRaises(self.budget.DomainError) as duplicate:
+            self.budget.write(self.engine, self.actor(), "budget.income.restore", income["id"],
+                self.mutation(67, expectedVersion=3))
+        self.assertEqual(duplicate.exception.status, 409)
+        with self.assertRaises(self.budget.DomainError) as stale:
+            self.budget.write(self.engine, self.actor(), "budget.expense.restore", expense["id"],
+                self.mutation(66, expectedVersion=2))
+        self.assertEqual(stale.exception.status, 409)
+        self.assertEqual(self.budget.load(self.engine, self.actor(), "2026-11")["summary"], {
+            "incomeCents": 125005, "billCents": 0, "paidBillCents": 0,
+            "expenseCents": 1599, "surplusCents": 123406,
+        })
+
+    def test_budget_restore_stays_adult_only_and_household_scoped(self):
+        income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,
+            self.mutation(68, month="2026-11", source="Paycheck", amount="100.00"))[1]
+        self.budget.write(self.engine, self.actor(), "budget.income.archive", income["id"],
+            self.mutation(69, expectedVersion=1))
+        for actor, expected_status in ((self.actor("child"), 403), (self.actor("display"), 403),
+                                       (self.actor("foreign"), 404)):
+            with self.subTest(actor=actor["id"]), self.assertRaises(self.budget.DomainError) as denied:
+                self.budget.write(self.engine, actor, "budget.income.restore", income["id"],
+                    self.mutation(70, expectedVersion=2))
+            self.assertEqual(denied.exception.status, expected_status)
+        self.assertEqual(self.budget.load(self.engine, self.actor("foreign"), "2026-11")["archivedIncome"], [])
 
     def test_budget_record_changes_enforce_adult_permissions_and_household_scope(self):
         income = self.budget.write(self.engine, self.actor(), "budget.income.record", None,

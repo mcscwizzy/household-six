@@ -53,6 +53,7 @@ let domainDraft = null;
 let domainSaving = false;
 let mealData = null;
 let recipeData = null;
+const recipeDisplayPreferences = new Map();
 let recipeQuery = '';
 let recipeTag = '';
 let mealDate = null;
@@ -175,6 +176,7 @@ function resetPrivateViews() {
   clearTimeout(sixPoll);
   mealData = null;
   recipeData = null;
+  recipeDisplayPreferences.clear();
   recipeQuery = '';
   recipeTag = '';
   mealDate = null;
@@ -338,6 +340,13 @@ function settingsView(){
   const sessionsPanel=ownSessions?`<div class="section-head"><h2>Active sessions</h2></div><div class="list">${sessionsData?.length?sessionsData.map(session=>`<article class="card row"><div class="item-main"><strong>${esc(session.deviceName)}${session.current?' · This device':''}</strong><div class="item-detail">Started ${esc(session.createdAt.slice(0,16))} · Expires ${esc(session.expiresAt.slice(0,10))}</div></div><button class="secondary" data-session-revoke="${esc(session.id)}">Revoke</button></article>`).join(''):'<p class="empty">No active sessions found.</p>'}</div>`:'';
   return `<div class="greeting"><div><div class="eyebrow">Account</div><h1>Settings</h1><div class="subtle">Signed in as ${esc(me.displayName)} (${esc(me.role)}).</div></div></div><div class="card form"><div><strong>${esc(me.household)}</strong><div class="item-detail">Timezone: ${esc(me.timezone)}</div></div><label class="field">Appearance<select id="theme-select"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><details><summary>My profile</summary>${memberProfileForm({id:me.id,display_name:me.displayName,color:me.color,avatar_key:me.avatar||'person'})}</details>${passwordForm}<button class="secondary" data-action="logout">Sign out</button><div class="item-detail">Your local household server holds your account and family data. No analytics or cloud account is used.</div></div>${offlineAccessSettings()}<form id="today-preferences-form" class="card form"><h2>Today dashboard sections</h2><p class="item-detail">Choose which sections appear on Today and arrange them in the order you prefer. This preference is saved to your profile and follows you across devices.</p><fieldset class="form"><legend>Sections, from first to last</legend>${todaySectionControls}</fieldset><div class="actions"><button class="primary">Save sections</button><button class="secondary" type="button" data-restore-today>Restore defaults</button></div></form>${wallSettings}${sessionsPanel}`
 }
+function recipeDisplayPreferencesForMember(memberId) {
+  return Object.fromEntries((recipeData || []).flatMap(recipe => {
+    const preference = recipeDisplayPreferences.get(`${memberId}:${recipe.id}`);
+    return preference ? [[recipe.id, preference]] : [];
+  }));
+}
+
 function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){renderAuth();return}
   if (screen === 'wall') {
     renderedScreen = 'wall';
@@ -367,7 +376,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   :screen==='reward-form'?rewardForm(domainDraft):screen==='meals'?mealView(mealData, canCreateKind('meal'), groceryList):screen==='more'?moreView():screen==='six'?sixView(sixData,members,domainSaving):screen==='members'?memberView():screen==='settings'?settingsView():screen==='shopping'?shoppingView(shoppingData, {
   canEdit: canCreateKind('shopping'), canCreateList: ['owner', 'admin', 'adult'].includes(me.role),
   mode: shoppingMode, editing: editingShoppingItem,
-}):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory'), inventoryHistorySearch):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
+}):screen==='recipes'?recipesView(recipeData, canCreateKind('recipe'), me.role, recipeQuery, recipeTag, recipeDisplayPreferencesForMember(me.id)):screen==='inventory'?inventoryView(inventoryData, inventoryLocation, canCreateKind('inventory'), inventoryHistorySearch):screen==='rewards'?rewardsView(rewardData, me.role, me.id)
   :screen==='inventory-form'?inventoryForm(domainDraft, inventoryLocation)
   :screen==='meal-form'?mealForm(domainDraft, recipeData || [], mealDate || householdDate(me.timezone))
   :screen==='recipe-form'?recipeForm(domainDraft):screen==='announcements'?announcementsView(announcementData,me.role,showExpired,members)
@@ -1383,6 +1392,8 @@ app.addEventListener('click', event => {
     const card = event.target.closest('.recipe-card');
     const panel = card?.querySelector('[data-cooking-panel]');
     if (card && panel) {
+      updateRecipeIngredientDisplay(card);
+      rememberRecipeDisplayPreference(card);
       panel.hidden = false;
       card.classList.add('is-cooking');
       card.closest('.recipes-view')?.classList.add('cooking-open');
@@ -1424,7 +1435,11 @@ app.addEventListener('input', event => {
     recipeQuery = event.target.value;
     applyRecipeFilters();
   }
-  if (event.target.matches('input[data-recipe-scale]')) updateRecipeIngredientDisplay(event.target.closest('.recipe-card'));
+  if (event.target.matches('input[data-recipe-scale]')) {
+    const card = event.target.closest('.recipe-card');
+    updateRecipeIngredientDisplay(card);
+    rememberRecipeDisplayPreference(card);
+  }
 });
 
 function updateRecipeIngredientDisplay(card) {
@@ -1438,9 +1453,20 @@ function updateRecipeIngredientDisplay(card) {
   }
 }
 
+function rememberRecipeDisplayPreference(card) {
+  const recipeId = card?.dataset.recipeId;
+  const servings = Number(card?.querySelector('[data-recipe-scale]')?.value);
+  const unitSystem = card?.querySelector('[data-recipe-unit-system]')?.value;
+  if (!me?.id || !recipeId || !Number.isInteger(servings) || servings < 1 || servings > 1000
+      || !['saved', 'us', 'metric'].includes(unitSystem)) return;
+  recipeDisplayPreferences.set(`${me.id}:${recipeId}`, { servings, unitSystem });
+}
+
 app.addEventListener('change', event => {
   if (event.target.matches('select[data-recipe-unit-system]')) {
-    updateRecipeIngredientDisplay(event.target.closest('.recipe-card'));
+    const card = event.target.closest('.recipe-card');
+    updateRecipeIngredientDisplay(card);
+    rememberRecipeDisplayPreference(card);
   }
   if (event.target.matches('input[data-cooking-step]')) {
     const panel = event.target.closest('[data-cooking-panel]');
@@ -2725,6 +2751,16 @@ app.addEventListener('click', event => {
   if (expense && window.confirm(`Archive ${expense.description}?`)) {
     void saveDomain(`/api/budget/expenses/${encodeURIComponent(expense.id)}`, 'DELETE',
       { expectedVersion: expense.version }, 'Expense record archived.');
+  }
+  const archivedIncome = budgetData?.archivedIncome.find(record => record.id === action.budgetIncomeRestore);
+  if (archivedIncome) {
+    void saveDomain(`/api/budget/income/${encodeURIComponent(archivedIncome.id)}/restore`, 'POST',
+      { expectedVersion: archivedIncome.version }, 'Income record restored.');
+  }
+  const archivedExpense = budgetData?.archivedExpenses.find(record => record.id === action.budgetExpenseRestore);
+  if (archivedExpense) {
+    void saveDomain(`/api/budget/expenses/${encodeURIComponent(archivedExpense.id)}/restore`, 'POST',
+      { expectedVersion: archivedExpense.version }, 'Expense record restored.');
   }
   const target = budgetData?.targets.find(record => record.id === action.budgetTargetArchive);
   if (target && window.confirm(`Archive the ${target.category} target for ${target.month}?`)) {

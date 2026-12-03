@@ -8,17 +8,27 @@ const html = recipesView([{
   ingredients: [{ quantity: 1, unit: 'cup', name: 'broth' },
     { quantity: 2, unit: 'handfuls', name: 'greens' }],
 }], true, 'adult');
+const restoredDisplayHtml = recipesView([{
+  id: 'family-soup', title: 'Family soup', servings: 4, instructions: 'Cook gently.',
+  ingredients: [{ quantity: 1, unit: 'cup', name: 'broth' }],
+}], true, 'adult', '', '', { 'family-soup': { unitSystem: 'metric', servings: 8 } });
 const serviceWorker = readFileSync(new URL('../app/static/sw.js', import.meta.url), 'utf8');
 
 assert.match(html, /Ingredient units/,
   'recipe cards should let a cook choose saved, US, or metric units');
-assert.match(html, /<option value="metric">Metric<\/option>/,
+assert.match(html, /<option value="metric"[^>]*>Metric<\/option>/,
   'recipe cards should expose metric ingredient units');
 assert.match(html, /data-base-unit="cup"/,
   'the original unit should remain available for display-only conversion');
 assert.match(html, /data-base-unit="handfuls"/,
   'unknown ingredient units should remain available without a guessed conversion');
-assert.match(serviceWorker, /household-six-shell-v41/,
+assert.match(restoredDisplayHtml, /<option value="metric" selected>Metric<\/option>/,
+  'a recipe rerender should retain the selected display unit');
+assert.match(restoredDisplayHtml, /value="8" data-recipe-scale="4"/,
+  'a recipe rerender should retain the requested serving scale without changing its base servings');
+assert.equal((restoredDisplayHtml.match(/473\.18 ml/g) || []).length, 2,
+  'both the recipe card and cooking mode should render retained display choices');
+assert.match(serviceWorker, /household-six-shell-v42/,
   'the shell cache version should change when adding a static module');
 assert.match(serviceWorker, /'\/recipe-units\.js'/,
   'the offline shell should precache the recipe units module imported by the app');

@@ -120,6 +120,10 @@ def load(database, user, month=None):
             version,active,created_at AS createdAt FROM budget_income WHERE household_id=:h AND month=:month AND active=1
             ORDER BY created_at DESC,id""",
             h=user["household_id"], month=period).mappings()]
+        archived_income = [dict(record) for record in statement(connection, """SELECT id,month,source,amount_cents AS amountCents,
+            version,active FROM budget_income WHERE household_id=:h AND month=:month AND active=0
+            ORDER BY created_at DESC,id LIMIT 500""",
+            h=user["household_id"], month=period).mappings()]
         bills = [dict(record) for record in statement(connection, """SELECT id,title,category,amount_cents AS amountCents,due_on AS dueOn,
             frequency,version,active FROM budget_bills WHERE household_id=:h AND active=1 ORDER BY due_on,title,id""",
             h=user["household_id"]).mappings()]
@@ -129,6 +133,11 @@ def load(database, user, month=None):
             ORDER BY p.paid_on DESC,p.id""", h=user["household_id"], start=start, end=end).mappings()]
         expenses = [dict(record) for record in statement(connection, """SELECT id,expense_on AS date,category,description,
             amount_cents AS amountCents,version,active FROM budget_expenses WHERE household_id=:h AND active=1
+            AND expense_on>=:start AND expense_on<:end
+            ORDER BY expense_on DESC,created_at DESC,id LIMIT 500""",
+            h=user["household_id"], start=start, end=end).mappings()]
+        archived_expenses = [dict(record) for record in statement(connection, """SELECT id,expense_on AS date,category,description,
+            amount_cents AS amountCents,version,active FROM budget_expenses WHERE household_id=:h AND active=0
             AND expense_on>=:start AND expense_on<:end
             ORDER BY expense_on DESC,created_at DESC,id LIMIT 500""",
             h=user["household_id"], start=start, end=end).mappings()]
@@ -178,8 +187,9 @@ def load(database, user, month=None):
                                         for entry in history]}
                            for category, months in monthly_spending.items()]
         category_trends.sort(key=lambda item: (-item["totalCents"], item["category"].casefold(), item["category"]))
-        return {"month": period, "summary": summary, "income": income, "bills": bills,
-                "billPayments": payments, "expenses": expenses, "targets": targets, "goals": goals,
+        return {"month": period, "summary": summary, "income": income, "archivedIncome": archived_income,
+                "bills": bills, "billPayments": payments, "expenses": expenses,
+                "archivedExpenses": archived_expenses, "targets": targets, "goals": goals,
                 "categorySummaries": category_summaries,
                 "categoryTrends": category_trends,
                 "upcoming": upcoming, "history": history}
@@ -356,9 +366,11 @@ def write(database, user, operation, target, data):
             if operation == "budget.income.record":
                 raise DomainError(404, "This budget operation was not found.")
             record = _income(connection, user, target,
-                             active=not mutation.replay_id and operation != "budget.income.archive")
+                             active=not mutation.replay_id and operation not in {"budget.income.archive", "budget.income.restore"})
             if mutation.replay_id:
                 return 200, _income_json(record), None
+            if operation == "budget.income.restore" and record["active"]:
+                raise DomainError(409, "This income record is already active.")
             version = expected_version(data)
             if version != record["version"]:
                 raise DomainError(409, "This income record changed. Refresh and try again.")
@@ -373,6 +385,10 @@ def write(database, user, operation, target, data):
             elif operation == "budget.income.archive":
                 version += 1
                 statement(connection, "UPDATE budget_income SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            elif operation == "budget.income.restore":
+                version += 1
+                statement(connection, "UPDATE budget_income SET active=1,version=:version WHERE household_id=:h AND id=:id",
                           version=version, h=household, id=target)
             else:
                 raise DomainError(404, "This budget operation was not found.")
@@ -467,9 +483,11 @@ def write(database, user, operation, target, data):
             if operation == "budget.expense.create":
                 raise DomainError(404, "This budget operation was not found.")
             record = _expense(connection, user, target,
-                              active=not mutation.replay_id and operation != "budget.expense.archive")
+                              active=not mutation.replay_id and operation not in {"budget.expense.archive", "budget.expense.restore"})
             if mutation.replay_id:
                 return 200, _expense_json(record), None
+            if operation == "budget.expense.restore" and record["active"]:
+                raise DomainError(409, "This expense record is already active.")
             version = expected_version(data)
             if version != record["version"]:
                 raise DomainError(409, "This expense record changed. Refresh and try again.")
@@ -485,6 +503,10 @@ def write(database, user, operation, target, data):
             elif operation == "budget.expense.archive":
                 version += 1
                 statement(connection, "UPDATE budget_expenses SET active=0,version=:version WHERE household_id=:h AND id=:id",
+                          version=version, h=household, id=target)
+            elif operation == "budget.expense.restore":
+                version += 1
+                statement(connection, "UPDATE budget_expenses SET active=1,version=:version WHERE household_id=:h AND id=:id",
                           version=version, h=household, id=target)
             else:
                 raise DomainError(404, "This budget operation was not found.")
