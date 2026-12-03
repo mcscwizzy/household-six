@@ -371,6 +371,7 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
   let content=screen==='today'?dashboardView(dashboardData, me.household, canCreateKind('task'),
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'), {
       enabled: calendarSubscriptionsEnabled, subscriptions: calendarSubscriptionData?.subscriptions || [],
+      icsEnabled: calendarSubscriptionData?.icsEnabled, caldavEnabled: calendarSubscriptionData?.caldavEnabled,
       saving: calendarSubscriptionSaving, busyId: calendarSubscriptionBusy,
     })
   :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving, {historySearch:choreHistorySearch,members})
@@ -983,9 +984,9 @@ async function changeCalendarSubscription(action, subscriptionId = '', fields = 
     if (response.status === 401) return expireLocalSession();
     const data = response.status === 204 ? null : await response.json();
     if (!response.ok) throw Error(data?.error || 'Calendar subscription could not be changed.');
-    message = action === 'create' ? 'Read-only calendar feed added.'
-      : action === 'delete' ? 'Calendar feed removed.'
-        : data?.status === 'error' ? 'Feed sync needs attention.' : 'Calendar feed synchronized.';
+    message = action === 'create' ? 'Read-only calendar source added.'
+      : action === 'delete' ? 'Calendar source removed.'
+        : data?.status === 'error' ? 'Calendar source sync needs attention.' : 'Calendar source synchronized.';
     error = '';
     await loadData();
   } catch (err) {
@@ -1136,9 +1137,14 @@ app.addEventListener('submit', async event => {
   if (form.id === 'calendar-subscription-form') {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(form));
-    void changeCalendarSubscription('create', '', {
-      name: String(fields.name || ''), url: String(fields.url || ''), calendarId: String(fields.calendarId || ''),
-    });
+    const source = String(fields.sourceType || 'ics');
+    const payload = { sourceType: source, name: String(fields.name || ''),
+      url: String(fields.url || ''), calendarId: String(fields.calendarId || '') };
+    if (source === 'caldav') {
+      payload.username = String(fields.username || '');
+      payload.appPassword = String(fields.appPassword || '');
+    }
+    void changeCalendarSubscription('create', '', payload);
     return;
   }
   if (form.id === 'calendar-import') {
@@ -3024,6 +3030,22 @@ app.addEventListener('submit', event => {
   }
 });
 app.addEventListener('change', event => {
+  if (event.target.name === 'sourceType' && event.target.closest('#calendar-subscription-form')) {
+    const form = event.target.closest('#calendar-subscription-form');
+    const credentials = form.querySelector('[data-caldav-credentials]');
+    if (credentials) {
+      const enabled = event.target.value === 'caldav';
+      credentials.hidden = !enabled;
+      const username = credentials.querySelector('[name=username]');
+      const password = credentials.querySelector('[name=appPassword]');
+      if (username) username.required = enabled;
+      if (password) password.required = enabled;
+      if (!enabled) {
+        if (username) username.value = '';
+        if (password) password.value = '';
+      }
+    }
+  }
   if (event.target.name === 'category' && event.target.closest('.document-form') && event.target.value === 'medical') {
     const scope = event.target.closest('.document-form').querySelector('[name=accessScope]');
     if (scope) scope.value = 'adults';

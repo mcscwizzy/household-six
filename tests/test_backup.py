@@ -40,11 +40,14 @@ class BackupRestoreTest(unittest.TestCase):
                      HOUSEHOLD_TIMEZONE="America/Chicago",AI_ENABLED="false",MCP_ENABLED="true",
                      MCP_HTTP_ENABLED="true",MCP_HTTP_ALLOWED_HOSTS="householdsix.home.arpa:8443",
                      MCP_HTTP_ALLOWED_ORIGINS="https://householdsix.home.arpa:8443",
-                     MCP_HTTP_REQUESTS_PER_MINUTE="120",HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
+                     MCP_HTTP_REQUESTS_PER_MINUTE="120",CALENDAR_ICS_SUBSCRIPTIONS_ENABLED="true",
+                     CALENDAR_CALDAV_ENABLED="true",CALDAV_CREDENTIALS_KEY="61"*32,
+                     HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
             command = (
                 "from app.server import migrate,connect;migrate();c=connect();"
                 "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
                 "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
+                "c.execute(\"INSERT INTO calendar_subscriptions(id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,next_sync_at,created_by) VALUES('caldav-source','home','home:family','Family CalDAV','https://calendar.example/dav/family/','caldav',X'00112233445566778899aabbccddeeff','2026-12-04T12:00:00Z','owner')\");"
                 f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
                 f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('photo','home','Family','Trip','household',1,'photo.png',{photo_key!r},{thumb_key!r},'image/png',{len(photo_content)},{hashlib.sha256(photo_content).hexdigest()!r},{len(thumb_content)},{hashlib.sha256(thumb_content).hexdigest()!r},'owner')\");"
                 f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('clip','home','Family','Birthday','household',1,'clip.mp4',{video_key!r},{video_thumb_key!r},'video/mp4',{len(video_content)},{hashlib.sha256(video_content).hexdigest()!r},{len(video_thumb)},{hashlib.sha256(video_thumb).hexdigest()!r},'owner')\");"
@@ -61,6 +64,8 @@ class BackupRestoreTest(unittest.TestCase):
                 self.assertEqual(con.execute("SELECT title FROM documents WHERE id='doc'").fetchone()[0], "Proof")
                 self.assertEqual(con.execute("SELECT album FROM photos WHERE id='photo'").fetchone()[0], "Family")
                 self.assertEqual(con.execute("SELECT content_type FROM photos WHERE id='clip'").fetchone()[0], "video/mp4")
+                self.assertEqual(con.execute("SELECT source_type,credentials_ciphertext FROM calendar_subscriptions WHERE id='caldav-source'").fetchone(),
+                                 ("caldav", bytes.fromhex("00112233445566778899aabbccddeeff")))
             self.assertEqual((restored/"documents"/storage_key).read_bytes(), content)
             self.assertEqual((restored/"photos"/photo_key).read_bytes(), photo_content)
             self.assertEqual((restored/"photos"/thumb_key).read_bytes(), thumb_content)
@@ -72,6 +77,9 @@ class BackupRestoreTest(unittest.TestCase):
             self.assertEqual(config["environment"]["MCP_HTTP_ALLOWED_HOSTS"], "householdsix.home.arpa:8443")
             self.assertEqual(config["environment"]["MCP_HTTP_ALLOWED_ORIGINS"], "https://householdsix.home.arpa:8443")
             self.assertEqual(config["environment"]["MCP_HTTP_REQUESTS_PER_MINUTE"], "120")
+            self.assertEqual(config["environment"]["CALENDAR_ICS_SUBSCRIPTIONS_ENABLED"], "true")
+            self.assertEqual(config["environment"]["CALENDAR_CALDAV_ENABLED"], "true")
+            self.assertNotIn("CALDAV_CREDENTIALS_KEY", config["environment"])
             self.assertNotIn("HOUSEHOLD_SECRET_FOR_TEST", config["environment"])
             self.assertNotEqual((restored/"documents"/storage_key).stat().st_mode & 0o777, 0o644)
             self.assertNotEqual((restored/"photos"/photo_key).stat().st_mode & 0o777, 0o644)

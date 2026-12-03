@@ -25,6 +25,7 @@ photo_key = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|webp|mp4|webm)$")
 config_keys = {"APP_URL", "APP_PORT", "HOST_PORT", "BIND_ADDRESS", "HOUSEHOLD_TIMEZONE", "SESSION_DAYS",
                "AI_ENABLED", "AI_MODEL", "AI_KEEP_ALIVE", "MCP_ENABLED", "MCP_HTTP_ENABLED",
                "MCP_HTTP_ALLOWED_HOSTS", "MCP_HTTP_ALLOWED_ORIGINS", "MCP_HTTP_REQUESTS_PER_MINUTE",
+               "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED", "CALENDAR_CALDAV_ENABLED", "CALENDAR_ICS_POLL_SECONDS",
                "PHOTOS_DIR"}
 if not archive.is_file() or not tarfile.is_tarfile(archive):
     raise SystemExit("Backup archive was not found or is not a tar archive")

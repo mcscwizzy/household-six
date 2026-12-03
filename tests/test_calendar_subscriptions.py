@@ -6,11 +6,15 @@ import time
 from unittest.mock import patch
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+import base64
+import inspect
+import os
 import uuid
 
 from app import database
+import app.calendar_subscriptions as calendar_subscriptions
 from app.calendar_subscriptions import (MAX_FEED_BYTES, _ACTIVE_FETCH, FeedFetchError, FeedResponse, create_subscription,
-                                        delete_subscription, fetch_feed, get_subscription_for_household,
+                                        decrypt_caldav_credentials, delete_subscription, fetch_feed, get_subscription_for_household,
                                         load_subscriptions, start_worker, sync_due, sync_subscription,
                                         validate_feed_url)
 from app.mutations import DomainError
@@ -47,6 +51,11 @@ class FakeConnection:
         self.closed = True
 
 
+class FakeCalDAVConnection(FakeConnection):
+    def request(self, method, target, body=None, headers=None):
+        self.request_args = (method, target, body, headers)
+
+
 class CalendarSubscriptionTransportTest(unittest.TestCase):
     def wait_for_fetch_slot(self):
         self.assertTrue(_ACTIVE_FETCH.acquire(timeout=0.2), "abandoned fetch should release its bounded slot")
@@ -54,6 +63,68 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
 
     def resolve(self, *addresses):
         return lambda _host: addresses
+
+    def test_caldav_report_uses_pinned_basic_auth_and_extracts_calendar_data(self):
+        ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+               "UID:one@example.test\r\nDTSTART;VALUE=DATE:20270309\r\n"
+               "SUMMARY:School concert\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        xml = ("<?xml version='1.0'?><d:multistatus xmlns:d='DAV:' "
+               "xmlns:c='urn:ietf:params:xml:ns:caldav'><d:response><d:propstat><d:prop>"
+               f"<c:calendar-data>{ics}</c:calendar-data>"
+               "</d:prop></d:propstat></d:response></d:multistatus>").encode()
+        connection = FakeCalDAVConnection(FakeResponse(status=207, body=xml))
+
+        fetcher = getattr(calendar_subscriptions, "fetch_caldav_feed", None)
+        self.assertTrue(callable(fetcher), "read-only CalDAV transport is not implemented")
+        result = fetcher(
+            "https://calendar.example/dav/family/", "family@example.test", "app-password",
+            resolver=self.resolve("8.8.4.4"),
+            connection_factory=lambda *_args: connection,
+        )
+
+        self.assertEqual(result.status, 200)
+        self.assertIn(b"UID:one@example.test", result.body)
+        self.assertIn(b"DTSTART;VALUE=DATE:20270309", result.body)
+        self.assertIn(b"SUMMARY:School concert", result.body)
+        method, target, body, headers = connection.request_args
+        self.assertEqual((method, target), ("REPORT", "/dav/family/"))
+        self.assertEqual(headers["Authorization"], "Basic " + base64.b64encode(
+            b"family@example.test:app-password").decode("ascii"))
+        self.assertEqual(headers["Depth"], "1")
+        self.assertIn(b"calendar-query", body)
+        self.assertTrue(connection.closed)
+
+    def test_caldav_rejects_redirects_and_xml_entity_declarations(self):
+        redirect = FakeCalDAVConnection(FakeResponse(status=302, headers={
+            "location": "https://other.example/dav/collection/",
+        }))
+        with self.assertRaises(FeedFetchError) as rejected_redirect:
+            calendar_subscriptions.fetch_caldav_feed(
+                "https://calendar.example/dav/family/", "member@example.test", "secret",
+                resolver=self.resolve("8.8.4.4"), connection_factory=lambda *_args: redirect)
+        self.assertEqual(rejected_redirect.exception.code, "redirect")
+        self.assertTrue(redirect.closed)
+
+        with self.assertRaises(FeedFetchError) as rejected_xml:
+            calendar_subscriptions._caldav_ics(
+                b'<!DOCTYPE x [<!ENTITY secret SYSTEM "file:///etc/passwd">]>'
+                b'<d:multistatus xmlns:d="DAV:"/>')
+        self.assertEqual(rejected_xml.exception.code, "invalid_response")
+
+    def test_caldav_credentials_are_encrypted_and_bound_to_the_household(self):
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            encrypt = getattr(calendar_subscriptions, "encrypt_caldav_credentials", None)
+            decrypt = getattr(calendar_subscriptions, "decrypt_caldav_credentials", None)
+            self.assertTrue(callable(encrypt), "CalDAV credential encryption is not implemented")
+            self.assertTrue(callable(decrypt), "CalDAV credential decryption is not implemented")
+            ciphertext = encrypt("subscription-one", "household-one", "family@example.test", "app-password")
+            self.assertIsInstance(ciphertext, bytes)
+            self.assertNotIn(b"family@example.test", ciphertext)
+            self.assertNotIn(b"app-password", ciphertext)
+            self.assertEqual(decrypt(ciphertext, "subscription-one", "household-one"),
+                             ("family@example.test", "app-password"))
+            with self.assertRaises(DomainError):
+                decrypt(ciphertext, "subscription-one", "household-two")
 
     def test_public_https_url_is_normalized_and_request_target_keeps_query(self):
         self.assertEqual(validate_feed_url(
@@ -192,11 +263,15 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "too_large")
         self.assertNotIn("x" * 100, str(caught.exception))
 
-    def test_migration_043_adds_household_scoped_subscription_and_event_mapping(self):
+    def test_migration_046_adds_caldav_fields_without_changing_subscription_scope(self):
+        from alembic import command, config
+
         with tempfile.TemporaryDirectory(prefix="household-six-calendar-subscriptions-") as temp:
             path = Path(temp) / "household.sqlite3"
             database.migrate(path)
             engine = database.engine(path)
+            settings = config.Config()
+            settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
             with engine.connect() as connection:
                 tables = {row[0] for row in connection.exec_driver_sql(
                     "SELECT name FROM sqlite_master WHERE type='table'").all()}
@@ -207,10 +282,50 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 mapping_columns = {row[1] for row in connection.exec_driver_sql(
                     "PRAGMA table_info(calendar_subscription_events)").all()}
             self.assertTrue({"calendar_subscriptions", "calendar_subscription_events"} <= tables)
-            self.assertIn(43, versions)
+            self.assertIn(46, versions)
             self.assertTrue({"household_id", "calendar_id", "source_url", "status", "failure_count", "next_sync_at"}
                             <= subscription_columns)
+            self.assertTrue({"source_type", "credentials_ciphertext"} <= subscription_columns)
             self.assertTrue({"subscription_id", "external_uid", "recurrence_id", "event_id"} <= mapping_columns)
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.downgrade(settings, "045_budget_record_management")
+                connection.commit()
+            with engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "INSERT INTO households(id,name,timezone) VALUES('preserved-home','Preserved home','UTC')")
+                connection.exec_driver_sql("""INSERT INTO users
+                    (id,household_id,username,password_hash,display_name,role)
+                    VALUES('preserved-owner','preserved-home','preserved','hash','Owner','owner')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                    (id,household_id,calendar_id,name,source_url,status,etag,last_modified,last_sync_at,
+                     next_sync_at,failure_count,created_by,created_at,updated_at)
+                    VALUES('preserved-feed','preserved-home','preserved-home:family','Legacy school',
+                     'https://calendar.example/feed.ics?private=secret','synced','etag-1','modified-1',
+                     '2026-12-02T12:00:00Z','2026-12-03T12:00:00Z',2,'preserved-owner',
+                     '2026-12-01T10:00:00Z','2026-12-02T12:00:00Z')""")
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "head")
+                connection.commit()
+            with engine.connect() as connection:
+                preserved = connection.exec_driver_sql("""SELECT id,household_id,calendar_id,name,source_url,
+                    status,etag,last_modified,last_sync_at,next_sync_at,failure_count,created_by,created_at,
+                    updated_at,source_type,credentials_ciphertext FROM calendar_subscriptions
+                    WHERE id='preserved-feed'""").mappings().one()
+                version = connection.exec_driver_sql("SELECT max(version) FROM schema_migrations").scalar_one()
+                event_trigger = connection.exec_driver_sql("""SELECT sql FROM sqlite_master
+                    WHERE type='trigger' AND name='calendar_subscription_event_insert'""").scalar_one_or_none()
+            self.assertEqual(tuple(preserved.values()), (
+                "preserved-feed", "preserved-home", "preserved-home:family", "Legacy school",
+                "https://calendar.example/feed.ics?private=secret", "synced", "etag-1", "modified-1",
+                "2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", 2, "preserved-owner",
+                "2026-12-01T10:00:00Z", "2026-12-02T12:00:00Z", "ics", None,
+            ))
+            self.assertEqual(version, 46)
+            self.assertIn("calendar_subscriptions", event_trigger)
             database.engine.cache_clear()
 
 
@@ -299,6 +414,80 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
         self.assertEqual(replayed["id"], entity)
         self.assertIsNone(replay_id)
         self.assertNotIn("source_url", load_subscriptions(self.engine, self.actor())["subscriptions"][0])
+
+    def test_create_caldav_subscription_encrypts_credentials_and_scopes_them(self):
+        data = {"name": "iCloud Family", "sourceType": "caldav",
+                "url": "https://caldav.example/dav/family/", "username": "family@example.test",
+                "appPassword": "secret-app-password", "calendarId": self.feed_calendar(),
+                "mutationId": str(uuid.uuid4())}
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            status, saved, entity = create_subscription(self.engine, self.actor(), data,
+                                                        resolver=lambda _host: ["8.8.8.8"])
+            self.assertEqual(status, 201)
+            self.assertEqual(saved["sourceType"], "caldav")
+            self.assertNotIn("username", saved)
+            self.assertNotIn("password", repr(saved))
+            with self.engine.connect() as connection:
+                record = connection.exec_driver_sql(
+                    "SELECT source_type,credentials_ciphertext FROM calendar_subscriptions WHERE id=?", (entity,)
+                ).mappings().one()
+            self.assertEqual(record["source_type"], "caldav")
+            self.assertNotIn(b"secret-app-password", record["credentials_ciphertext"])
+            self.assertEqual(decrypt_caldav_credentials(record["credentials_ciphertext"], entity, "home"),
+                             ("family@example.test", "secret-app-password"))
+            with self.assertRaises(DomainError):
+                decrypt_caldav_credentials(record["credentials_ciphertext"], entity, "other")
+
+    def test_caldav_sync_uses_decrypted_household_credentials_and_keeps_events_read_only(self):
+        data = {"name": "iCloud Family", "sourceType": "caldav",
+                "url": "https://caldav.example/dav/family/", "username": "family@example.test",
+                "appPassword": "secret-app-password", "calendarId": self.feed_calendar(),
+                "mutationId": str(uuid.uuid4())}
+        raw = self.ics(self.event("icloud-1", "Family dinner"))
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            _status, saved, _entity = create_subscription(
+                self.engine, self.actor(), data, resolver=lambda _host: ["8.8.8.8"])
+            with patch.object(calendar_subscriptions, "fetch_caldav_feed",
+                              return_value=FeedResponse(200, raw.encode(), None, None)) as fetcher:
+                result = sync_subscription(
+                    self.engine, saved["id"], household_id="home",
+                    fetcher=lambda *_args: FeedResponse(500, b"", None, None),
+                    now=datetime(2026, 12, 3, 15, tzinfo=timezone.utc))
+
+        fetcher.assert_called_once_with(data["url"], "family@example.test", "secret-app-password")
+        self.assertEqual(result["status"], "synced")
+        events = self.calendar.load(self.engine, self.actor(), "2026-12-03", "2026-12-04")["events"]
+        event = next(item for item in events if item["title"] == "Family dinner")
+        self.assertTrue(event["readOnly"])
+
+    def test_scheduler_respects_enabled_provider_sources(self):
+        if "allowed_sources" not in inspect.signature(sync_due).parameters:
+            self.fail("calendar scheduler does not filter disabled provider sources")
+        _, ics_feed, _ = self.create_feed("Public feed")
+        data = {"name": "iCloud Family", "sourceType": "caldav",
+                "url": "https://caldav.example/dav/family/", "username": "family@example.test",
+                "appPassword": "secret-app-password", "calendarId": self.feed_calendar(),
+                "mutationId": str(uuid.uuid4())}
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            _status, caldav_feed, _entity = create_subscription(
+                self.engine, self.actor(), data, resolver=lambda _host: ["8.8.8.8"])
+            moment = datetime.now(timezone.utc) + timedelta(minutes=1)
+            raw = self.ics(self.event("caldav-due", "iCloud reminder"))
+            from unittest.mock import Mock
+            ics_fetcher = Mock(return_value=FeedResponse(200, self.ics().encode(), None, None))
+            with patch.object(calendar_subscriptions, "fetch_caldav_feed",
+                              return_value=FeedResponse(200, raw.encode(), None, None)) as caldav_fetcher:
+                result = sync_due(self.engine, now=moment, max_jobs=2,
+                                  fetcher=ics_fetcher, allowed_sources={"caldav"})
+
+        ics_fetcher.assert_not_called()
+        caldav_fetcher.assert_called_once_with(data["url"], data["username"], data["appPassword"])
+        self.assertEqual([item["id"] for item in result], [caldav_feed["id"]])
+        with self.engine.connect() as connection:
+            public_status = connection.exec_driver_sql(
+                "SELECT status FROM calendar_subscriptions WHERE id=?", (ics_feed["id"],)
+            ).scalar_one()
+        self.assertEqual(public_status, "pending")
 
     def test_sync_deduplicates_and_updates_changed_content_without_changing_event_id(self):
         _, feed, _ = self.create_feed()

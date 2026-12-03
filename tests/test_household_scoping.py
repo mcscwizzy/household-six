@@ -24,7 +24,7 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/assistant.py", "DELETE FROM assistant_jobs WHERE expires_at<=CURRENT_TIMESTAMP"),
     ("app/assistant.py", "SELECT COUNT(*) AS count FROM assistant_jobs WHERE state IN ('queued','running')"),
     ("app/assistant.py", "UPDATE assistant_jobs SET state=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END, payload=CASE WHEN attempts<2 THEN payload ELSE NULL END,version=version+1 WHERE state='running'"),
-    ("app/calendar_subscriptions.py", "SELECT id,household_id FROM calendar_subscriptions WHERE archived_at IS NULL AND next_sync_at<=:now ORDER BY next_sync_at,id LIMIT :limit"),
+    ("app/calendar_subscriptions.py", "SELECT id,household_id FROM calendar_subscriptions WHERE archived_at IS NULL AND next_sync_at<=:now AND ((:allow_ics=1 AND source_type='ics') OR (:allow_caldav=1 AND source_type='caldav')) ORDER BY next_sync_at,id LIMIT :limit"),
     ("app/notifications.py", "SELECT r.*,h.timezone household_timezone FROM scheduled_reminders r JOIN households h ON h.id=r.household_id WHERE r.state='active' AND COALESCE(r.retry_at,r.due_at)<=:now ORDER BY COALESCE(r.retry_at,r.due_at),r.id LIMIT :limit"),
     ("app/budget.py", "SELECT b.*,b.created_by actor_id,h.timezone FROM budget_bills b JOIN households h ON h.id=b.household_id WHERE b.active=1 ORDER BY b.household_id,b.id"),
     ("app/devotional.py", "SELECT p.*,h.timezone FROM reading_plans p JOIN households h ON h.id=p.household_id WHERE p.archived_at IS NULL AND p.reminder_time IS NOT NULL ORDER BY p.household_id,p.id"),

@@ -1,6 +1,7 @@
 """Bounded, read-only HTTPS transport for household iCalendar subscriptions."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import base64
 import http.client
 import ipaddress
 import json
@@ -10,6 +11,7 @@ import socket
 import ssl
 import threading
 import uuid
+import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -22,6 +24,8 @@ MAX_URL_LENGTH = 2048
 MAX_VALIDATOR_LENGTH = 512
 SYNC_INTERVAL = timedelta(hours=6)
 MAX_FAILURE_COUNT = 12
+CALDAV_NAMESPACE = "urn:ietf:params:xml:ns:caldav"
+DAV_NAMESPACE = "DAV:"
 RETRY_DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
 _ACTIVE_FETCH = threading.BoundedSemaphore(1)
 _SYNC_LOCK = threading.Lock()
@@ -151,6 +155,208 @@ def _safe_validator(value):
             or any(ord(character) < 0x20 or ord(character) > 0x7e for character in value)):
         raise FeedFetchError("invalid_response")
     return value
+
+
+def _caldav_key():
+    encoded = os.environ.get("CALDAV_CREDENTIALS_KEY", "")
+    try:
+        key = bytes.fromhex(encoded)
+    except (TypeError, ValueError):
+        key = b""
+    if len(key) != 32:
+        raise DomainError(503, "CalDAV credentials are not configured.")
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
+    except ImportError:
+        raise DomainError(503, "CalDAV credentials are not configured.") from None
+    return key
+
+
+def _credential_aad(subscription_id, household_id):
+    if (not isinstance(subscription_id, str) or not subscription_id
+            or not isinstance(household_id, str) or not household_id):
+        raise DomainError(503, "CalDAV credentials are unavailable.")
+    return f"household-six:caldav:v1:{household_id}:{subscription_id}".encode("utf-8")
+
+
+def encrypt_caldav_credentials(subscription_id, household_id, username, password):
+    """Encrypt provider credentials with household and connection bound as AEAD data."""
+    if (not isinstance(username, str) or not 1 <= len(username) <= 320 or ":" in username
+            or not isinstance(password, str) or not 1 <= len(password) <= 512
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in username + password)):
+        raise DomainError(422, "Check the calendar account credentials and try again.")
+    key = _caldav_key()
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    plaintext = json.dumps({"username": username, "password": password},
+                           ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, _credential_aad(subscription_id, household_id))
+    return nonce + ciphertext
+
+
+def decrypt_caldav_credentials(ciphertext, subscription_id, household_id):
+    """Decrypt only for the exact household and subscription that stored the secret."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        key = _caldav_key()
+        if not isinstance(ciphertext, bytes) or len(ciphertext) < 29:
+            raise ValueError
+        plaintext = AESGCM(key).decrypt(ciphertext[:12], ciphertext[12:],
+                                        _credential_aad(subscription_id, household_id))
+        value = json.loads(plaintext.decode("utf-8"))
+        if (not isinstance(value, dict) or set(value) != {"username", "password"}
+                or not isinstance(value["username"], str) or not isinstance(value["password"], str)):
+            raise ValueError
+        return value["username"], value["password"]
+    except DomainError:
+        raise
+    except Exception:
+        raise DomainError(503, "CalDAV credentials are unavailable.") from None
+
+
+def _caldav_ics(body):
+    if not isinstance(body, bytes) or not body or len(body) > MAX_FEED_BYTES:
+        raise FeedFetchError("invalid_response")
+    upper = body.upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+        raise FeedFetchError("invalid_response")
+    try:
+        root = ET.fromstring(body)
+        if root.tag != f"{{{DAV_NAMESPACE}}}multistatus":
+            raise ValueError
+        calendar_data = [node.text for node in root.iter(f"{{{CALDAV_NAMESPACE}}}calendar-data")
+                         if node.text and node.text.strip()]
+        if not calendar_data:
+            return b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
+        from icalendar import Calendar
+        aggregate = Calendar()
+        aggregate.add("prodid", "-//Household Six//CalDAV read-only//EN")
+        aggregate.add("version", "2.0")
+        seen_timezones = set()
+        event_count = 0
+        for data in calendar_data:
+            parsed = Calendar.from_ical(data)
+            if not isinstance(parsed, Calendar):
+                raise ValueError
+            for component in parsed.subcomponents:
+                if component.name == "VTIMEZONE":
+                    timezone_id = str(component.get("TZID", ""))
+                    if timezone_id and timezone_id not in seen_timezones:
+                        aggregate.add_component(component)
+                        seen_timezones.add(timezone_id)
+                elif component.name == "VEVENT":
+                    event_count += 1
+                    if event_count > 5000:
+                        raise FeedFetchError("too_large")
+                    aggregate.add_component(component)
+        normalized = aggregate.to_ical()
+        if not isinstance(normalized, bytes) or len(normalized) > MAX_FEED_BYTES:
+            raise FeedFetchError("too_large")
+        return normalized
+    except FeedFetchError:
+        raise
+    except Exception:
+        raise FeedFetchError("invalid_response") from None
+
+
+def _caldav_report_body():
+    return (b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+            b'<D:prop><D:getetag/><C:calendar-data/></D:prop>'
+            b'<C:filter><C:comp-filter name="VCALENDAR">'
+            b'<C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>'
+            b'</C:calendar-query>')
+
+
+def _fetch_caldav(url, username, password, *, resolver, connection_factory, timeout,
+                  cancelled, connection_state, connection_lock):
+    host, address, target = validate_feed_url(url, resolver=resolver)
+    if (not isinstance(username, str) or not isinstance(password, str)
+            or ":" in username
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in username + password)):
+        raise FeedFetchError("invalid_response")
+    if cancelled.is_set():
+        raise FeedFetchError("network_error")
+    token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    headers = {"Accept": "application/xml", "Accept-Encoding": "identity",
+               "Authorization": "Basic " + token, "Content-Type": "application/xml; charset=utf-8",
+               "Depth": "1", "User-Agent": "HouseholdSix-Calendar/1.0"}
+    factory = connection_factory or _PinnedHTTPSConnection
+    connection = None
+    try:
+        connection = factory(host, address, timeout, ssl.create_default_context())
+        with connection_lock:
+            connection_state["connection"] = connection
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
+        connection.request("REPORT", target, body=_caldav_report_body(), headers=headers)
+        response = connection.getresponse()
+        status = int(response.status)
+        if 300 <= status < 400:
+            raise FeedFetchError("redirect")
+        if status != 207:
+            raise FeedFetchError("invalid_status")
+        encoding = response.getheader("Content-Encoding")
+        if encoding and encoding.strip().lower() not in {"", "identity"}:
+            raise FeedFetchError("invalid_response")
+        length = response.getheader("Content-Length")
+        if length is not None:
+            if not length.isascii() or not length.isdecimal():
+                raise FeedFetchError("invalid_response")
+            if int(length) > MAX_FEED_BYTES:
+                raise FeedFetchError("too_large")
+        body = response.read(MAX_FEED_BYTES + 1)
+        if not isinstance(body, bytes) or len(body) > MAX_FEED_BYTES:
+            raise FeedFetchError("too_large" if isinstance(body, bytes) else "invalid_response")
+        return FeedResponse(200, _caldav_ics(body), None, None)
+    except FeedFetchError:
+        raise
+    except (OSError, TimeoutError, ssl.SSLError, http.client.HTTPException, ValueError):
+        raise FeedFetchError("network_error") from None
+    except Exception:
+        raise FeedFetchError("network_error") from None
+    finally:
+        if connection is not None:
+            _abort_connection(connection)
+
+
+def fetch_caldav_feed(url, username, password, *, resolver=_system_resolver, connection_factory=None):
+    """Execute one pinned, bounded, read-only CalDAV calendar-query REPORT."""
+    if not _ACTIVE_FETCH.acquire(blocking=False):
+        raise FeedFetchError("network_error")
+    completion = queue.Queue(maxsize=1)
+    cancelled = threading.Event()
+    connection_state = {"connection": None}
+    connection_lock = threading.Lock()
+
+    def run_fetch():
+        outcome = None
+        try:
+            outcome = (True, _fetch_caldav(
+                url, username, password, resolver=resolver, connection_factory=connection_factory,
+                timeout=FETCH_TIMEOUT_SECONDS, cancelled=cancelled,
+                connection_state=connection_state, connection_lock=connection_lock))
+        except FeedFetchError as error:
+            outcome = (False, error)
+        except Exception:
+            outcome = (False, FeedFetchError("network_error"))
+        finally:
+            completion.put_nowait(outcome or (False, FeedFetchError("network_error")))
+            _ACTIVE_FETCH.release()
+
+    threading.Thread(target=run_fetch, name="caldav-feed-fetch", daemon=True).start()
+    try:
+        ok, result = completion.get(timeout=FETCH_TIMEOUT_SECONDS)
+    except queue.Empty:
+        cancelled.set()
+        with connection_lock:
+            connection = connection_state["connection"]
+        if connection is not None:
+            _abort_connection(connection)
+        raise FeedFetchError("network_error") from None
+    if not ok:
+        raise result
+    return result
 
 
 def _abort_connection(connection):
@@ -286,7 +492,8 @@ def _iso(point):
 def _serialize_subscription(record):
     return {
         "id": record["id"], "name": record["name"], "calendarId": record["calendar_id"],
-        "calendarName": record["calendar_name"], "status": record["status"],
+        "calendarName": record["calendar_name"], "sourceType": record["source_type"],
+        "status": record["status"],
         "safeErrorCode": record["safe_error_code"], "lastSyncAt": record["last_sync_at"],
         "nextSyncAt": record["next_sync_at"], "failureCount": record["failure_count"],
     }
@@ -300,21 +507,31 @@ def _subscription_record(connection, subscription_id, household):
 
 
 def create_subscription(database, user, data, *, resolver=None):
-    """Create an adult-managed read-only feed; never return its source URL."""
+    """Create an adult-managed read-only ICS or CalDAV source; never return secrets."""
     if user["role"] not in {"owner", "admin", "adult"}:
         raise DomainError(403, "Only an adult can manage calendar subscriptions.")
-    if not isinstance(data, dict) or set(data) - {"csrf", "mutationId", "name", "url", "calendarId"}:
+    allowed = {"csrf", "mutationId", "name", "url", "calendarId", "sourceType", "username", "appPassword"}
+    if not isinstance(data, dict) or set(data) - allowed:
         raise DomainError(422, "Check the calendar subscription fields and try again.")
     name = clean(data.get("name"), 80, required=True)
+    source_type = data.get("sourceType", "ics")
+    if not isinstance(source_type, str) or source_type not in {"ics", "caldav"}:
+        raise DomainError(422, "Choose a supported read-only calendar source.")
     url = data.get("url")
     try:
         validate_feed_url(url, resolver=resolver)
     except FeedFetchError:
-        raise DomainError(422, "Choose a public HTTPS calendar feed.") from None
+        raise DomainError(422, "Choose a public HTTPS calendar address.") from None
     calendar_id = clean(data.get("calendarId"), 64, required=True)
     household = user["household_id"]
     now = _utc_now()
     subscription_id = str(uuid.uuid4())
+    credentials_ciphertext = None
+    if source_type == "caldav":
+        credentials_ciphertext = encrypt_caldav_credentials(
+            subscription_id, household, data.get("username"), data.get("appPassword"))
+    elif "username" in data or "appPassword" in data:
+        raise DomainError(422, "Credentials are only accepted for CalDAV sources.")
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         calendar = row(connection, "SELECT id FROM calendars WHERE household_id=:h AND id=:id",
@@ -329,10 +546,10 @@ def create_subscription(database, user, data, *, resolver=None):
             connection.commit()
             return 201, _serialize_subscription(existing), None
         statement(connection, """INSERT INTO calendar_subscriptions
-            (id,household_id,calendar_id,name,source_url,status,next_sync_at,created_by)
-            VALUES(:id,:household,:calendar,:name,:url,'pending',:next_sync,:actor)""",
+            (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,status,next_sync_at,created_by)
+            VALUES(:id,:household,:calendar,:name,:url,:source_type,:credentials,'pending',:next_sync,:actor)""",
             id=subscription_id, household=household, calendar=calendar_id, name=name, url=url,
-            next_sync=_iso(now), actor=user["id"])
+            source_type=source_type, credentials=credentials_ciphertext, next_sync=_iso(now), actor=user["id"])
         mutation.finish(subscription_id, 1)
         created = _subscription_record(connection, subscription_id, household)
         connection.commit()
@@ -566,7 +783,8 @@ def _reconcile(database, subscription_id, household_id, records, response, now):
     return {**_serialize_subscription(record), "eventCount": len(seen), "removed": len(stale)}
 
 
-def sync_subscription(database, subscription_id, *, household_id, fetcher=fetch_feed, now=None):
+def sync_subscription(database, subscription_id, *, household_id, fetcher=fetch_feed,
+                      caldav_fetcher=None, now=None):
     """Fetch and atomically reconcile one feed, preserving old events on failure."""
     if not isinstance(household_id, str) or not household_id:
         raise DomainError(404, "That calendar subscription was not found.")
@@ -574,12 +792,12 @@ def sync_subscription(database, subscription_id, *, household_id, fetcher=fetch_
         raise DomainError(409, "A calendar feed sync is already running.")
     try:
         return _sync_subscription(database, subscription_id, household_id=household_id,
-                                  fetcher=fetcher, now=now)
+                                  fetcher=fetcher, caldav_fetcher=caldav_fetcher or fetch_caldav_feed, now=now)
     finally:
         _SYNC_LOCK.release()
 
 
-def _sync_subscription(database, subscription_id, *, household_id, fetcher, now):
+def _sync_subscription(database, subscription_id, *, household_id, fetcher, caldav_fetcher, now):
     moment = _utc_now(now)
     with database.connect() as connection:
         subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
@@ -588,7 +806,15 @@ def _sync_subscription(database, subscription_id, *, household_id, fetcher, now)
     if not subscription:
         raise DomainError(404, "That calendar subscription was not found.")
     try:
-        response = fetcher(subscription["source_url"], subscription["etag"], subscription["last_modified"])
+        if subscription["source_type"] == "caldav":
+            try:
+                username, password = decrypt_caldav_credentials(
+                    subscription["credentials_ciphertext"], subscription_id, subscription["household_id"])
+            except DomainError:
+                return _mark_failure(database, subscription_id, household_id, "invalid_response", moment)
+            response = caldav_fetcher(subscription["source_url"], username, password)
+        else:
+            response = fetcher(subscription["source_url"], subscription["etag"], subscription["last_modified"])
         if not isinstance(response, FeedResponse) or type(response.status) is not int:
             raise FeedFetchError("invalid_response")
         response = FeedResponse(response.status, response.body,
@@ -637,7 +863,7 @@ def calendar_service_read_ics(raw, timezone_name):
     return calendar_service.read_ics(raw, zone, allow_empty=True, max_bytes=MAX_FEED_BYTES)
 
 
-def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed):
+def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, allowed_sources=None):
     """Lease and process no more than two due feeds sequentially per poll."""
     moment = _utc_now(now)
     try:
@@ -646,12 +872,17 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed):
         limit = 0
     if not limit:
         return []
+    sources = {"ics", "caldav"} if allowed_sources is None else set(allowed_sources) & {"ics", "caldav"}
+    if not sources:
+        return []
     lease_expiry = _iso(moment + timedelta(minutes=2))
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         due = statement(connection, """SELECT id,household_id FROM calendar_subscriptions
             WHERE archived_at IS NULL AND next_sync_at<=:now
-            ORDER BY next_sync_at,id LIMIT :limit""", now=_iso(moment), limit=limit).mappings().all()
+              AND ((:allow_ics=1 AND source_type='ics') OR (:allow_caldav=1 AND source_type='caldav'))
+            ORDER BY next_sync_at,id LIMIT :limit""", now=_iso(moment), limit=limit,
+            allow_ics=int("ics" in sources), allow_caldav=int("caldav" in sources)).mappings().all()
         for subscription in due:
             statement(connection, """UPDATE calendar_subscriptions SET next_sync_at=:lease,
                 updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household AND archived_at IS NULL""",
@@ -669,7 +900,7 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed):
     return results
 
 
-def start_worker(database, *, enabled, poll_seconds=None):
+def start_worker(database, *, enabled, poll_seconds=None, allowed_sources=None):
     """Start the optional single-process feed worker only after explicit opt-in."""
     if not enabled:
         return None
@@ -683,7 +914,7 @@ def start_worker(database, *, enabled, poll_seconds=None):
     def loop():
         while not stop.is_set():
             try:
-                sync_due(database, max_jobs=2)
+                sync_due(database, max_jobs=2, allowed_sources=allowed_sources)
             except Exception:
                 pass
             stop.wait(delay)

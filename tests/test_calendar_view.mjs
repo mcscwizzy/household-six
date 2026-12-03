@@ -73,7 +73,29 @@ const busyCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calend
   { ...subscriptionState, saving: true, busyId: 'feed-1' });
 assert.match(busyCalendar, /data-calendar-subscription-sync="feed-2"[^>]*disabled/,
   'all feed actions are disabled while a different feed operation is in progress');
-assert.match(busyCalendar, /<button class="secondary" disabled>Add read-only feed<\/button>/,
+assert.match(busyCalendar, /<button class="secondary" disabled>Add read-only source<\/button>/,
   'adding a feed is disabled while another subscription request is in progress');
+
+const caldavState = { enabled: true, icsEnabled: true, caldavEnabled: true, subscriptions: [{
+  id: 'caldav-1', name: 'iCloud family', sourceType: 'caldav', calendarId: 'family-calendar',
+  calendarName: 'Family', status: 'pending', safeErrorCode: '', lastSyncAt: '', nextSyncAt: '',
+}] };
+const caldavCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true, caldavState);
+assert.match(caldavCalendar, /option value="caldav">CalDAV account/,
+  'CalDAV appears as an optional read-only source only when server configuration enables it');
+assert.match(caldavCalendar, /data-caldav-credentials hidden/,
+  'CalDAV credentials stay hidden until that source type is selected');
+assert.match(caldavCalendar, /type="password" name="appPassword"/,
+  'CalDAV app passwords use a password input');
+assert.match(caldavCalendar, /CalDAV · read-only/,
+  'provider cards distinguish read-only CalDAV from local calendars');
+assert.doesNotMatch(caldavCalendar, /secret-app-password/,
+  'provider credentials are never rendered back into the page');
+const caldavDisabled = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true,
+  { ...caldavState, caldavEnabled: false });
+assert.doesNotMatch(caldavDisabled, /option value="caldav"|data-caldav-credentials/,
+  'disabled CalDAV is not offered by the interface');
 
 console.log('Calendar category UI checks passed.');

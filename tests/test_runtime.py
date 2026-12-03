@@ -88,7 +88,7 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("no-store", response.headers["Cache-Control"])
             return response.status
 
-    def start_subscription_server(self):
+    def start_subscription_server(self, *, caldav_enabled=False):
         directory = tempfile.TemporaryDirectory(prefix="household-six-ics-runtime-")
         self.addCleanup(directory.cleanup)
         with socket.socket() as probe:
@@ -101,7 +101,9 @@ class RuntimeTest(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("inline_server.py"))],
             env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": str(port), "DATA_DIR": directory.name,
                  "APP_URL": base, "HOUSEHOLD_TIMEZONE": "America/Chicago", "REMINDER_POLL_SECONDS": "1",
-                 "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "true"}, stdout=log, stderr=log,
+                 "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "true",
+                 "CALENDAR_CALDAV_ENABLED": "true" if caldav_enabled else "false",
+                 "CALDAV_CREDENTIALS_KEY": "61" * 32 if caldav_enabled else ""}, stdout=log, stderr=log,
         )
 
         def stop():
@@ -204,6 +206,12 @@ class RuntimeTest(unittest.TestCase):
                 "calendarId": calendar_id,
             })[0], 403, role)
 
+        disabled_caldav = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                           "name": "Disabled CalDAV", "sourceType": "caldav",
+                           "url": "https://calendar.example/dav/family/", "username": "family@example.test",
+                           "appPassword": "private-app-password", "calendarId": calendar_id}
+        self.assertEqual(self.request(owner, "/api/calendar/subscriptions", disabled_caldav)[0], 404)
+
         fields = {"name": "School feed", "url": "https://calendar.example/feed.ics?secret=private-value",
                   "calendarId": calendar_id, "mutationId": str(uuid.uuid4()), "csrf": owner_auth["csrf"]}
         status, created = self.request(owner, "/api/calendar/subscriptions", fields)
@@ -240,6 +248,49 @@ class RuntimeTest(unittest.TestCase):
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
         }, method="DELETE")[0], 204)
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions")[1]["subscriptions"], [])
+
+    def test_caldav_routes_require_explicit_enablement_and_hide_credentials(self):
+        self.start_subscription_server(caldav_enabled=True)
+        owner, child, foreign = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        calendar_id = self.request(owner, "/api/calendars")[1]["calendars"][0]["id"]
+        status, child_profile = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "child",
+            "role": "child", "password": "A disposable passphrase",
+        })
+        self.assertEqual(status, 201)
+        child_auth = self.request(child, "/api/login", {
+            "username": "child", "password": "A disposable passphrase",
+        })[1]
+        visible = self.request(owner, "/api/calendar/subscriptions")[1]
+        self.assertTrue(visible["caldavEnabled"])
+        self.assertTrue(visible["icsEnabled"])
+
+        secret_fields = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                         "name": "Family account", "sourceType": "caldav",
+                         "url": "https://calendar.example/dav/family/", "username": "family@example.test",
+                         "appPassword": "private-app-password", "calendarId": calendar_id}
+        status, created = self.request(owner, "/api/calendar/subscriptions", secret_fields)
+        self.assertEqual(status, 201)
+        self.assertEqual(created["sourceType"], "caldav")
+        self.assertNotIn("family@example.test", repr(created))
+        self.assertNotIn("private-app-password", repr(created))
+        listed = self.request(owner, "/api/calendar/subscriptions")[1]["subscriptions"]
+        self.assertNotIn("family@example.test", repr(listed))
+        self.assertNotIn("private-app-password", repr(listed))
+        self.assertEqual(self.request(child, "/api/calendar/subscriptions", {
+            **secret_fields, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        })[0], 403)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        self.assertEqual(self.request(foreign, f"/api/calendar/subscriptions/{created['id']}/sync", {
+            "csrf": foreign_auth["csrf"],
+        })[0], 404)
+        with sqlite3.connect(self.database_path) as connection:
+            encrypted = connection.execute(
+                "SELECT credentials_ciphertext FROM calendar_subscriptions WHERE id=?", (created["id"],)
+            ).fetchone()[0]
+        self.assertNotIn(b"private-app-password", encrypted)
+        self.assertNotIn(b"family@example.test", encrypted)
 
     def test_authenticated_workflow(self):
         owner, child = self.client(), self.client()

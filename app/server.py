@@ -798,7 +798,30 @@ def secure_cookie():
 
 
 def calendar_subscriptions_enabled():
+    return bool(calendar_ics_subscriptions_enabled() or calendar_caldav_subscriptions_enabled())
+
+
+def calendar_ics_subscriptions_enabled():
     return os.environ.get("CALENDAR_ICS_SUBSCRIPTIONS_ENABLED", "false").strip().lower() == "true"
+
+
+def calendar_caldav_subscriptions_enabled():
+    if os.environ.get("CALENDAR_CALDAV_ENABLED", "false").strip().lower() != "true":
+        return False
+    encoded = os.environ.get("CALDAV_CREDENTIALS_KEY", "")
+    try:
+        return len(bytes.fromhex(encoded)) == 32
+    except (TypeError, ValueError):
+        return False
+
+
+def calendar_subscription_sources_enabled():
+    sources = set()
+    if calendar_ics_subscriptions_enabled():
+        sources.add("ics")
+    if calendar_caldav_subscriptions_enabled():
+        sources.add("caldav")
+    return sources
 
 
 @asynccontextmanager
@@ -812,7 +835,8 @@ async def lifespan(_):
     allowance_stop = await run_in_threadpool(allowance.start_worker, database.engine(DB_PATH),
         on_credit=lambda household: EVENTS.publish(household, {"kind": "allowance", "action": "credited"}))
     calendar_subscription_stop = await run_in_threadpool(
-        calendar_subscriptions.start_worker, database.engine(DB_PATH), enabled=calendar_subscriptions_enabled())
+        calendar_subscriptions.start_worker, database.engine(DB_PATH),
+        enabled=bool(calendar_subscription_sources_enabled()), allowed_sources=calendar_subscription_sources_enabled())
     try:
         if MCP_HTTP_SERVER is None:
             yield
@@ -1147,8 +1171,10 @@ def calendar_export(request: Request):
                     headers={"Content-Disposition": 'attachment; filename="household-six.ics"'})
 
 
-def _require_calendar_subscription_feature():
-    if not calendar_subscriptions_enabled():
+def _require_calendar_subscription_feature(source_type=None):
+    sources = calendar_subscription_sources_enabled()
+    if (not sources or (source_type is not None
+                        and (not isinstance(source_type, str) or source_type not in sources))):
         raise DomainError(404, "That calendar resource was not found.")
 
 
@@ -1157,7 +1183,9 @@ def calendar_subscriptions_read(request: Request):
     user = authorized(RequestContext(request))
     require_permission(user, "calendar.read")
     _require_calendar_subscription_feature()
-    return calendar_subscriptions.load_subscriptions(database.engine(DB_PATH), user)
+    data = calendar_subscriptions.load_subscriptions(database.engine(DB_PATH), user)
+    return {**data, "icsEnabled": calendar_ics_subscriptions_enabled(),
+            "caldavEnabled": calendar_caldav_subscriptions_enabled()}
 
 
 async def _subscription_write_context(request):
@@ -1176,6 +1204,8 @@ async def calendar_subscription_create(request: Request):
     context, data, user = await _subscription_write_context(request)
 
     def save():
+        source_type = data.get("sourceType", "ics") if isinstance(data, dict) else "ics"
+        _require_calendar_subscription_feature(source_type)
         status, result, entity = calendar_subscriptions.create_subscription(
             database.engine(DB_PATH), user, data)
         if entity:
@@ -1190,7 +1220,9 @@ async def calendar_subscription_sync(request: Request, subscription_id: str):
     context, _data, user = await _subscription_write_context(request)
 
     def sync():
-        calendar_subscriptions.get_subscription_for_household(database.engine(DB_PATH), user, subscription_id)
+        subscription = calendar_subscriptions.get_subscription_for_household(
+            database.engine(DB_PATH), user, subscription_id)
+        _require_calendar_subscription_feature(subscription["sourceType"])
         result = calendar_subscriptions.sync_subscription(
             database.engine(DB_PATH), subscription_id, household_id=user["household_id"])
         EVENTS.publish(user["household_id"], {"kind": "calendar", "id": subscription_id, "action": "subscription.sync"})

@@ -80,25 +80,38 @@ function subscriptionPanel(state, canManage) {
       ? 'Waiting for first sync' : 'Needs attention';
     const safeError = SUBSCRIPTION_ERRORS[feed.safeErrorCode] || '';
     const busy = !!state.busyId;
+    const sourceEnabled = feed.sourceType === 'caldav' ? state.caldavEnabled : state.icsEnabled !== false;
+    const sourceLabel = feed.sourceType === 'caldav' ? 'CalDAV · read-only' : 'Public iCalendar · read-only';
     return `<article class="calendar-subscription-item">
-      <div><strong>${h(feed.name)}</strong><span class="calendar-event-calendar" style="--calendar-color:#78937D">${h(feed.calendarName)}</span></div>
+      <div><strong>${h(feed.name)}</strong><span class="calendar-event-calendar" style="--calendar-color:#78937D">${h(feed.calendarName)}</span>
+        <span class="calendar-subscription-source">${h(sourceLabel)}</span></div>
       <p class="calendar-subscription-status" role="status">${h(status)}${safeError ? ` · ${h(safeError)}` : ''}</p>
       <dl><div><dt>Last sync</dt><dd>${h(subscriptionTimestamp(feed.lastSyncAt))}</dd></div>
         <div><dt>Next sync</dt><dd>${h(subscriptionTimestamp(feed.nextSyncAt))}</dd></div></dl>
-      <div class="actions"><button class="secondary" type="button" data-calendar-subscription-sync="${h(feed.id)}" ${busy ? 'disabled' : ''}>Sync now</button>
-        <button class="secondary danger" type="button" data-calendar-subscription-delete="${h(feed.id)}" ${busy ? 'disabled' : ''}>Remove feed</button></div>
+      ${sourceEnabled ? '' : '<p class="item-detail">This provider is disabled in server configuration.</p>'}
+      <div class="actions"><button class="secondary" type="button" data-calendar-subscription-sync="${h(feed.id)}" ${busy || !sourceEnabled ? 'disabled' : ''}>Sync now</button>
+        <button class="secondary danger" type="button" data-calendar-subscription-delete="${h(feed.id)}" ${busy ? 'disabled' : ''}>Remove source</button></div>
     </article>`;
   }).join('');
   return `<section class="card calendar-subscriptions" aria-labelledby="calendar-subscriptions-heading">
     <h2 id="calendar-subscriptions-heading">Read-only calendar subscriptions</h2>
-    <p class="item-detail">Add a public HTTPS iCalendar feed. Imported events update from the feed and cannot be edited here. The saved URL stays private.</p>
+    <p class="item-detail">Imported events are read-only and update from their source. Source addresses and account credentials stay private.</p>
     <form id="calendar-subscription-form" class="form">
       <label class="field">Feed name<input name="name" maxlength="80" autocomplete="off" required></label>
-      <label class="field">Public HTTPS feed URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/family.ics" required></label>
+      <label class="field">Source type<select name="sourceType" required>
+        <option value="ics">Public iCalendar feed</option>
+        ${state.caldavEnabled ? '<option value="caldav">CalDAV account</option>' : ''}
+      </select></label>
+      <label class="field">Public HTTPS feed or CalDAV calendar URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/family.ics" required></label>
+      ${state.caldavEnabled ? `<fieldset data-caldav-credentials hidden><legend>CalDAV credentials</legend>
+        <label class="field">Account name<input name="username" maxlength="320" autocomplete="username"></label>
+        <label class="field">App-specific password<input type="password" name="appPassword" maxlength="512" autocomplete="new-password"></label>
+        <p class="item-detail">For iCloud, use an app-specific password. Credentials are encrypted on this server and used only for read-only sync.</p>
+      </fieldset>` : ''}
       <label class="field">Add events to<select name="calendarId" required>
         ${(state.calendars || []).map(calendar => `<option value="${h(calendar.id)}">${h(calendar.name)}</option>`).join('')}
       </select></label>
-      <button class="secondary" ${state.saving || state.busyId ? 'disabled' : ''}>Add read-only feed</button>
+      <button class="secondary" ${state.saving || state.busyId ? 'disabled' : ''}>Add read-only source</button>
     </form>
     ${cards ? `<div class="calendar-subscription-list">${cards}</div>` : '<p class="empty">No subscribed feeds yet.</p>'}
   </section>`;
