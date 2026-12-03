@@ -16,6 +16,7 @@ _ADULT_READ = _ALL_READ | {
 }
 _ADULT_WRITE = {
     "calendar.write", "chores.manage", "meals.manage", "shopping.write", "rewards.manage", "recipe.favorite.self",
+    "shopping.lists.manage",
     "reward.request", "inventory.manage", "announcements.manage", "habits.manage", "habit.check.self", "allowance.manage",
     "budget.manage", "maintenance.manage", "vehicles.manage", "devotional.manage",
     "emergency.manage", "documents.manage", "photos.manage", "photos.display.read",

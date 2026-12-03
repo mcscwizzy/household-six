@@ -956,6 +956,8 @@ def write_permission(operation, role):
     if operation.startswith("chore."):
         return "chores.manage"
     if operation.startswith("shopping."):
+        if operation == "shopping.list.create":
+            return "shopping.lists.manage"
         return "shopping.write"
     if operation == "reward.request":
         return "reward.request"

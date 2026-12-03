@@ -1263,9 +1263,9 @@ class RuntimeTest(unittest.TestCase):
         second_auth = self.request(second_client, "/api/login", {
             "username": "second-child", "password": "A disposable passphrase",
         })[1]
-        self.request(display_client, "/api/login", {
+        display_auth = self.request(display_client, "/api/login", {
             "username": "wall-display", "password": "A disposable passphrase",
-        })
+        })[1]
 
         def write(fields):
             return self.request(owner, "/api/announcements", {
@@ -1293,6 +1293,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(visible_ids(owner), {targeted["id"], global_note["id"]})
         self.assertEqual(visible_generic_ids(second_client), {global_note["id"]})
         self.assertEqual(visible_generic_ids(display_client), {global_note["id"]})
+        self.assertEqual(self.request(display_client, f"/api/announcements/{global_note['id']}/ack", {
+            "csrf": display_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        })[0], 403)
         status, legacy_active_edit = self.request(owner, f"/api/announcements/{targeted['id']}", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
             "title": "Updated by an older client", "details": "Keep this restricted.", "pinned": True,
@@ -1718,6 +1721,49 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((status, revoked), (200, {"revoked": True, "current": False}))
         self.assertIsNone(self.request(child, "/api/me")[1]["user"])
         self.assertEqual(self.request(child, "/api/calendar?from=2035-04-06&to=2035-04-07")[0], 401)
+
+    def test_domain_write_route_permissions_are_enforced_over_http(self):
+        from app import permissions, server
+
+        writers = {
+            server.shopping_write, server.calendar_write, server.chores_write, server.rewards_write,
+            server.meals_write, server.six_write, server.budget_write, server.devotional_write,
+            server.emergency_write, server.document_write, server.photo_write, server.property_care_write,
+            server.inventory_write, server.announcements_write, server.habits_write, server.allowance_write,
+        }
+        routes = [route for route in server.app.routes if route.endpoint in writers]
+        self.assertGreater(len(routes), 60)
+
+        clients = {role: self.client() for role in ("owner", "admin", "adult", "child", "display")}
+        owner_auth = self.setup_owner(clients["owner"])
+        auth = {"owner": owner_auth}
+        for role in ("admin", "adult", "child", "display"):
+            self.assertEqual(self.request(clients["owner"], "/api/members", {
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
+                "role": role, "password": "A disposable passphrase",
+            })[0], 201)
+            status, auth[role] = self.request(clients[role], "/api/login", {
+                "username": role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 200)
+
+        safe_validation_statuses = {200, 201, 204, 400, 404, 409, 422}
+        for route in routes:
+            methods = set(getattr(route, "methods", ()) or ()) & {"POST", "PUT", "PATCH", "DELETE"}
+            for method in methods:
+                path = re.sub(r"\{[^{}]+\}", "homefront-missing-record", route.path)
+                for role, client in clients.items():
+                    permission = server.write_permission(route.name, role)
+                    permitted = (role != "display" and permission is not None
+                                 and permissions.allowed(role, permission))
+                    with self.subTest(method=method, path=route.path, role=role):
+                        status, _ = self.request(client, path, {
+                            "csrf": auth[role]["csrf"], "mutationId": str(uuid.uuid4()),
+                        }, method=method)
+                        if permitted:
+                            self.assertIn(status, safe_validation_statuses)
+                        else:
+                            self.assertEqual(status, 403)
 
     def test_sensitive_read_routes_match_role_permissions_over_http(self):
         clients = {role: self.client() for role in ("owner", "admin", "adult", "child", "display")}

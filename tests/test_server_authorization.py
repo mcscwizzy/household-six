@@ -76,6 +76,15 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             server.enforce_domain_write_permission("calendar.create", "child")
         self.assertEqual(denied.exception.status, 403)
 
+    def test_shopping_list_management_is_adult_only_but_items_remain_child_writable(self):
+        self.assertEqual(server.write_permission("shopping.item.create", "child"), "shopping.write")
+        self.assertTrue(permissions.allowed("child", "shopping.write"))
+        self.assertEqual(server.write_permission("shopping.list.create", "child"), "shopping.lists.manage")
+        for role in ("owner", "admin", "adult"):
+            self.assertTrue(permissions.allowed(role, "shopping.lists.manage"), role)
+        for role in ("child", "display"):
+            self.assertFalse(permissions.allowed(role, "shopping.lists.manage"), role)
+
     def test_calendar_subscription_routes_are_authenticated_and_use_calendar_permissions(self):
         expected = {
             ("GET", "/api/calendar/subscriptions"),
