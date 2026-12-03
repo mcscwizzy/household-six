@@ -243,14 +243,16 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
             return dict(connection.exec_driver_sql("""SELECT u.id,u.household_id,u.role,h.timezone
                 FROM users u JOIN households h ON h.id=u.household_id WHERE u.id=?""", (member,)).mappings().one())
 
-    def feed_calendar(self, name="School feed"):
+    def feed_calendar(self, household="home"):
         with self.engine.connect() as connection:
-            return connection.exec_driver_sql("SELECT id FROM calendars WHERE household_id='home' AND is_default=1").scalar_one()
+            return connection.exec_driver_sql("SELECT id FROM calendars WHERE household_id=? AND is_default=1",
+                                              (household,)).scalar_one()
 
     def create_feed(self, name="School feed", *, actor=None):
+        actor = actor or self.actor()
         data = {"name": name, "url": "https://calendar.example/feed.ics?secret=do-not-return",
-                "calendarId": self.feed_calendar(), "mutationId": str(uuid.uuid4())}
-        return create_subscription(self.engine, actor or self.actor(), data,
+                "calendarId": self.feed_calendar(actor["household_id"]), "mutationId": str(uuid.uuid4())}
+        return create_subscription(self.engine, actor, data,
                                    resolver=lambda _host: ["8.8.8.8"])
 
     @staticmethod
@@ -265,8 +267,18 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
                              "END:VEVENT"))
 
     def sync(self, subscription_id, body, *, now=None, etag='"v1"'):
-        return sync_subscription(self.engine, subscription_id, now=now or datetime(2026, 12, 2, 15, tzinfo=timezone.utc),
+        return sync_subscription(self.engine, subscription_id, household_id="home",
+                                 now=now or datetime(2026, 12, 2, 15, tzinfo=timezone.utc),
                                  fetcher=lambda *_args: FeedResponse(200, body.encode(), etag, None))
+
+    def test_sync_rejects_foreign_household_before_fetch(self):
+        _, foreign_feed, _ = self.create_feed(actor=self.actor("foreign"))
+        fetches = []
+        with self.assertRaises(DomainError) as denied:
+            sync_subscription(self.engine, foreign_feed["id"], household_id="home",
+                              fetcher=lambda *_args: fetches.append(True))
+        self.assertEqual(denied.exception.status, 404)
+        self.assertEqual(fetches, [])
 
     def test_create_is_adult_only_idempotent_and_never_returns_url(self):
         data = {"name": "School", "url": "https://calendar.example/feed.ics?private=secret",
@@ -388,7 +400,8 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
             connection.exec_driver_sql("UPDATE calendar_subscriptions SET failure_count=4,status='error',safe_error_code='network_error' WHERE id=?",
                                        (feed["id"],))
         response = FeedResponse(304, b"", None, None)
-        result = sync_subscription(self.engine, feed["id"], now=datetime(2026, 12, 2, 18, tzinfo=timezone.utc),
+        result = sync_subscription(self.engine, feed["id"], household_id="home",
+                                   now=datetime(2026, 12, 2, 18, tzinfo=timezone.utc),
                                    fetcher=lambda *_args: response)
         with self.engine.connect() as connection:
             state = connection.exec_driver_sql("""SELECT status,safe_error_code,failure_count,etag,last_sync_at,next_sync_at
@@ -404,7 +417,7 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
         _, feed, _ = self.create_feed()
         moment = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
         for _ in range(15):
-            sync_subscription(self.engine, feed["id"], now=moment,
+            sync_subscription(self.engine, feed["id"], household_id="home", now=moment,
                               fetcher=lambda *_args: (_ for _ in ()).throw(FeedFetchError("network_error")))
         with self.engine.connect() as connection:
             failed = connection.exec_driver_sql("SELECT status,safe_error_code,failure_count,next_sync_at FROM calendar_subscriptions WHERE id=?",
@@ -436,7 +449,7 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
 
         def first_sync():
             try:
-                sync_subscription(self.engine, feed["id"], fetcher=blocked_fetcher)
+                sync_subscription(self.engine, feed["id"], household_id="home", fetcher=blocked_fetcher)
             except Exception as error:
                 first_errors.append(error)
 
@@ -448,7 +461,8 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
                                  fetcher=lambda *_args: second_calls.append(True))
             self.assertEqual(scheduled, [], "scheduled sync skips while a manual feed reconciliation is active")
             with self.assertRaises(DomainError) as caught:
-                sync_subscription(self.engine, feed["id"], fetcher=lambda *_args: second_calls.append(True))
+                sync_subscription(self.engine, feed["id"], household_id="home",
+                                  fetcher=lambda *_args: second_calls.append(True))
             self.assertEqual(caught.exception.status, 409)
             self.assertEqual(second_calls, [])
         finally:

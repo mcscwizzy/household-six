@@ -398,7 +398,7 @@ def delete_subscription(database, user, subscription_id, data):
     return 204, None, subscription_id
 
 
-def _mark_failure(database, subscription_id, code, now):
+def _mark_failure(database, subscription_id, household_id, code, now):
     allowed = {"invalid_url", "unsafe_destination", "dns_error", "network_error", "redirect",
                "invalid_status", "too_large", "invalid_response", "parse_error"}
     if code not in allowed:
@@ -406,7 +406,8 @@ def _mark_failure(database, subscription_id, code, now):
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         current = row(connection, """SELECT failure_count FROM calendar_subscriptions
-            WHERE id=:id AND archived_at IS NULL""", id=subscription_id)
+            WHERE id=:id AND household_id=:household AND archived_at IS NULL""",
+            id=subscription_id, household=household_id)
         if not current:
             connection.commit()
             return {"id": subscription_id, "status": "missing"}
@@ -414,8 +415,9 @@ def _mark_failure(database, subscription_id, code, now):
         delay = RETRY_DELAYS[min(failures - 1, len(RETRY_DELAYS) - 1)]
         statement(connection, """UPDATE calendar_subscriptions SET status='error',safe_error_code=:error,
             failure_count=:failures,next_sync_at=:next,updated_at=CURRENT_TIMESTAMP
-            WHERE id=:id AND archived_at IS NULL""",
-            error=code, failures=failures, next=_iso(now + timedelta(seconds=delay)), id=subscription_id)
+            WHERE id=:id AND household_id=:household AND archived_at IS NULL""",
+            error=code, failures=failures, next=_iso(now + timedelta(seconds=delay)),
+            id=subscription_id, household=household_id)
         connection.commit()
     return {"id": subscription_id, "status": "error", "safeErrorCode": code, "failureCount": failures}
 
@@ -450,8 +452,9 @@ def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, ra
     from app import calendar_service
     household = subscription["household_id"]
     mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
-        WHERE subscription_id=:subscription AND external_uid=:uid AND recurrence_id=:recurrence""",
-        subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
+        WHERE household_id=:household AND subscription_id=:subscription
+        AND external_uid=:uid AND recurrence_id=:recurrence""",
+        household=household, subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
     entity = mapping["event_id"] if mapping else str(uuid.uuid4())
     state = row(connection, "SELECT version,deleted_at FROM items WHERE id=:id AND household_id=:household AND kind='event'",
                  id=entity, household=household)
@@ -477,19 +480,22 @@ def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, ra
             event=entity, seen=_iso(now))
     else:
         statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen
-            WHERE subscription_id=:subscription AND external_uid=:uid AND recurrence_id=:recurrence""",
-            seen=_iso(now), subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
+            WHERE household_id=:household AND subscription_id=:subscription
+            AND external_uid=:uid AND recurrence_id=:recurrence""",
+            seen=_iso(now), household=household, subscription=subscription["id"],
+            uid=uid, recurrence=recurrence_id)
     return entity, fields
 
 
-def _reconcile(database, subscription_id, records, response, now):
+def _reconcile(database, subscription_id, household_id, records, response, now):
     from app import calendar_service
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         subscription = row(connection, """SELECT s.*,h.timezone,u.id AS actor_id,u.role AS actor_role
             FROM calendar_subscriptions s JOIN households h ON h.id=s.household_id
             JOIN users u ON u.id=s.created_by AND u.household_id=s.household_id
-            WHERE s.id=:id AND s.archived_at IS NULL""", id=subscription_id)
+            WHERE s.id=:id AND s.household_id=:household AND s.archived_at IS NULL""",
+            id=subscription_id, household=household_id)
         if not subscription:
             raise DomainError(404, "That calendar subscription was not found.")
         actor = {"id": subscription["actor_id"], "household_id": subscription["household_id"],
@@ -537,7 +543,8 @@ def _reconcile(database, subscription_id, records, response, now):
                         override=override_id, household=subscription["household_id"], series=master_id,
                         occurrence=occurrence.isoformat())
         old = statement(connection, """SELECT external_uid,recurrence_id,event_id FROM calendar_subscription_events
-            WHERE subscription_id=:id""", id=subscription_id).mappings().all()
+            WHERE household_id=:household AND subscription_id=:id""",
+            household=subscription["household_id"], id=subscription_id).mappings().all()
         stale = [mapping for mapping in old if (mapping["external_uid"], mapping["recurrence_id"]) not in seen]
         for mapping in stale:
             if mapping["recurrence_id"]:
@@ -560,22 +567,25 @@ def _reconcile(database, subscription_id, records, response, now):
     return {**_serialize_subscription(record), "eventCount": len(seen), "removed": len(stale)}
 
 
-def sync_subscription(database, subscription_id, *, fetcher=fetch_feed, now=None):
+def sync_subscription(database, subscription_id, *, household_id, fetcher=fetch_feed, now=None):
     """Fetch and atomically reconcile one feed, preserving old events on failure."""
+    if not isinstance(household_id, str) or not household_id:
+        raise DomainError(404, "That calendar subscription was not found.")
     if not _SYNC_LOCK.acquire(blocking=False):
         raise DomainError(409, "A calendar feed sync is already running.")
     try:
-        return _sync_subscription(database, subscription_id, fetcher=fetcher, now=now)
+        return _sync_subscription(database, subscription_id, household_id=household_id,
+                                  fetcher=fetcher, now=now)
     finally:
         _SYNC_LOCK.release()
 
 
-def _sync_subscription(database, subscription_id, *, fetcher, now):
+def _sync_subscription(database, subscription_id, *, household_id, fetcher, now):
     moment = _utc_now(now)
     with database.connect() as connection:
         subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
-            JOIN households h ON h.id=s.household_id WHERE s.id=:id AND s.archived_at IS NULL""",
-            id=subscription_id)
+            JOIN households h ON h.id=s.household_id WHERE s.id=:id AND s.household_id=:household
+            AND s.archived_at IS NULL""", id=subscription_id, household=household_id)
     if not subscription:
         raise DomainError(404, "That calendar subscription was not found.")
     try:
@@ -592,9 +602,11 @@ def _sync_subscription(database, subscription_id, *, fetcher, now):
                     raise DomainError(404, "That calendar subscription was not found.")
                 statement(connection, """UPDATE calendar_subscriptions SET status='synced',safe_error_code=NULL,
                     etag=COALESCE(:etag,etag),last_modified=COALESCE(:modified,last_modified),last_sync_at=:synced,
-                    next_sync_at=:next,failure_count=0,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                    next_sync_at=:next,failure_count=0,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=:id AND household_id=:household""",
                     etag=_safe_validator(response.etag), modified=_safe_validator(response.last_modified),
-                    synced=_iso(moment), next=_iso(moment + SYNC_INTERVAL), id=subscription_id)
+                    synced=_iso(moment), next=_iso(moment + SYNC_INTERVAL), id=subscription_id,
+                    household=household_id)
                 current = _subscription_record(connection, subscription_id, subscription["household_id"])
                 connection.commit()
             return _serialize_subscription(current)
@@ -604,17 +616,17 @@ def _sync_subscription(database, subscription_id, *, fetcher, now):
             raw = response.body.decode("utf-8", errors="strict")
             records = calendar_service_read_ics(raw, subscription["timezone"])
         except Exception:
-            return _mark_failure(database, subscription_id, "parse_error", moment)
+            return _mark_failure(database, subscription_id, household_id, "parse_error", moment)
         try:
-            return _reconcile(database, subscription_id, records, response, moment)
+            return _reconcile(database, subscription_id, household_id, records, response, moment)
         except DomainError:
-            return _mark_failure(database, subscription_id, "parse_error", moment)
+            return _mark_failure(database, subscription_id, household_id, "parse_error", moment)
     except FeedFetchError as error:
-        return _mark_failure(database, subscription_id, error.code, moment)
+        return _mark_failure(database, subscription_id, household_id, error.code, moment)
     except DomainError:
         raise
     except Exception:
-        return _mark_failure(database, subscription_id, "network_error", moment)
+        return _mark_failure(database, subscription_id, household_id, "network_error", moment)
 
 
 def calendar_service_read_ics(raw, timezone_name):
@@ -638,18 +650,20 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed):
     lease_expiry = _iso(moment + timedelta(minutes=2))
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        due = statement(connection, """SELECT id FROM calendar_subscriptions
+        due = statement(connection, """SELECT id,household_id FROM calendar_subscriptions
             WHERE archived_at IS NULL AND next_sync_at<=:now
-            ORDER BY next_sync_at,id LIMIT :limit""", now=_iso(moment), limit=limit).scalars().all()
-        for subscription_id in due:
+            ORDER BY next_sync_at,id LIMIT :limit""", now=_iso(moment), limit=limit).mappings().all()
+        for subscription in due:
             statement(connection, """UPDATE calendar_subscriptions SET next_sync_at=:lease,
-                updated_at=CURRENT_TIMESTAMP WHERE id=:id AND archived_at IS NULL""",
-                lease=lease_expiry, id=subscription_id)
+                updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household AND archived_at IS NULL""",
+                lease=lease_expiry, id=subscription["id"], household=subscription["household_id"])
         connection.commit()
     results = []
-    for subscription_id in due:
+    for subscription in due:
         try:
-            results.append(sync_subscription(database, subscription_id, fetcher=fetcher, now=moment))
+            results.append(sync_subscription(database, subscription["id"],
+                                             household_id=subscription["household_id"],
+                                             fetcher=fetcher, now=moment))
         except DomainError as error:
             if error.status != 409:
                 raise

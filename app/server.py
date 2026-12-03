@@ -1167,7 +1167,8 @@ async def calendar_subscription_sync(request: Request, subscription_id: str):
 
     def sync():
         calendar_subscriptions.get_subscription_for_household(database.engine(DB_PATH), user, subscription_id)
-        result = calendar_subscriptions.sync_subscription(database.engine(DB_PATH), subscription_id)
+        result = calendar_subscriptions.sync_subscription(
+            database.engine(DB_PATH), subscription_id, household_id=user["household_id"])
         EVENTS.publish(user["household_id"], {"kind": "calendar", "id": subscription_id, "action": "subscription.sync"})
         return JSONResponse(result, status_code=200)
 
