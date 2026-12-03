@@ -9,6 +9,34 @@ from app.calendar_service import parse_date
 from app.ledger import ADULT_ROLES
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
+MAINTENANCE_HISTORY_SEARCH_SQL = """SELECT h.id,h.schedule_id scheduleId,h.asset_id assetId,a.title assetTitle,a.category,
+    h.performed_on performedOn,h.cost_cents costCents,h.notes,h.performed_by performedBy,
+    u.display_name performedByName
+    FROM maintenance_history h
+    JOIN maintenance_assets a ON a.id=h.asset_id AND a.household_id=h.household_id
+    JOIN users u ON u.id=h.performed_by AND u.household_id=h.household_id
+    WHERE h.household_id=:h
+      AND (:date_from IS NULL OR h.performed_on>=:date_from)
+      AND (:date_to IS NULL OR h.performed_on<=:date_to)
+      AND (:category IS NULL OR a.category=:category)
+      AND (:asset IS NULL OR instr(lower(a.title),lower(:asset))>0)
+      AND (:before_date IS NULL OR h.performed_on<:before_date OR
+           (h.performed_on=:before_date AND h.id<:before_id))
+    ORDER BY h.performed_on DESC,h.id DESC LIMIT :limit"""
+VEHICLE_HISTORY_SEARCH_SQL = """SELECT s.id,s.vehicle_id vehicleId,s.service_type serviceType,s.performed_on performedOn,
+    s.odometer,s.due_on dueOn,s.due_odometer dueOdometer,s.interval_months intervalMonths,
+    s.interval_miles intervalMiles,s.cost_cents costCents,s.notes,
+    COALESCE(NULLIF(v.nickname,''),v.make || ' ' || v.model) vehicleName
+    FROM vehicle_services s JOIN vehicles v ON v.id=s.vehicle_id AND v.household_id=s.household_id
+    WHERE s.household_id=:h
+      AND (:date_from IS NULL OR s.performed_on>=:date_from)
+      AND (:date_to IS NULL OR s.performed_on<=:date_to)
+      AND (:vehicle IS NULL OR s.vehicle_id=:vehicle)
+      AND (:service_type IS NULL OR instr(lower(s.service_type),lower(:service_type))>0)
+      AND (:before_date IS NULL OR s.performed_on<:before_date OR
+           (s.performed_on=:before_date AND s.id<:before_id))
+    ORDER BY s.performed_on DESC,s.id DESC LIMIT :limit"""
+
 FREQUENCIES = {"once", "daily", "weekly", "monthly", "quarterly", "yearly"}
 SEASONS = {"", "spring", "summer", "fall", "winter"}
 FUELS = {"gasoline", "diesel", "hybrid", "electric"}
@@ -134,8 +162,7 @@ def _history_page_inputs(user, date_from, date_to, limit, cursor):
             "before_date": before_date, "before_id": before_id, "limit": limit + 1}, limit
 
 
-def _history_page(connection, query, parameters, limit):
-    records = statement(connection, query, **parameters).mappings().all()
+def _history_page(records, limit):
     has_more = len(records) > limit
     entries = [dict(record) for record in records[:limit]]
     next_cursor = f"{entries[-1]['performedOn']}:{entries[-1]['id']}" if has_more and entries else None
@@ -155,28 +182,10 @@ def search_maintenance_history(database, user, *, date_from=None, date_to=None, 
         asset = clean(asset, 120)
         if not asset:
             raise DomainError(422, "Choose a valid maintenance asset.")
-    clauses = ["h.household_id=:h"]
-    if parameters["date_from"]:
-        clauses.append("h.performed_on>=:date_from")
-    if parameters["date_to"]:
-        clauses.append("h.performed_on<=:date_to")
-    if category:
-        clauses.append("a.category=:category")
-        parameters["category"] = category
-    if asset:
-        clauses.append("instr(lower(a.title),lower(:asset))>0")
-        parameters["asset"] = asset
-    if parameters["before_date"]:
-        clauses.append("(h.performed_on<:before_date OR (h.performed_on=:before_date AND h.id<:before_id))")
-    query = """SELECT h.id,h.schedule_id scheduleId,h.asset_id assetId,a.title assetTitle,a.category,
-        h.performed_on performedOn,h.cost_cents costCents,h.notes,h.performed_by performedBy,
-        u.display_name performedByName
-        FROM maintenance_history h
-        JOIN maintenance_assets a ON a.id=h.asset_id AND a.household_id=h.household_id
-        JOIN users u ON u.id=h.performed_by AND u.household_id=h.household_id
-        WHERE """ + " AND ".join(clauses) + " ORDER BY h.performed_on DESC,h.id DESC LIMIT :limit"
+    parameters.update(category=category or None, asset=asset or None)
     with database.connect() as connection:
-        return _history_page(connection, query, parameters, page_size)
+        records = statement(connection, MAINTENANCE_HISTORY_SEARCH_SQL, **parameters).mappings().all()
+        return _history_page(records, page_size)
 
 
 def search_vehicle_history(database, user, *, date_from=None, date_to=None, vehicle="", service_type="",
@@ -190,29 +199,13 @@ def search_vehicle_history(database, user, *, date_from=None, date_to=None, vehi
         service_type = clean(service_type, 120)
         if not service_type:
             raise DomainError(422, "Enter a valid service name.")
-        parameters["service_type"] = service_type
-    clauses = ["s.household_id=:h"]
-    if parameters["date_from"]:
-        clauses.append("s.performed_on>=:date_from")
-    if parameters["date_to"]:
-        clauses.append("s.performed_on<=:date_to")
-    if vehicle:
-        clauses.append("s.vehicle_id=:vehicle")
-    if service_type:
-        clauses.append("instr(lower(s.service_type),lower(:service_type))>0")
-    if parameters["before_date"]:
-        clauses.append("(s.performed_on<:before_date OR (s.performed_on=:before_date AND s.id<:before_id))")
-    query = """SELECT s.id,s.vehicle_id vehicleId,s.service_type serviceType,s.performed_on performedOn,
-        s.odometer,s.due_on dueOn,s.due_odometer dueOdometer,s.interval_months intervalMonths,
-        s.interval_miles intervalMiles,s.cost_cents costCents,s.notes,
-        COALESCE(NULLIF(v.nickname,''),v.make || ' ' || v.model) vehicleName
-        FROM vehicle_services s JOIN vehicles v ON v.id=s.vehicle_id AND v.household_id=s.household_id
-        WHERE """ + " AND ".join(clauses) + " ORDER BY s.performed_on DESC,s.id DESC LIMIT :limit"
+    parameters.update(vehicle=vehicle or None, service_type=service_type or None)
     with database.connect() as connection:
         if vehicle and not row(connection, "SELECT id FROM vehicles WHERE id=:id AND household_id=:h",
                                id=vehicle, h=user["household_id"]):
             raise DomainError(422, "Choose a household vehicle.")
-        return _history_page(connection, query, parameters, page_size)
+        records = statement(connection, VEHICLE_HISTORY_SEARCH_SQL, **parameters).mappings().all()
+        return _history_page(records, page_size)
 
 
 def load(database, user):

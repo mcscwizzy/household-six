@@ -20,6 +20,13 @@ NOTES = """SELECT i.id,i.title,i.details,i.version,i.created_at,a.expires_on,
     FROM items i LEFT JOIN announcement_settings a ON a.id=i.id AND a.household_id=i.household_id
     LEFT JOIN announcement_reads r ON r.announcement_id=i.id AND r.household_id=i.household_id AND r.member_id=:actor
     WHERE i.household_id=:h AND i.kind='announcement' AND i.deleted_at IS NULL"""
+ANNOUNCEMENT_LIST_SQL = NOTES + """
+    AND (:include_expired=1 OR a.expires_on IS NULL OR a.expires_on>=:day)
+    AND (:adult=1 OR NOT EXISTS (SELECT 1 FROM announcement_targets t
+        WHERE t.household_id=i.household_id AND t.announcement_id=i.id)
+        OR (:display=0 AND EXISTS (SELECT 1 FROM announcement_targets t
+            WHERE t.household_id=i.household_id AND t.announcement_id=i.id AND t.member_id=:actor)))
+    ORDER BY pinned DESC,i.created_at DESC,i.id"""
 
 
 def current_day(user):
@@ -93,15 +100,10 @@ def load(database, user, *, archive=False):
     if archive and user["role"] not in ADULT_ROLES:
         raise DomainError(403, "Only an adult can read expired announcements.")
     day = current_day(user)
-    condition = "" if archive else " AND (a.expires_on IS NULL OR a.expires_on>=:day)"
-    if user["role"] == "display":
-        condition += " AND NOT EXISTS (SELECT 1 FROM announcement_targets t WHERE t.household_id=i.household_id AND t.announcement_id=i.id)"
-    elif user["role"] not in ADULT_ROLES:
-        condition += " AND (NOT EXISTS (SELECT 1 FROM announcement_targets t WHERE t.household_id=i.household_id AND t.announcement_id=i.id)"
-        condition += " OR EXISTS (SELECT 1 FROM announcement_targets t WHERE t.household_id=i.household_id AND t.announcement_id=i.id AND t.member_id=:actor))"
     with database.connect() as connection:
-        notes = list(statement(connection, NOTES + condition + " ORDER BY pinned DESC,i.created_at DESC,i.id",
-                               actor=user["id"], h=user["household_id"], day=day).mappings())
+        notes = list(statement(connection, ANNOUNCEMENT_LIST_SQL, actor=user["id"], h=user["household_id"], day=day,
+                               include_expired=int(archive), adult=int(user["role"] in ADULT_ROLES),
+                               display=int(user["role"] == "display")).mappings())
         audience = {}
         if user["role"] in ADULT_ROLES and notes:
             for record in statement(connection, """SELECT announcement_id,member_id FROM announcement_targets

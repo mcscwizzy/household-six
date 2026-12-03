@@ -228,7 +228,6 @@ def load_dates(database, user, days, *, include_history=False):
                 FROM chore_checklist_steps WHERE household_id=:h AND chore_id=:chore AND schedule_version=:version
                 ORDER BY position,id""", h=household, chore=record["id"], version=record["version"]).mappings()]
             templates.append(template)
-        history_filter = " AND c.beneficiary=:actor" if child else ""
         minimum, maximum = min(days).isoformat(), max(days).isoformat()
         completions = statement(connection, HISTORY + " AND c.due_date BETWEEN :min AND :max",
                                 h=household, min=minimum, max=maximum).mappings()
@@ -261,9 +260,9 @@ def load_dates(database, user, days, *, include_history=False):
             if user["role"] == "display":
                 history = []
             else:
-                history = statement(connection, HISTORY + history_filter +
+                history = statement(connection, HISTORY + " AND (:child=0 OR c.beneficiary=:actor)" +
                                     " ORDER BY c.status<>'pending',c.submitted_at DESC,c.id LIMIT 150",
-                                    h=household, actor=actor).mappings()
+                                    h=household, child=int(child), actor=actor).mappings()
             result["history"] = [dict(record) for record in history]
             if user["role"] in ADULT_ROLES:
                 result["templates"] = templates

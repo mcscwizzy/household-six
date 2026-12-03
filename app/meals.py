@@ -156,8 +156,10 @@ def set_favorite(connection, user, target, data):
 
 def current_entity(connection, household, operation, entity):
     recipe = operation.startswith("recipe.")
-    sql = RECIPE_SQL if recipe else MEAL_SQL
-    selected = row(connection, sql + " AND i.id=:id", h=household, id=entity)
+    if recipe:
+        selected = row(connection, RECIPE_SQL + " AND i.id=:id", h=household, id=entity)
+    else:
+        selected = row(connection, MEAL_SQL + " AND i.id=:id", h=household, id=entity)
     if not selected:
         raise DomainError(404, "This recipe or meal was not found.")
     return dict(selected)

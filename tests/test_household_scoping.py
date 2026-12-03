@@ -35,14 +35,7 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
 
 # Local SQL variables/builders are not fully resolved yet. Keep every helper call
 # using one explicit so a new dynamic query path cannot bypass the static inventory.
-REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
-    ("app/announcements.py", "load", "NOTES + condition + ' ORDER BY pinned DESC,i.created_at DESC,i.id'"),
-    ("app/calendar_service.py", "load", "EVENTS_SQL + condition"),
-    ("app/chores.py", "load_dates", "HISTORY + history_filter + \" ORDER BY c.status<>'pending',c.submitted_at DESC,c.id LIMIT 150\""),
-    ("app/meals.py", "current_entity", "sql + ' AND i.id=:id'"),
-    ("app/property_care.py", "_history_page", "query"),
-    ("app/rewards.py", "load", "REQUEST_SQL + filter_clause + \" ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200\""),
-}
+REVIEWED_DYNAMIC_QUERY_CALL_SITES = set()
 
 
 def has_household_predicate(sql):
@@ -524,12 +517,91 @@ def load(connection):
     def test_dynamic_query_builders_are_an_explicit_review_inventory(self):
         self.assertEqual(unresolved_dynamic_query_call_sites(), REVIEWED_DYNAMIC_QUERY_CALL_SITES)
 
+    def test_reward_request_list_resolves_with_household_and_child_visibility_predicates(self):
+        tree = ast.parse((ROOT / "app/rewards.py").read_text(encoding="utf-8"))
+        load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load")
+        queries = [(call, sql) for call, sql in sql_calls("app/rewards.py")
+                   if load.lineno < call.lineno < load.end_lineno and
+                   re.search(r"\bFROM\s+reward_redemptions\b", sql, re.IGNORECASE)]
+
+        self.assertEqual(len(queries), 1)
+        sql = queries[0][1]
+        self.assertTrue(has_household_predicate(sql), sql)
+        self.assertRegex(sql, r"\(:adult\s*=\s*1\s+OR\s+r\.member_id\s*=\s*:actor\)")
+
+    def test_announcement_list_resolves_with_household_role_and_archive_filters(self):
+        tree = ast.parse((ROOT / "app/announcements.py").read_text(encoding="utf-8"))
+        load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load")
+        queries = [(call, sql) for call, sql in sql_calls("app/announcements.py")
+                   if load.lineno < call.lineno < load.end_lineno and
+                   "FROM items i LEFT JOIN announcement_settings" in sql]
+
+        self.assertEqual(len(queries), 1)
+        sql = queries[0][1]
+        self.assertTrue(has_household_predicate(sql), sql)
+        for binding in (":include_expired", ":adult", ":display", ":actor"):
+            self.assertIn(binding, sql)
+
+    def test_calendar_list_resolves_member_and_calendar_filters(self):
+        tree = ast.parse((ROOT / "app/calendar_service.py").read_text(encoding="utf-8"))
+        load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load")
+        queries = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")
+                   if load.lineno < call.lineno < load.end_lineno and
+                   "FROM items i LEFT JOIN calendar_events" in sql]
+
+        self.assertEqual(len(queries), 1)
+        sql = queries[0][1]
+        self.assertTrue(has_household_predicate(sql), sql)
+        self.assertIn(":filter_member", sql)
+        self.assertIn(":filter_calendar", sql)
+
+    def test_chore_history_resolves_child_beneficiary_filter(self):
+        tree = ast.parse((ROOT / "app/chores.py").read_text(encoding="utf-8"))
+        load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load_dates")
+        queries = [(call, sql) for call, sql in sql_calls("app/chores.py")
+                   if load.lineno < call.lineno < load.end_lineno and "FROM chore_completions c" in sql
+                   and "ORDER BY c.status" in sql]
+
+        self.assertEqual(len(queries), 1)
+        sql = queries[0][1]
+        self.assertTrue(has_household_predicate(sql), sql)
+        self.assertIn(":child", sql)
+        self.assertIn(":actor", sql)
+
+    def test_meal_and_recipe_entity_queries_resolve_with_household_ids(self):
+        tree = ast.parse((ROOT / "app/meals.py").read_text(encoding="utf-8"))
+        current = next(node for node in tree.body
+                       if isinstance(node, ast.FunctionDef) and node.name == "current_entity")
+        queries = [(call, sql) for call, sql in sql_calls("app/meals.py")
+                   if current.lineno < call.lineno < current.end_lineno and "FROM items i" in sql]
+
+        self.assertEqual(len(queries), 2)
+        for call, sql in queries:
+            with self.subTest(line=call.lineno):
+                self.assertTrue(has_household_predicate(sql), sql)
+                self.assertIn("i.id=:id", sql)
+
+    def test_property_history_queries_resolve_with_household_predicates(self):
+        tree = ast.parse((ROOT / "app/property_care.py").read_text(encoding="utf-8"))
+        expected = {
+            "search_maintenance_history": "FROM maintenance_history h",
+            "search_vehicle_history": "FROM vehicle_services s",
+        }
+        for function_name, sql_fragment in expected.items():
+            function = next(node for node in tree.body
+                            if isinstance(node, ast.FunctionDef) and node.name == function_name)
+            queries = [(call, sql) for call, sql in sql_calls("app/property_care.py")
+                       if function.lineno < call.lineno < function.end_lineno and sql_fragment in sql]
+            with self.subTest(function=function_name):
+                self.assertEqual(len(queries), 1)
+                self.assertTrue(has_household_predicate(queries[0][1]), queries[0][1])
+
     def test_inventory_load_queries_resolve_as_household_scoped_location_filters(self):
         tree = ast.parse((ROOT / "app/inventory.py").read_text(encoding="utf-8"))
         load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "load")
         statements = [(call, sql) for call, sql in sql_calls("app/inventory.py")
-                      if load.lineno < call.lineno < load.end_lineno
-                      if re.search(r"\b(?:FROM\s+items|FROM\s+stock_movements)\b", sql, re.IGNORECASE)]
+                      if load.lineno < call.lineno < load.end_lineno and
+                      re.search(r"\b(?:FROM\s+items|FROM\s+stock_movements)\b", sql, re.IGNORECASE)]
 
         self.assertEqual(len(statements), 2)
         for call, sql in statements:

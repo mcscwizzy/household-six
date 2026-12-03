@@ -17,10 +17,10 @@ def load(database, user):
     household, actor = user["household_id"], user["id"]
     with database.connect() as connection:
         rewards = statement(connection, STORE_SQL + " ORDER BY title,id", h=household).mappings()
-        filter_clause = "" if user["role"] in ADULT_ROLES else " AND r.member_id=:actor"
-        requests = statement(connection, REQUEST_SQL + filter_clause +
+        requests = statement(connection, REQUEST_SQL +
+                             " AND (:adult=1 OR r.member_id=:actor)"
                              " ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200",
-                             h=household, actor=actor).mappings()
+                             h=household, adult=int(user["role"] in ADULT_ROLES), actor=actor).mappings()
         return {"rewards": [dict(reward) for reward in rewards if reward["points"] > 0],
                 "legacy": [dict(reward) for reward in statement(connection, STORE_SQL + " AND value=0", h=household).mappings()],
                 "requests": [dict(request) for request in requests], "balance": balance(connection, household, actor)}

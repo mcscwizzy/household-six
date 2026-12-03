@@ -28,6 +28,9 @@ EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i
     LEFT JOIN calendar_subscription_events se ON se.event_id=i.id AND se.household_id=i.household_id
     LEFT JOIN users u ON u.id=i.assigned_to AND u.household_id=i.household_id AND u.disabled_at IS NULL
     WHERE i.household_id=:h AND i.kind='event' AND i.deleted_at IS NULL"""
+CALENDAR_LIST_SQL = EVENTS_SQL + """
+    AND (:filter_member=0 OR i.assigned_to=:member)
+    AND (:filter_calendar=0 OR c.calendar_id=:calendar_id)"""
 
 
 def parse_date(value):
@@ -281,19 +284,17 @@ def load(database, user, start_value, end_value, member=None, calendar_id=None):
     end = parse_date(end_value) if end_value is not None else start + timedelta(days=31)
     if not 1 <= (end - start).days <= 62:
         raise DomainError(422, "Choose a date range of up to 62 days.")
-    condition = " AND i.assigned_to=:member" if member else ""
-    values = {"h": user["household_id"], "member": member}
     if calendar_id:
         with database.connect() as connection:
             selected = row(connection, "SELECT 1 FROM calendars WHERE household_id=:h AND id=:id",
                            h=user["household_id"], id=calendar_id)
         if not selected:
             raise DomainError(404, "That calendar was not found.")
-        condition += " AND c.calendar_id=:calendar_id"
-        values["calendar_id"] = calendar_id
     result, unscheduled = [], []
     with database.connect() as connection:
-        records = statement(connection, EVENTS_SQL + condition, **values).mappings()
+        records = statement(connection, CALENDAR_LIST_SQL, h=user["household_id"],
+                            filter_member=int(bool(member)), member=member,
+                            filter_calendar=int(bool(calendar_id)), calendar_id=calendar_id).mappings()
         for record in records:
             event = event_data(record, zone)
             if not event["start"]:
