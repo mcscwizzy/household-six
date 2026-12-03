@@ -2,6 +2,8 @@
 
 Household Six uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. This is a deployment procedure, not a physical-device acceptance report: the current branch has not been installed on a Synology NAS or accepted on an iPhone/iPad.
 
+Automated readiness check (December 3, 2026, code commit `2b8a5b15ed46510279c595642b10f6e6989143bb`): push run [#201](https://github.com/mcscwizzy/household-six/actions/runs/47140998191) and PR run [#202](https://github.com/mcscwizzy/household-six/actions/runs/47141010799) passed Compose restart/persistence, Chromium/WebKit and both CodeQL jobs. Local `docker-compose config -q` passed with Compose v1.29.2. This is not a target-NAS installation, resource benchmark or iPhone/iPad acceptance result.
+
 ## Before installing
 
 1. Check the NAS CPU architecture against the pinned Python image and confirm that Container Manager can run the Compose file. The app is limited to one CPU and 512 MiB. Optional Ollama uses two CPUs and 4 GiB, one loaded model and one concurrent inference.
@@ -43,7 +45,7 @@ The local continuation includes schema 45 for budget-entry edits and soft archiv
 
 On December 3, 2026, a separate disposable Compose v1.29.2 project reached healthy schema 45 with OCR enabled and AI, MCP and calendar integrations disabled. SQLite integrity and the health endpoint passed. Two idle Docker samples 30 seconds apart reported 0.24–0.26% CPU and 64.89–65.04 MiB of the app's 512 MiB limit. The project, named volumes and unique image were removed. This is a local idle sample only; it does not measure household load, AI inference or Synology hardware.
 
-Code commit `ba4e568` passed all five GitHub Actions jobs in [push run #191](https://github.com/mcscwizzy/household-six/actions/runs/47130201477) and PR run [#192](https://github.com/mcscwizzy/household-six/actions/runs/47130215181), including Compose persistence, Chromium/WebKit and both CodeQL jobs. Browser artifacts [push 15734288311](https://github.com/mcscwizzy/household-six/actions/runs/47130201477/artifacts/15734288311) and [PR 15734543142](https://github.com/mcscwizzy/household-six/actions/runs/47130215181/artifacts/15734543142) are retained through March 3, 2027. These CI jobs do not substitute for target NAS or iPhone/iPad acceptance. One photo-rendering CodeQL review thread remains unresolved; passing CI does not prove zero vulnerabilities.
+Code commit `2b8a5b1` passed all five GitHub Actions jobs in [push run #201](https://github.com/mcscwizzy/household-six/actions/runs/47140998191) and PR run [#202](https://github.com/mcscwizzy/household-six/actions/runs/47141010799); the current browser artifacts contain 64 screenshots each. These CI jobs do not substitute for target NAS or iPhone/iPad acceptance. One photo-rendering CodeQL review thread remains unresolved; passing CI does not prove zero vulnerabilities.
 
 Compose v1.29.2 once returned `KeyError: ContainerConfig` during forced container replacement. The isolated project recovered by bringing it down without deleting volumes and starting it again. The successful persistence rehearsal used `restart`. Validate the installed Compose implementation and its upgrade behavior on the target NAS before relying on it.
 
