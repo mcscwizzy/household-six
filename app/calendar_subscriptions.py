@@ -292,11 +292,10 @@ def _serialize_subscription(record):
     }
 
 
-def _subscription_record(connection, subscription_id, household=None):
-    condition = " AND s.household_id=:household" if household is not None else ""
+def _subscription_record(connection, subscription_id, household):
     return row(connection, """SELECT s.*,c.name AS calendar_name FROM calendar_subscriptions s
         JOIN calendars c ON c.id=s.calendar_id AND c.household_id=s.household_id
-        WHERE s.id=:id AND s.archived_at IS NULL""" + condition,
+        WHERE s.id=:id AND s.household_id=:household AND s.archived_at IS NULL""",
         id=subscription_id, household=household)
 
 

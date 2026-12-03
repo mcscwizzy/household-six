@@ -261,8 +261,8 @@ def process_due(database, *, today=None, limit=MAX_SCHEDULE_BATCH):
                 continue
             scheduled_for = next_due.isoformat()
             previous = row(connection, """SELECT ledger_entry_id FROM allowance_schedule_runs
-                WHERE schedule_id=:schedule AND scheduled_for=:scheduled_for""",
-                schedule=schedule["id"], scheduled_for=scheduled_for)
+                WHERE household_id=:household AND schedule_id=:schedule AND scheduled_for=:scheduled_for""",
+                household=schedule["household_id"], schedule=schedule["id"], scheduled_for=scheduled_for)
             if not previous:
                 entry_id = str(uuid.uuid4())
                 statement(connection, """INSERT INTO allowance_entries

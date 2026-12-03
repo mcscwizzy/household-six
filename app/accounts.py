@@ -85,7 +85,9 @@ def set_disabled(database, actor, target_id, disabled):
         statement(connection, """UPDATE users SET disabled_at=:disabled WHERE id=:id AND household_id=:household""",
                   disabled=disabled_at, id=target_id, household=actor["household_id"])
         if disabled:
-            statement(connection, "DELETE FROM sessions WHERE user_id=:id OR parent_user_id=:id", id=target_id)
+            statement(connection, """DELETE FROM sessions WHERE (user_id=:id OR parent_user_id=:id)
+                AND EXISTS (SELECT 1 FROM users u WHERE u.id=:id AND u.household_id=:household)""",
+                id=target_id, household=actor["household_id"])
         _audit(connection, actor, "member.disable" if disabled else "member.reactivate")
         connection.commit()
     return {"id": target_id, "active": not disabled}
@@ -101,7 +103,9 @@ def reset_password(database, actor, target_id, password):
             raise DomainError(403, "You are not allowed to reset this account password.")
         statement(connection, """UPDATE users SET password_hash=:password WHERE id=:id AND household_id=:household""",
                   password=hash_password(password), id=target_id, household=actor["household_id"])
-        statement(connection, "DELETE FROM sessions WHERE user_id=:id OR parent_user_id=:id", id=target_id)
+        statement(connection, """DELETE FROM sessions WHERE (user_id=:id OR parent_user_id=:id)
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id=:id AND u.household_id=:household)""",
+            id=target_id, household=actor["household_id"])
         _audit(connection, actor, "member.password.reset")
         connection.commit()
     return {"id": target_id, "sessionsRevoked": True}
@@ -115,8 +119,10 @@ def list_sessions(database, actor, target_id=None, current_id=None):
             raise DomainError(403, "You are not allowed to view this account's sessions.")
         rows = statement(connection, """SELECT device_id,created_at,expires_at,device_name FROM sessions
             WHERE (user_id=:member OR parent_user_id=:member) AND device_id IS NOT NULL AND expires_at>:now
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)
             ORDER BY created_at DESC,device_id""",
-                         member=target_id, now=datetime.now(timezone.utc).isoformat()).mappings()
+                         member=target_id, household=actor["household_id"],
+                         now=datetime.now(timezone.utc).isoformat()).mappings()
         return [{"id": row["device_id"], "createdAt": row["created_at"], "expiresAt": row["expires_at"],
                  "deviceName": row["device_name"], "current": row["device_id"] == current_id} for row in rows]
 
@@ -138,7 +144,9 @@ def revoke_session(database, actor, session_id, current_id=None):
                    or _may_manage_target(actor, target, "sessions.manage.household"))
         if not allowed:
             raise DomainError(403, "You are not allowed to revoke this session.")
-        statement(connection, "DELETE FROM sessions WHERE device_id=:session", session=session_id)
+        statement(connection, """DELETE FROM sessions WHERE device_id=:session
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)""",
+            session=session_id, household=actor["household_id"])
         _audit(connection, actor, "session.revoke")
         connection.commit()
     return {"revoked": True, "current": session_id == current_id}
@@ -359,8 +367,9 @@ def switch_profile(database, actor, session_hash, target_id, pin):
             if not parent:
                 raise DomainError(403, "The linked adult profile is not available.")
             _verify_parent_pin(connection, actor["household_id"], pin)
-            statement(connection, "UPDATE sessions SET user_id=:parent,parent_user_id=NULL WHERE id_hash=:session",
-                      parent=parent[0], session=session_hash)
+            statement(connection, """UPDATE sessions SET user_id=:parent,parent_user_id=NULL WHERE id_hash=:session
+                AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)""",
+                      parent=parent[0], session=session_hash, household=actor["household_id"])
             new_user_id = parent[0]
         else:
             _require_permission(actor, "parent_pin.manage", "You are not allowed to switch managed profiles.")
@@ -372,8 +381,10 @@ def switch_profile(database, actor, session_hash, target_id, pin):
             if not target:
                 raise DomainError(404, "This managed household profile was not found.")
             _verify_parent_pin(connection, actor["household_id"], pin)
-            statement(connection, "UPDATE sessions SET user_id=:target,parent_user_id=:parent WHERE id_hash=:session",
-                      target=target_id, parent=actor["id"], session=session_hash)
+            statement(connection, """UPDATE sessions SET user_id=:target,parent_user_id=:parent WHERE id_hash=:session
+                AND EXISTS (SELECT 1 FROM users u WHERE u.id=sessions.user_id AND u.household_id=:household)""",
+                      target=target_id, parent=actor["id"], session=session_hash,
+                      household=actor["household_id"])
             new_user_id = target_id
         _audit(connection, actor, "member.profile.switch")
         connection.commit()

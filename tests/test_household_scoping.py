@@ -8,6 +8,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def sql_text(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                       else " " for value in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return sql_text(node.left) + sql_text(node.right)
+    return ""
+
+
 def sql_calls(path):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -17,12 +28,8 @@ def sql_calls(path):
         if function not in {"row", "statement"}:
             continue
         query = node.args[1]
-        if isinstance(query, ast.Constant) and isinstance(query.value, str):
-            sql = query.value
-        elif isinstance(query, ast.JoinedStr):
-            sql = "".join(value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
-                          else " " for value in query.values)
-        else:
+        sql = sql_text(query)
+        if not sql:
             continue
         yield node, sql
 
@@ -94,6 +101,41 @@ class HouseholdScopingTest(unittest.TestCase):
                 self.assertIn(bound_household_expression(call), {
                     'actor["household_id"]', 'invitation["household_id"]',
                 })
+
+    def test_allowance_run_lookup_uses_schedule_household(self):
+        statements = [(call, sql) for call, sql in sql_calls("app/allowance.py")
+                      if re.search(r"\bSELECT\b.*\bFROM\s+allowance_schedule_runs\b", sql,
+                                   re.IGNORECASE | re.DOTALL)]
+
+        self.assertTrue(statements, "expected allowance schedule run lookup")
+        for call, sql in statements:
+            with self.subTest(sql=sql.strip()):
+                self.assertRegex(sql, r"\bhousehold_id\s*=\s*:[A-Za-z_]\w*")
+                self.assertEqual(bound_household_expression(call), 'schedule["household_id"]')
+
+    def test_calendar_subscription_record_lookup_requires_household(self):
+        statements = [(call, sql) for call, sql in sql_calls("app/calendar_subscriptions.py")
+                      if re.search(r"\bSELECT\b.*\bFROM\s+calendar_subscriptions\b", sql,
+                                   re.IGNORECASE | re.DOTALL)
+                      and "calendar_name" in sql
+                      and re.search(r"\bs\.id\s*=", sql, re.IGNORECASE)]
+
+        self.assertTrue(statements, "expected subscription record lookup")
+        for call, sql in statements:
+            with self.subTest(sql=sql.strip()):
+                self.assertTrue(_has_household_scoped_id(sql), sql)
+                self.assertEqual(bound_household_expression(call), "household")
+
+    def test_member_session_reads_and_deletes_are_household_scoped(self):
+        statements = [(call, sql) for call, sql in sql_calls("app/accounts.py")
+                      if re.search(r"\b(?:SELECT\b.*\bFROM\s+sessions\b|DELETE\s+FROM\s+sessions\b|UPDATE\s+sessions\b)",
+                                   sql, re.IGNORECASE | re.DOTALL)]
+
+        self.assertEqual(len(statements), 8, "expected the scoped session-management reads, updates and deletes")
+        for call, sql in statements:
+            with self.subTest(sql=sql.strip()):
+                self.assertRegex(sql, re.compile(r"\bhousehold_id\s*=\s*:[\w]+", re.IGNORECASE))
+                self.assertEqual(bound_household_expression(call), 'actor["household_id"]')
 
 
 if __name__ == "__main__":
