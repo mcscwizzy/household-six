@@ -32,28 +32,26 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/devotional.py", "SELECT r.source_key,r.household_id,r.created_by,h.timezone FROM scheduled_reminders r JOIN households h ON h.id=r.household_id WHERE r.source_key LIKE 'devotional.plan:%'"),
     ("app/private_mcp.py", "SELECT id,household_id,role FROM users WHERE username=:name COLLATE NOCASE AND disabled_at IS NULL"),
     ("app/documents.py", "SELECT 1 FROM documents WHERE storage_key=:key"),
-    # photos.load builds this statement after adding household_id=:household to conditions.
-    ("app/photos.py", "SELECT * FROM photos WHERE ORDER BY created_at DESC,id LIMIT 500"),
 }
 
 # Local SQL variables/builders are not fully resolved yet. Keep every helper call
 # using one explicit so a new dynamic query path cannot bypass the static inventory.
 REVIEWED_DYNAMIC_QUERY_CALL_SITES = {
-    ("app/budget.py", "_bill", "query"),
-    ("app/budget.py", "_goal", "query"),
-    ("app/budget.py", "_target", "query"),
-    ("app/budget.py", "_income", "query"),
-    ("app/budget.py", "_expense", "query"),
-    ("app/budget.py", "search_archives", "query_sql"),
-    ("app/devotional.py", "_get_prayer", "query"),
-    ("app/documents.py", "_visible_record", "query"),
-    ("app/documents.py", "_target_exists", "queries[target_type]"),
-    ("app/documents.py", "_attachments", "queries[link['type']]"),
-    ("app/documents.py", "load", "sql"),
-    ("app/emergency.py", "_get", "query"),
-    ("app/photos.py", "_record", "query"),
+    ("app/allowance.py", "load", "ENTRIES + ('' if adult else ' AND a.member_id=:actor') + ' ORDER BY a.created_at DESC,a.rowid DESC LIMIT 75'"),
+    ("app/allowance.py", "load", "WALLETS + ('' if adult else ' AND u.id=:actor') + ' GROUP BY u.id ORDER BY u.display_name,u.id'"),
+    ("app/announcements.py", "load", "NOTES + condition + ' ORDER BY pinned DESC,i.created_at DESC,i.id'"),
+    ("app/calendar_service.py", "load", "EVENTS_SQL + condition"),
+    ("app/calendar_subscriptions.py", "_current_source_event", "calendar_service.EVENTS_SQL + ' AND i.id=:id'"),
+    ("app/chores.py", "load_dates", "HISTORY + history_filter + \" ORDER BY c.status<>'pending',c.submitted_at DESC,c.id LIMIT 150\""),
+    ("app/inventory.py", "load", "'SELECT m.id,m.direction,m.amount,m.unit,m.created_at,i.title\\n            FROM stock_movements m JOIN items i ON i.id=m.item_id AND i.household_id=m.household_id\\n            LEFT JOIN inventory_stock s ON s.id=m.item_id AND s.household_id=m.household_id\\n            WHERE m.household_id=:h' + condition + ' ORDER BY m.created_at DESC,m.id DESC LIMIT 50'"),
+    ("app/inventory.py", "load", "ITEMS + condition + ' ORDER BY i.title,i.id'"),
+    ("app/meals.py", "current_entity", "sql + ' AND i.id=:id'"),
+    ("app/photos.py", "load", "'SELECT DISTINCT album FROM photos WHERE household_id=:household AND archived_at IS NULL AND ' + _visible_query(user) + ' ORDER BY album COLLATE NOCASE LIMIT 100'"),
     ("app/property_care.py", "_history_page", "query"),
+    ("app/rewards.py", "load", "REQUEST_SQL + filter_clause + \" ORDER BY r.status<>'pending',r.requested_at DESC,r.id LIMIT 200\""),
+    ("app/server.py", "read", "'SELECT id,display_name,role,color,avatar_key,managed_profile,disabled_at FROM users WHERE household_id=?' + disabled_clause + ' ORDER BY created_at'"),
     ("app/shopping.py", "find_item", "items('id=:id')"),
+    ("app/shopping.py", "load", "items('shopping_list_id IS :id') + ' ORDER BY completed, category COLLATE NOCASE,title COLLATE NOCASE,id'"),
 }
 
 
@@ -91,6 +89,8 @@ def literal_unscoped_tenant_queries():
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
         constants = module_sql_constants(tree)
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -101,7 +101,7 @@ def literal_unscoped_tenant_queries():
                 query_node = call.args[0]
             else:
                 continue
-            sql = sql_text(query_node, constants)
+            sql = sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache)
             if not re.match(r"\s*(?:SELECT|UPDATE|DELETE)\b", sql, re.IGNORECASE):
                 continue
             referenced_tables = {match.group(1).lower() for match in table_reference.finditer(sql)}
@@ -119,6 +119,7 @@ def unresolved_dynamic_query_call_sites():
         tree = ast.parse(source.read_text(encoding="utf-8"))
         constants = module_sql_constants(tree)
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -129,7 +130,7 @@ def unresolved_dynamic_query_call_sites():
                 query_node = call.args[0]
             else:
                 continue
-            if sql_text(query_node, constants):
+            if sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache):
                 continue
             parent = call
             scope = "module"
@@ -142,18 +143,42 @@ def unresolved_dynamic_query_call_sites():
     return unresolved
 
 
-def sql_text(node, constants=None):
-    constants = constants or {}
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+def sql_value(node, values):
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
     if isinstance(node, ast.Name):
-        return constants.get(node.id, "")
+        return values.get(node.id)
     if isinstance(node, ast.JoinedStr):
         return "".join(value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
                        else " " for value in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return sql_text(node.left, constants) + sql_text(node.right, constants)
-    return ""
+        left, right = sql_value(node.left, values), sql_value(node.right, values)
+        return left + right if isinstance(left, str) and isinstance(right, str) else None
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [sql_value(item, values) for item in node.elts]
+    if isinstance(node, ast.Dict):
+        return {sql_value(key, values): sql_value(value, values)
+                for key, value in zip(node.keys, node.values)}
+    if isinstance(node, ast.Subscript):
+        collection = sql_value(node.value, values)
+        key = sql_value(node.slice, values)
+        if isinstance(collection, dict):
+            if key in collection:
+                return collection[key]
+            candidates = [value for value in collection.values() if isinstance(value, str)]
+            return "\n".join(candidates) if candidates else None
+        return None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join":
+        separator = sql_value(node.func.value, values)
+        joined = sql_value(node.args[0], values) if node.args else None
+        if isinstance(separator, str) and isinstance(joined, list):
+            return separator.join(value for value in joined if isinstance(value, str))
+    return None
+
+
+def sql_text(node, values=None):
+    value = sql_value(node, values or {})
+    return value if isinstance(value, str) else ""
 
 
 def module_sql_constants(tree):
@@ -162,8 +187,8 @@ def module_sql_constants(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        value = sql_text(node.value, constants)
-        if not value:
+        value = sql_value(node.value, constants)
+        if not isinstance(value, str) or not value:
             continue
         for target in targets:
             if isinstance(target, ast.Name):
@@ -171,9 +196,62 @@ def module_sql_constants(tree):
     return constants
 
 
+def sql_for_call(tree, call, query_node, constants=None, parents=None, scope_nodes_cache=None):
+    values = dict(constants if constants is not None else module_sql_constants(tree))
+    parents = parents if parents is not None else {
+        child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
+    }
+    parent = call
+    scope = None
+    while parent in parents:
+        parent = parents[parent]
+        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = parent
+            break
+    if scope is not None:
+        scope_nodes_cache = scope_nodes_cache if scope_nodes_cache is not None else {}
+        if scope not in scope_nodes_cache:
+            def scoped_nodes(node):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    yield child
+                    yield from scoped_nodes(child)
+
+            scope_nodes_cache[scope] = sorted(
+                scoped_nodes(scope), key=lambda item: (getattr(item, "lineno", 0),
+                                                        getattr(item, "col_offset", 0)),
+            )
+        ordered = scope_nodes_cache[scope]
+        for node in ordered:
+            if getattr(node, "lineno", call.lineno) >= call.lineno:
+                continue
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                value = sql_value(node.value, values)
+                for target in targets:
+                    if isinstance(target, ast.Name) and value is not None:
+                        values[target.id] = value
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and isinstance(node.op, ast.Add):
+                current, addition = values.get(node.target.id), sql_value(node.value, values)
+                if isinstance(current, str) and isinstance(addition, str):
+                    values[node.target.id] = current + addition
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                operation = node.value
+                if (isinstance(operation.func, ast.Attribute) and operation.func.attr == "append" and
+                        isinstance(operation.func.value, ast.Name)):
+                    sequence = values.get(operation.func.value.id)
+                    appended = sql_value(operation.args[0], values) if operation.args else None
+                    if isinstance(sequence, list):
+                        sequence.append(appended)
+    return sql_text(query_node, values)
+
+
 def sql_calls(path):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     constants = module_sql_constants(tree)
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    scope_nodes_cache = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or len(node.args) < 2:
             continue
@@ -181,7 +259,7 @@ def sql_calls(path):
         if function not in {"row", "statement"}:
             continue
         query = node.args[1]
-        sql = sql_text(query, constants)
+        sql = sql_for_call(tree, node, query, constants, parents, scope_nodes_cache)
         if not sql:
             continue
         yield node, sql
@@ -248,6 +326,17 @@ class HouseholdScopingTest(unittest.TestCase):
     def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
         statements = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")
                       if isinstance(call.args[1], ast.Name) and call.args[1].id == "EVENTS_SQL"]
+
+        self.assertEqual(len(statements), 1)
+        self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
+
+    def test_local_query_variable_is_resolved_with_its_household_predicate(self):
+        tree = ast.parse((ROOT / "app/budget.py").read_text(encoding="utf-8"))
+        bill_function = next(node for node in tree.body
+                             if isinstance(node, ast.FunctionDef) and node.name == "_bill")
+        statements = [(call, sql) for call, sql in sql_calls("app/budget.py")
+                      if bill_function.lineno < call.lineno < bill_function.end_lineno
+                      and isinstance(call.args[1], ast.Name) and call.args[1].id == "query"]
 
         self.assertEqual(len(statements), 1)
         self.assertTrue(has_household_predicate(statements[0][1]), statements[0][1])
