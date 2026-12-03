@@ -19,11 +19,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_service, calendar_subscriptions, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_providers, calendar_service, calendar_subscriptions, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -815,12 +815,24 @@ def calendar_caldav_subscriptions_enabled():
         return False
 
 
+def calendar_google_subscriptions_enabled():
+    return calendar_providers.provider_configuration("google") is not None
+
+
+def calendar_microsoft_subscriptions_enabled():
+    return calendar_providers.provider_configuration("microsoft") is not None
+
+
 def calendar_subscription_sources_enabled():
     sources = set()
     if calendar_ics_subscriptions_enabled():
         sources.add("ics")
     if calendar_caldav_subscriptions_enabled():
         sources.add("caldav")
+    if calendar_google_subscriptions_enabled():
+        sources.add("google")
+    if calendar_microsoft_subscriptions_enabled():
+        sources.add("microsoft")
     return sources
 
 
@@ -1184,8 +1196,128 @@ def calendar_subscriptions_read(request: Request):
     require_permission(user, "calendar.read")
     _require_calendar_subscription_feature()
     data = calendar_subscriptions.load_subscriptions(database.engine(DB_PATH), user)
+    provider_accounts = ({"providers": []} if user["role"] not in PRIVILEGED else
+                         calendar_providers.load_provider_accounts(database.engine(DB_PATH), dict(user)))
     return {**data, "icsEnabled": calendar_ics_subscriptions_enabled(),
-            "caldavEnabled": calendar_caldav_subscriptions_enabled()}
+            "caldavEnabled": calendar_caldav_subscriptions_enabled(),
+            "googleEnabled": calendar_google_subscriptions_enabled(),
+            "microsoftEnabled": calendar_microsoft_subscriptions_enabled(),
+            **provider_accounts}
+
+
+def _provider_feature(provider):
+    configuration = calendar_providers.provider_configuration(provider)
+    if configuration is None:
+        raise DomainError(404, "That calendar provider was not found.")
+    return configuration
+
+
+def _provider_adult(user):
+    if user["role"] not in PRIVILEGED:
+        raise DomainError(403, "Only an adult can manage calendar providers.")
+
+
+@app.post("/api/calendar/providers/{provider}/connect", name="calendar.provider.connect")
+async def calendar_provider_connect(request: Request, provider: str):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    data = await context.body(8192)
+    user = authorized(context, mutation=data)
+    _provider_adult(user)
+    if set(data) != {"csrf"}:
+        raise DomainError(422, "Check the calendar provider request and try again.")
+    configuration = _provider_feature(provider)
+    redirect_uri = calendar_providers.provider_redirect_uri(provider)
+
+    def begin():
+        state, _verifier, challenge = calendar_providers.create_oauth_state(
+            database.engine(DB_PATH), dict(user), user["id_hash"], provider)
+        authorization_url = calendar_providers.provider_authorization_url(
+            provider, configuration["client_id"], redirect_uri, state, challenge)
+        return JSONResponse({"authorizationUrl": authorization_url}, headers={
+            "Cache-Control": "private, no-store", "Pragma": "no-cache",
+        })
+
+    return await run_in_threadpool(begin)
+
+
+@app.get("/api/calendar/providers/{provider}/callback", name="calendar.provider.callback")
+async def calendar_provider_callback(request: Request, provider: str):
+    context = RequestContext(request)
+    user = authorized(context)
+    require_permission(user, "calendar.write")
+    _provider_adult(user)
+    _provider_feature(provider)
+    query = request.query_params
+    states = query.getlist("state")
+    codes = query.getlist("code")
+    errors = query.getlist("error")
+    if len(states) != 1 or len(codes) > 1 or len(errors) > 1:
+        raise DomainError(400, "Calendar authorization could not be completed.")
+    provider_user = dict(user)
+    verifier = await run_in_threadpool(
+        calendar_providers.consume_oauth_state, database.engine(DB_PATH), states[0], provider,
+        provider_user, user["id_hash"])
+    base = os.environ.get("APP_URL", "").rstrip("/")
+    if not verifier:
+        raise DomainError(400, "Calendar authorization could not be completed.")
+    if errors:
+        return RedirectResponse(base + "/?calendarProvider=cancelled", status_code=303)
+    code = codes[0] if codes else ""
+    redirect_uri = calendar_providers.provider_redirect_uri(provider)
+    try:
+        tokens = await run_in_threadpool(
+            calendar_providers.exchange_authorization_code, provider, code, verifier, redirect_uri)
+        saved = await run_in_threadpool(
+            calendar_providers.save_provider_account, database.engine(DB_PATH), provider_user, provider, tokens)
+    except (FeedFetchError, DomainError):
+        return RedirectResponse(base + "/?calendarProvider=error", status_code=303)
+    EVENTS.publish(user["household_id"], {
+        "kind": "calendar", "id": saved["id"], "action": "provider.connected",
+    })
+    return RedirectResponse(base + "/?calendarProvider=connected", status_code=303)
+
+
+@app.get("/api/calendar/providers/{provider}/calendars", name="calendar.provider.calendars")
+async def calendar_provider_calendars(request: Request, provider: str):
+    user = authorized(RequestContext(request))
+    require_permission(user, "calendar.read")
+    _provider_adult(user)
+    _provider_feature(provider)
+
+    def load():
+        records = calendar_providers.load_provider_accounts(database.engine(DB_PATH), dict(user))["providers"]
+        account = next((item for item in records if item["provider"] == provider), None)
+        if not account:
+            raise DomainError(404, "That calendar provider account was not found.")
+        access_token = calendar_providers.provider_access_token(
+            database.engine(DB_PATH), user["household_id"], account["id"], provider)
+        try:
+            calendars = calendar_providers.provider_calendar_list(provider, access_token)
+        except FeedFetchError:
+            raise DomainError(503, "Calendar provider calendars could not be loaded.") from None
+        return JSONResponse({"calendars": calendars}, headers={
+            "Cache-Control": "private, no-store", "Pragma": "no-cache",
+        })
+
+    return await run_in_threadpool(load)
+
+
+@app.delete("/api/calendar/providers/accounts/{account_id}", name="calendar.provider.disconnect")
+async def calendar_provider_disconnect(request: Request, account_id: str):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    data = await context.body(8192)
+    user = authorized(context, mutation=data)
+    _provider_adult(user)
+    if set(data) != {"csrf"}:
+        raise DomainError(422, "Check the calendar provider request and try again.")
+    await run_in_threadpool(calendar_providers.disconnect_provider_account,
+                            database.engine(DB_PATH), dict(user), account_id)
+    EVENTS.publish(user["household_id"], {"kind": "calendar", "action": "provider.disconnected"})
+    return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
 
 
 async def _subscription_write_context(request):

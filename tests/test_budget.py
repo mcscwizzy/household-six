@@ -369,7 +369,7 @@ class BudgetTest(unittest.TestCase):
                 self.assertEqual((expense["id"], expense["description"], expense["amount_cents"],
                                   expense["mutation_id"], expense["version"], expense["active"]),
                                  ("legacy-expense", "Legacy meal", 678, "migration-mutation", 1, 1))
-                self.assertEqual(version, 46)
+                self.assertEqual(version, 47)
             finally:
                 database.engine.cache_clear()
 

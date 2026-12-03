@@ -75,13 +75,38 @@ function subscriptionTimestamp(value) {
 function subscriptionPanel(state, canManage) {
   if (!canManage || !state?.enabled) return '';
   const feeds = state.subscriptions || [];
+  const providerRows = [
+    ['google', 'Google Calendar', state.googleEnabled],
+    ['microsoft', 'Microsoft Outlook', state.microsoftEnabled],
+  ].filter(([, , enabled]) => enabled).map(([provider, label]) => {
+    const account = (state.providers || []).find(item => item.provider === provider);
+    if (!account) return '<article class="calendar-provider-item"><strong>' + h(label) + '</strong>' +
+      '<span class="item-detail">Optional read-only sync</span>' +
+      '<button class="secondary" type="button" data-calendar-provider-connect="' + h(provider) +
+      '"' + (state.providerBusy ? ' disabled' : '') + '>Connect ' + h(label) + '</button></article>';
+    return '<article class="calendar-provider-item"><strong>' + h(label) + ' connected</strong>' +
+      '<span class="item-detail">Read-only access · tokens are encrypted on this server</span>' +
+      '<div class="actions"><button class="secondary" type="button" data-calendar-provider-calendars="' +
+      h(provider) + '"' + (state.providerBusy ? ' disabled' : '') + '>Load calendars</button>' +
+      '<button class="secondary danger" type="button" data-calendar-provider-disconnect="' +
+      h(account.id) + '"' + (state.providerBusy ? ' disabled' : '') + '>Disconnect</button></div></article>';
+  }).join('');
+  const providerOptions = [
+    ['google', 'Google Calendar', state.googleEnabled],
+    ['microsoft', 'Microsoft Outlook', state.microsoftEnabled],
+  ].filter(([, , enabled]) => enabled)
+    .map(([value, label]) => '<option value="' + h(value) + '">' + h(label) + '</option>').join('');
   const cards = feeds.map(feed => {
     const status = feed.status === 'synced' ? 'Up to date' : feed.status === 'pending'
       ? 'Waiting for first sync' : 'Needs attention';
     const safeError = SUBSCRIPTION_ERRORS[feed.safeErrorCode] || '';
     const busy = !!state.busyId;
-    const sourceEnabled = feed.sourceType === 'caldav' ? state.caldavEnabled : state.icsEnabled !== false;
-    const sourceLabel = feed.sourceType === 'caldav' ? 'CalDAV · read-only' : 'Public iCalendar · read-only';
+    const sourceEnabled = feed.sourceType === 'caldav' ? state.caldavEnabled
+      : feed.sourceType === 'google' ? state.googleEnabled
+        : feed.sourceType === 'microsoft' ? state.microsoftEnabled : state.icsEnabled !== false;
+    const sourceLabel = feed.sourceType === 'caldav' ? 'CalDAV · read-only'
+      : feed.sourceType === 'google' ? 'Google Calendar · read-only'
+        : feed.sourceType === 'microsoft' ? 'Microsoft Outlook · read-only' : 'Public iCalendar · read-only';
     return `<article class="calendar-subscription-item">
       <div><strong>${h(feed.name)}</strong><span class="calendar-event-calendar" style="--calendar-color:#78937D">${h(feed.calendarName)}</span>
         <span class="calendar-subscription-source">${h(sourceLabel)}</span></div>
@@ -96,13 +121,15 @@ function subscriptionPanel(state, canManage) {
   return `<section class="card calendar-subscriptions" aria-labelledby="calendar-subscriptions-heading">
     <h2 id="calendar-subscriptions-heading">Read-only calendar subscriptions</h2>
     <p class="item-detail">Imported events are read-only and update from their source. Source addresses and account credentials stay private.</p>
+    ${providerRows}
     <form id="calendar-subscription-form" class="form">
       <label class="field">Feed name<input name="name" maxlength="80" autocomplete="off" required></label>
       <label class="field">Source type<select name="sourceType" required>
         <option value="ics">Public iCalendar feed</option>
+        ${providerOptions}
         ${state.caldavEnabled ? '<option value="caldav">CalDAV account</option>' : ''}
       </select></label>
-      <label class="field">Public feed or CalDAV server URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/calendar/" required></label>
+      <label class="field" data-subscription-url>Public feed or CalDAV server URL<input type="url" name="url" maxlength="2048" autocomplete="off" placeholder="https://calendar.example/calendar/" required></label>
       ${state.caldavEnabled ? `<fieldset data-caldav-credentials hidden><legend>CalDAV credentials</legend>
         <label class="field">Account name<input name="username" maxlength="320" autocomplete="username"></label>
         <label class="field">App-specific password<input type="password" name="appPassword" maxlength="512" autocomplete="new-password"></label>
@@ -113,6 +140,12 @@ function subscriptionPanel(state, canManage) {
         <label class="field">Discovered event calendar<select data-caldav-select></select></label>
         <p class="item-detail" data-caldav-discovery-status></p>
       </div>` : ''}
+      <fieldset data-provider-calendar-list hidden><legend>Provider calendar</legend>
+        <label class="field">Choose a connected calendar<select name="externalCalendarId" data-provider-calendar-select>
+          <option value="">Load and choose a provider calendar</option>
+        </select></label>
+        <p class="item-detail" data-provider-calendar-status aria-live="polite"></p>
+      </fieldset>
       <label class="field">Add events to<select name="calendarId" required>
         ${(state.calendars || []).map(calendar => `<option value="${h(calendar.id)}">${h(calendar.name)}</option>`).join('')}
       </select></label>

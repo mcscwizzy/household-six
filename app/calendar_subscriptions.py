@@ -752,26 +752,44 @@ def _subscription_record(connection, subscription_id, household):
 
 
 def create_subscription(database, user, data, *, resolver=None):
-    """Create an adult-managed read-only ICS or CalDAV source; never return secrets."""
+    """Create an adult-managed read-only calendar source; never return secrets."""
     if user["role"] not in {"owner", "admin", "adult"}:
         raise DomainError(403, "Only an adult can manage calendar subscriptions.")
-    allowed = {"csrf", "mutationId", "name", "url", "calendarId", "sourceType", "username", "appPassword"}
+    allowed = {"csrf", "mutationId", "name", "url", "calendarId", "sourceType", "username", "appPassword",
+               "providerAccountId", "externalCalendarId"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise DomainError(422, "Check the calendar subscription fields and try again.")
     name = clean(data.get("name"), 80, required=True)
     source_type = data.get("sourceType", "ics")
-    if not isinstance(source_type, str) or source_type not in {"ics", "caldav"}:
+    if not isinstance(source_type, str) or source_type not in {"ics", "caldav", "google", "microsoft"}:
         raise DomainError(422, "Choose a supported read-only calendar source.")
-    url = data.get("url")
-    try:
-        validate_feed_url(url, resolver=resolver)
-    except FeedFetchError:
-        raise DomainError(422, "Choose a public HTTPS calendar address.") from None
+    provider_account_id = None
+    external_calendar_id = None
+    if source_type in {"google", "microsoft"}:
+        if any(key in data for key in ("url", "username", "appPassword")):
+            raise DomainError(422, "Check the calendar subscription fields and try again.")
+        provider_account_id = clean(data.get("providerAccountId"), 64, required=True)
+        external_calendar_id = data.get("externalCalendarId")
+        if (not isinstance(external_calendar_id, str) or not 1 <= len(external_calendar_id) <= 2048
+                or any(ord(character) < 0x20 or ord(character) == 0x7f for character in external_calendar_id)):
+            raise DomainError(422, "Choose a calendar from the connected provider.")
+        url = ("https://www.googleapis.com/calendar/v3" if source_type == "google"
+               else "https://graph.microsoft.com/v1.0")
+    else:
+        if "providerAccountId" in data or "externalCalendarId" in data:
+            raise DomainError(422, "Provider calendars require a connected account.")
+        url = data.get("url")
+        try:
+            validate_feed_url(url, resolver=resolver)
+        except FeedFetchError:
+            raise DomainError(422, "Choose a public HTTPS calendar address.") from None
     calendar_id = clean(data.get("calendarId"), 64, required=True)
     household = user["household_id"]
     now = _utc_now()
     subscription_id = str(uuid.uuid4())
     credentials_ciphertext = None
+    if source_type in {"google", "microsoft"}:
+        provider_account_id = clean(provider_account_id, 64, required=True)
     if source_type == "caldav":
         credentials_ciphertext = encrypt_caldav_credentials(
             subscription_id, household, data.get("username"), data.get("appPassword"))
@@ -783,6 +801,12 @@ def create_subscription(database, user, data, *, resolver=None):
                        h=household, id=calendar_id)
         if not calendar:
             raise DomainError(422, "Choose a calendar in this household.")
+        if source_type in {"google", "microsoft"}:
+            account = row(connection, """SELECT id FROM calendar_provider_accounts
+                WHERE id=:id AND household_id=:household AND provider=:provider""",
+                id=provider_account_id, household=household, provider=source_type)
+            if not account:
+                raise DomainError(422, "Connect this calendar provider before adding one of its calendars.")
         mutation = Mutation(connection, user, "calendar.subscription.create", data, None)
         if mutation.replay_id:
             existing = _subscription_record(connection, mutation.replay_id, household)
@@ -791,10 +815,14 @@ def create_subscription(database, user, data, *, resolver=None):
             connection.commit()
             return 201, _serialize_subscription(existing), None
         statement(connection, """INSERT INTO calendar_subscriptions
-            (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,status,next_sync_at,created_by)
-            VALUES(:id,:household,:calendar,:name,:url,:source_type,:credentials,'pending',:next_sync,:actor)""",
+            (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,
+             provider_account_id,external_calendar_id,status,next_sync_at,created_by)
+            VALUES(:id,:household,:calendar,:name,:url,:source_type,:credentials,
+                   :provider_account,:external_calendar,'pending',:next_sync,:actor)""",
             id=subscription_id, household=household, calendar=calendar_id, name=name, url=url,
-            source_type=source_type, credentials=credentials_ciphertext, next_sync=_iso(now), actor=user["id"])
+            source_type=source_type, credentials=credentials_ciphertext,
+            provider_account=provider_account_id, external_calendar=external_calendar_id,
+            next_sync=_iso(now), actor=user["id"])
         mutation.finish(subscription_id, 1)
         created = _subscription_record(connection, subscription_id, household)
         connection.commit()
@@ -1029,7 +1057,7 @@ def _reconcile(database, subscription_id, household_id, records, response, now):
 
 
 def sync_subscription(database, subscription_id, *, household_id, fetcher=fetch_feed,
-                      caldav_fetcher=None, now=None):
+                      caldav_fetcher=None, provider_fetcher=None, now=None):
     """Fetch and atomically reconcile one feed, preserving old events on failure."""
     if not isinstance(household_id, str) or not household_id:
         raise DomainError(404, "That calendar subscription was not found.")
@@ -1037,12 +1065,14 @@ def sync_subscription(database, subscription_id, *, household_id, fetcher=fetch_
         raise DomainError(409, "A calendar feed sync is already running.")
     try:
         return _sync_subscription(database, subscription_id, household_id=household_id,
-                                  fetcher=fetcher, caldav_fetcher=caldav_fetcher or fetch_caldav_feed, now=now)
+                                  fetcher=fetcher, caldav_fetcher=caldav_fetcher or fetch_caldav_feed,
+                                  provider_fetcher=provider_fetcher, now=now)
     finally:
         _SYNC_LOCK.release()
 
 
-def _sync_subscription(database, subscription_id, *, household_id, fetcher, caldav_fetcher, now):
+def _sync_subscription(database, subscription_id, *, household_id, fetcher, caldav_fetcher,
+                       provider_fetcher, now):
     moment = _utc_now(now)
     with database.connect() as connection:
         subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
@@ -1058,6 +1088,11 @@ def _sync_subscription(database, subscription_id, *, household_id, fetcher, cald
             except DomainError:
                 return _mark_failure(database, subscription_id, household_id, "invalid_response", moment)
             response = caldav_fetcher(subscription["source_url"], username, password)
+        elif subscription["source_type"] in {"google", "microsoft"}:
+            if provider_fetcher is None:
+                from app.calendar_providers import provider_subscription_snapshot
+                provider_fetcher = provider_subscription_snapshot
+            response = provider_fetcher(database, subscription, now=moment)
         else:
             response = fetcher(subscription["source_url"], subscription["etag"], subscription["last_modified"])
         if not isinstance(response, FeedResponse) or type(response.status) is not int:
@@ -1109,7 +1144,8 @@ def calendar_service_read_ics(raw, timezone_name):
                                      max_events=MAX_FEED_EVENTS)
 
 
-def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, allowed_sources=None):
+def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, provider_fetcher=None,
+             allowed_sources=None):
     """Lease and process no more than two due feeds sequentially per poll."""
     moment = _utc_now(now)
     try:
@@ -1118,7 +1154,8 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, allowed_sour
         limit = 0
     if not limit:
         return []
-    sources = {"ics", "caldav"} if allowed_sources is None else set(allowed_sources) & {"ics", "caldav"}
+    sources = ({"ics", "caldav", "google", "microsoft"} if allowed_sources is None
+               else set(allowed_sources) & {"ics", "caldav", "google", "microsoft"})
     if not sources:
         return []
     lease_expiry = _iso(moment + timedelta(minutes=2))
@@ -1126,9 +1163,11 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, allowed_sour
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         due = statement(connection, """SELECT id,household_id FROM calendar_subscriptions
             WHERE archived_at IS NULL AND next_sync_at<=:now
-              AND ((:allow_ics=1 AND source_type='ics') OR (:allow_caldav=1 AND source_type='caldav'))
+              AND ((:allow_ics=1 AND source_type='ics') OR (:allow_caldav=1 AND source_type='caldav')
+                OR (:allow_google=1 AND source_type='google') OR (:allow_microsoft=1 AND source_type='microsoft'))
             ORDER BY next_sync_at,id LIMIT :limit""", now=_iso(moment), limit=limit,
-            allow_ics=int("ics" in sources), allow_caldav=int("caldav" in sources)).mappings().all()
+            allow_ics=int("ics" in sources), allow_caldav=int("caldav" in sources),
+            allow_google=int("google" in sources), allow_microsoft=int("microsoft" in sources)).mappings().all()
         for subscription in due:
             statement(connection, """UPDATE calendar_subscriptions SET next_sync_at=:lease,
                 updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household AND archived_at IS NULL""",
@@ -1139,7 +1178,7 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, allowed_sour
         try:
             results.append(sync_subscription(database, subscription["id"],
                                              household_id=subscription["household_id"],
-                                             fetcher=fetcher, now=moment))
+                                             fetcher=fetcher, provider_fetcher=provider_fetcher, now=moment))
         except DomainError as error:
             if error.status != 409:
                 raise

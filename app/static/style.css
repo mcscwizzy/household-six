@@ -88,6 +88,11 @@
 .calendar-subscriptions .form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); align-items:end; }
 .calendar-subscriptions .field { min-width:0; }
 .calendar-subscriptions input[type=url] { width:100%; max-width:none; }
+.calendar-provider-item { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 0; border-top:1px solid var(--line); }
+.calendar-provider-item .item-detail { flex:1 1 180px; }
+.calendar-provider-item .actions { margin-inline-start:auto; }
+.calendar-subscriptions [data-provider-calendar-list] { min-width:0; border:1px solid var(--line); border-radius:10px; padding:10px; }
+.calendar-subscriptions [data-provider-calendar-list] legend { padding-inline:5px; color:var(--muted); font-size:.82rem; }
 .calendar-subscription-list { display:grid; gap:10px; margin-top:14px; }
 .calendar-subscription-item { border-top:1px solid var(--line); padding-top:12px; min-width:0; }
 .calendar-subscription-item strong { overflow-wrap:anywhere; }

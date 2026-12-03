@@ -42,11 +42,22 @@ class BackupRestoreTest(unittest.TestCase):
                      MCP_HTTP_ALLOWED_ORIGINS="https://householdsix.home.arpa:8443",
                      MCP_HTTP_REQUESTS_PER_MINUTE="120",CALENDAR_ICS_SUBSCRIPTIONS_ENABLED="true",
                      CALENDAR_CALDAV_ENABLED="true",CALDAV_CREDENTIALS_KEY="61"*32,
+                     CALENDAR_GOOGLE_ENABLED="true",CALENDAR_MICROSOFT_ENABLED="false",
+                     GOOGLE_CALENDAR_CLIENT_ID="public-client-id",
+                     GOOGLE_CALENDAR_CLIENT_SECRET="do-not-back-up-google-secret",
+                     MICROSOFT_CALENDAR_CLIENT_SECRET="do-not-back-up-microsoft-secret",
+                     CALENDAR_PROVIDER_CREDENTIALS_KEY="62"*32,
                      HOUSEHOLD_SECRET_FOR_TEST="do-not-back-up")
             command = (
                 "from app.server import migrate,connect;migrate();c=connect();"
                 "c.execute(\"INSERT INTO households(id,name) VALUES('home','Home')\");"
                 "c.execute(\"INSERT INTO users(id,household_id,username,password_hash,display_name,role) VALUES('owner','home','owner','hash','Owner','owner')\");"
+                "from app.calendar_providers import encrypt_provider_tokens;"
+                "provider_token_cipher=encrypt_provider_tokens('google-account','home','google',"
+                "{'access_token':'private-provider-access','refresh_token':'private-provider-refresh',"
+                "'expires_at':'2026-12-04T00:00:00Z','token_type':'Bearer'});"
+                "c.execute(\"INSERT INTO calendar_provider_accounts(id,household_id,provider,display_name,token_ciphertext,expires_at,created_by) VALUES(?,?,?,?,?,?,?)\","
+                "('google-account','home','google','Google Calendar',provider_token_cipher,'2026-12-04T00:00:00Z','owner'));"
                 "c.execute(\"INSERT INTO calendar_subscriptions(id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,next_sync_at,created_by) VALUES('caldav-source','home','home:family','Family CalDAV','https://calendar.example/dav/family/','caldav',X'00112233445566778899aabbccddeeff','2026-12-04T12:00:00Z','owner')\");"
                 f"c.execute(\"INSERT INTO documents(id,household_id,title,category,access_scope,original_name,storage_key,content_type,size_bytes,sha256,created_by) VALUES('doc','home','Proof','other','adults','proof.png',{storage_key!r},'image/png',{len(content)},{hashlib.sha256(content).hexdigest()!r},'owner')\");"
                 f"c.execute(\"INSERT INTO photos(id,household_id,album,caption,access_scope,display_allowed,original_name,storage_key,thumbnail_key,content_type,size_bytes,sha256,thumbnail_size_bytes,thumbnail_sha256,created_by) VALUES('photo','home','Family','Trip','household',1,'photo.png',{photo_key!r},{thumb_key!r},'image/png',{len(photo_content)},{hashlib.sha256(photo_content).hexdigest()!r},{len(thumb_content)},{hashlib.sha256(thumb_content).hexdigest()!r},'owner')\");"
@@ -66,6 +77,9 @@ class BackupRestoreTest(unittest.TestCase):
                 self.assertEqual(con.execute("SELECT content_type FROM photos WHERE id='clip'").fetchone()[0], "video/mp4")
                 self.assertEqual(con.execute("SELECT source_type,credentials_ciphertext FROM calendar_subscriptions WHERE id='caldav-source'").fetchone(),
                                  ("caldav", bytes.fromhex("00112233445566778899aabbccddeeff")))
+                provider_account = con.execute("SELECT provider,token_ciphertext FROM calendar_provider_accounts WHERE id='google-account'").fetchone()
+                self.assertEqual(provider_account[0], "google")
+                self.assertNotIn(b"private-provider-access", provider_account[1])
             self.assertEqual((restored/"documents"/storage_key).read_bytes(), content)
             self.assertEqual((restored/"photos"/photo_key).read_bytes(), photo_content)
             self.assertEqual((restored/"photos"/thumb_key).read_bytes(), thumb_content)
@@ -79,8 +93,22 @@ class BackupRestoreTest(unittest.TestCase):
             self.assertEqual(config["environment"]["MCP_HTTP_REQUESTS_PER_MINUTE"], "120")
             self.assertEqual(config["environment"]["CALENDAR_ICS_SUBSCRIPTIONS_ENABLED"], "true")
             self.assertEqual(config["environment"]["CALENDAR_CALDAV_ENABLED"], "true")
+            self.assertEqual(config["environment"]["CALENDAR_GOOGLE_ENABLED"], "true")
+            self.assertEqual(config["environment"]["CALENDAR_MICROSOFT_ENABLED"], "false")
+            self.assertEqual(config["environment"]["GOOGLE_CALENDAR_CLIENT_ID"], "public-client-id")
+            self.assertNotIn("GOOGLE_CALENDAR_CLIENT_SECRET", config["environment"])
+            self.assertNotIn("MICROSOFT_CALENDAR_CLIENT_SECRET", config["environment"])
+            self.assertNotIn("CALENDAR_PROVIDER_CREDENTIALS_KEY", config["environment"])
             self.assertNotIn("CALDAV_CREDENTIALS_KEY", config["environment"])
             self.assertNotIn("HOUSEHOLD_SECRET_FOR_TEST", config["environment"])
+            with sqlite3.connect(data/"household.sqlite3") as con:
+                original_provider_cipher = con.execute(
+                    "SELECT token_ciphertext FROM calendar_provider_accounts WHERE id='google-account'").fetchone()[0]
+            self.assertEqual(provider_account[1], original_provider_cipher)
+            with tarfile.open(archive, "r:gz") as saved_archive:
+                snapshot_db = saved_archive.extractfile("household.sqlite3").read()
+            self.assertNotIn(b"private-provider-access", snapshot_db)
+            self.assertNotIn(b"private-provider-refresh", snapshot_db)
             self.assertNotEqual((restored/"documents"/storage_key).stat().st_mode & 0o777, 0o644)
             self.assertNotEqual((restored/"photos"/photo_key).stat().st_mode & 0o777, 0o644)
 

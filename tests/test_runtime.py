@@ -37,7 +37,12 @@ class RuntimeTest(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("inline_server.py"))],
             env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": self.base.rsplit(":", 1)[1],
                  "DATA_DIR": directory.name, "APP_URL": self.base, "HOUSEHOLD_TIMEZONE": "America/Chicago",
-                 "REMINDER_POLL_SECONDS": "1", "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "false"},
+                 "REMINDER_POLL_SECONDS": "1", "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "false",
+                 "CALENDAR_CALDAV_ENABLED": "false", "CALDAV_CREDENTIALS_KEY": "",
+                 "CALENDAR_GOOGLE_ENABLED": "false", "CALENDAR_MICROSOFT_ENABLED": "false",
+                 "GOOGLE_CALENDAR_CLIENT_ID": "", "GOOGLE_CALENDAR_CLIENT_SECRET": "",
+                 "MICROSOFT_CALENDAR_CLIENT_ID": "", "MICROSOFT_CALENDAR_CLIENT_SECRET": "",
+                 "CALENDAR_PROVIDER_CREDENTIALS_KEY": ""},
             stdout=log, stderr=log,
         )
 
@@ -88,7 +93,8 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("no-store", response.headers["Cache-Control"])
             return response.status
 
-    def start_subscription_server(self, *, caldav_enabled=False):
+    def start_subscription_server(self, *, caldav_enabled=False, google_enabled=False,
+                                  microsoft_enabled=False):
         directory = tempfile.TemporaryDirectory(prefix="household-six-ics-runtime-")
         self.addCleanup(directory.cleanup)
         with socket.socket() as probe:
@@ -103,7 +109,15 @@ class RuntimeTest(unittest.TestCase):
                  "APP_URL": base, "HOUSEHOLD_TIMEZONE": "America/Chicago", "REMINDER_POLL_SECONDS": "1",
                  "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "true",
                  "CALENDAR_CALDAV_ENABLED": "true" if caldav_enabled else "false",
-                 "CALDAV_CREDENTIALS_KEY": "61" * 32 if caldav_enabled else ""}, stdout=log, stderr=log,
+                 "CALDAV_CREDENTIALS_KEY": "61" * 32 if caldav_enabled else "",
+                 "CALENDAR_GOOGLE_ENABLED": "true" if google_enabled else "false",
+                 "CALENDAR_MICROSOFT_ENABLED": "true" if microsoft_enabled else "false",
+                 "GOOGLE_CALENDAR_CLIENT_ID": "google-test-client" if google_enabled else "",
+                 "GOOGLE_CALENDAR_CLIENT_SECRET": "google-test-secret" if google_enabled else "",
+                 "MICROSOFT_CALENDAR_CLIENT_ID": "microsoft-test-client" if microsoft_enabled else "",
+                 "MICROSOFT_CALENDAR_CLIENT_SECRET": "microsoft-test-secret" if microsoft_enabled else "",
+                 "CALENDAR_PROVIDER_CREDENTIALS_KEY": "62" * 32
+                     if google_enabled or microsoft_enabled else ""}, stdout=log, stderr=log,
         )
 
         def stop():
@@ -162,6 +176,9 @@ class RuntimeTest(unittest.TestCase):
         create_fields = {"name": "School feed", "url": "https://calendar.example/feed.ics?secret=private-value",
                          "calendarId": "", "mutationId": str(uuid.uuid4()), "csrf": owner_auth["csrf"]}
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions")[0], 404)
+        self.assertEqual(self.request(owner, "/api/calendar/providers/google/connect", {
+            "csrf": owner_auth["csrf"],
+        })[0], 404)
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions", create_fields)[0], 404)
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions/discover", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
@@ -253,6 +270,72 @@ class RuntimeTest(unittest.TestCase):
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
         }, method="DELETE")[0], 204)
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions")[1]["subscriptions"], [])
+
+    def test_google_provider_oauth_is_adult_only_one_use_and_session_bound(self):
+        self.start_subscription_server(google_enabled=True)
+        owner = self.client()
+        owner_auth = self.setup_owner(owner)
+        status, enabled = self.request(owner, "/api/calendar/subscriptions")
+        self.assertEqual(status, 200)
+        self.assertTrue(enabled["googleEnabled"])
+        self.assertEqual(enabled["providers"], [])
+
+        self.assertEqual(self.request(owner, "/api/calendar/providers/google/connect", {
+            "csrf": "bad",
+        })[0], 403)
+        status, data = self.request(owner, "/api/calendar/providers/google/connect", {
+            "csrf": owner_auth["csrf"],
+        })
+        self.assertEqual(status, 200)
+        authorization = urllib.parse.urlsplit(data["authorizationUrl"])
+        self.assertEqual(authorization.hostname, "accounts.google.com")
+        values = urllib.parse.parse_qs(authorization.query)
+        self.assertEqual(values["scope"], ["https://www.googleapis.com/auth/calendar.readonly"])
+        self.assertEqual(values["code_challenge_method"], ["S256"])
+        self.assertEqual(values["redirect_uri"], [
+            self.base + "/api/calendar/providers/google/callback",
+        ])
+        state = values["state"][0]
+        with sqlite3.connect(self.database_path) as connection:
+            stored_state = connection.execute(
+                "SELECT state_hash,session_id_hash FROM calendar_oauth_states").fetchone()
+        self.assertNotIn(state, stored_state[0])
+        self.assertEqual(len(stored_state[0]), 64)
+
+        child = self.client()
+        self.assertEqual(self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "oauth-child",
+            "role": "child", "password": "A disposable passphrase",
+        })[0], 201)
+        child_auth = self.request(child, "/api/login", {
+            "username": "oauth-child", "password": "A disposable passphrase",
+        })[1]
+        self.assertEqual(self.request(child, "/api/calendar/providers/google/connect", {
+            "csrf": child_auth["csrf"],
+        })[0], 403)
+        foreign = self.client()
+        self.setup_foreign_owner(foreign)
+        self.assertEqual(self.request(foreign, f"/api/calendar/providers/google/callback?error=access_denied&state={state}")[0], 400)
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        jar = next(handler.cookiejar for handler in owner.handlers
+                   if isinstance(handler, urllib.request.HTTPCookieProcessor))
+        no_redirect = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect())
+        callback = urllib.request.Request(
+            self.base + f"/api/calendar/providers/google/callback?error=access_denied&state={state}")
+        try:
+            response = no_redirect.open(callback, timeout=5)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            self.assertEqual(response.status, 303)
+            self.assertEqual(response.headers["Location"], self.base + "/?calendarProvider=cancelled")
+            self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(self.request(owner,
+            f"/api/calendar/providers/google/callback?error=access_denied&state={state}")[0], 400)
 
     def test_caldav_routes_require_explicit_enablement_and_hide_credentials(self):
         self.start_subscription_server(caldav_enabled=True)

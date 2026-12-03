@@ -12,6 +12,7 @@ import os
 import uuid
 
 from app import database
+from app import calendar_providers
 import app.calendar_subscriptions as calendar_subscriptions
 from app.calendar_subscriptions import (MAX_FEED_BYTES, _ACTIVE_FETCH, FeedFetchError, FeedResponse, create_subscription,
                                         decrypt_caldav_credentials, delete_subscription, fetch_feed, get_subscription_for_household,
@@ -409,7 +410,7 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "too_large")
         self.assertNotIn("x" * 100, str(caught.exception))
 
-    def test_migration_046_adds_caldav_fields_without_changing_subscription_scope(self):
+    def test_migration_047_adds_provider_fields_without_changing_subscription_scope(self):
         from alembic import command, config
 
         with tempfile.TemporaryDirectory(prefix="household-six-calendar-subscriptions-") as temp:
@@ -429,9 +430,11 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                     "PRAGMA table_info(calendar_subscription_events)").all()}
             self.assertTrue({"calendar_subscriptions", "calendar_subscription_events"} <= tables)
             self.assertIn(46, versions)
+            self.assertIn(47, versions)
             self.assertTrue({"household_id", "calendar_id", "source_url", "status", "failure_count", "next_sync_at"}
                             <= subscription_columns)
             self.assertTrue({"source_type", "credentials_ciphertext"} <= subscription_columns)
+            self.assertTrue({"provider_account_id", "external_calendar_id"} <= subscription_columns)
             self.assertTrue({"subscription_id", "external_uid", "recurrence_id", "event_id"} <= mapping_columns)
             with engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -470,8 +473,29 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 "2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", 2, "preserved-owner",
                 "2026-12-01T10:00:00Z", "2026-12-02T12:00:00Z", "ics", None,
             ))
-            self.assertEqual(version, 46)
+            self.assertEqual(version, 47)
             self.assertIn("calendar_subscriptions", event_trigger)
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.downgrade(settings, "046_caldav_read_only_sources")
+                connection.commit()
+            with engine.connect() as connection:
+                downgraded_columns = {row[1] for row in connection.exec_driver_sql(
+                    "PRAGMA table_info(calendar_subscriptions)").all()}
+                self.assertNotIn("provider_account_id", downgraded_columns)
+                self.assertIsNone(connection.exec_driver_sql(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='calendar_provider_accounts'").scalar_one_or_none())
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "head")
+                connection.commit()
+            with engine.connect() as connection:
+                preserved_after_cycle = connection.exec_driver_sql(
+                    "SELECT id,source_type,source_url FROM calendar_subscriptions WHERE id='preserved-feed'").one()
+            self.assertEqual(tuple(preserved_after_cycle), (
+                "preserved-feed", "ics", "https://calendar.example/feed.ics?private=secret"))
             database.engine.cache_clear()
 
 
@@ -583,6 +607,55 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
                              ("family@example.test", "secret-app-password"))
             with self.assertRaises(DomainError):
                 decrypt_caldav_credentials(record["credentials_ciphertext"], entity, "other")
+
+    def test_google_subscription_is_household_bound_and_syncs_a_read_only_snapshot(self):
+        tokens = {"access_token": "provider-access", "refresh_token": "provider-refresh",
+                  "expires_at": "2027-01-01T00:00:00+00:00", "token_type": "Bearer"}
+        event_data = {"name": "Google school", "sourceType": "google",
+                      "providerAccountId": "account-home", "externalCalendarId": "school-calendar",
+                      "calendarId": self.feed_calendar(), "mutationId": str(uuid.uuid4())}
+        with patch.dict(os.environ, {"CALENDAR_PROVIDER_CREDENTIALS_KEY": "65" * 32}):
+            account = calendar_providers.save_provider_account(
+                self.engine, self.actor(), "google", tokens)
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "UPDATE calendar_provider_accounts SET id='account-home' WHERE id=?", (account["id"],))
+            status, saved, entity = create_subscription(self.engine, self.actor(), event_data)
+            self.assertEqual(status, 201)
+            self.assertEqual(saved["sourceType"], "google")
+            self.assertNotIn("externalCalendarId", saved)
+            with self.engine.connect() as connection:
+                stored = connection.exec_driver_sql("""SELECT provider_account_id,external_calendar_id,source_url
+                    FROM calendar_subscriptions WHERE id=?""", (entity,)).mappings().one()
+            self.assertEqual(stored["provider_account_id"], "account-home")
+            self.assertEqual(stored["external_calendar_id"], "school-calendar")
+            self.assertNotIn("school-calendar", stored["source_url"])
+
+            snapshot = FeedResponse(200, self.ics(self.event("google-uid", "School event")).encode(),
+                                   None, None)
+            with patch.object(calendar_providers, "provider_subscription_snapshot",
+                              return_value=snapshot) as provider_fetch:
+                synced = sync_subscription(self.engine, entity, household_id="home",
+                                           now=datetime(2026, 12, 3, 15, tzinfo=timezone.utc))
+            provider_fetch.assert_called_once()
+            self.assertEqual(synced["status"], "synced")
+            event = next(item for item in self.calendar.load(
+                self.engine, self.actor(), "2026-12-03", "2026-12-04")["events"]
+                if item["title"] == "School event")
+            self.assertTrue(event["readOnly"])
+
+    def test_provider_subscription_rejects_an_account_from_another_household(self):
+        tokens = {"access_token": "provider-access", "refresh_token": "provider-refresh",
+                  "expires_at": "2027-01-01T00:00:00+00:00", "token_type": "Bearer"}
+        with patch.dict(os.environ, {"CALENDAR_PROVIDER_CREDENTIALS_KEY": "65" * 32}):
+            account = calendar_providers.save_provider_account(
+                self.engine, self.actor("foreign"), "google", tokens)
+            data = {"name": "Foreign calendar", "sourceType": "google",
+                    "providerAccountId": account["id"], "externalCalendarId": "foreign-id",
+                    "calendarId": self.feed_calendar(), "mutationId": str(uuid.uuid4())}
+            with self.assertRaises(DomainError) as rejected:
+                create_subscription(self.engine, self.actor(), data)
+        self.assertEqual(rejected.exception.status, 422)
 
     def test_caldav_sync_uses_decrypted_household_credentials_and_keeps_events_read_only(self):
         data = {"name": "iCloud Family", "sourceType": "caldav",

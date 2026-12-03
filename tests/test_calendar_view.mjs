@@ -102,4 +102,33 @@ const caldavDisabled = calendarView({ today: '2027-01-02', unscheduled: [], cale
 assert.doesNotMatch(caldavDisabled, /option value="caldav"|data-caldav-credentials/,
   'disabled CalDAV is not offered by the interface');
 
+const providerCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true, {
+    enabled: true, googleEnabled: true, microsoftEnabled: true, subscriptions: [],
+    providers: [{ id: 'provider-account', provider: 'google' }],
+  });
+assert.match(providerCalendar, /Google Calendar connected/,
+  'adults can see which provider account is connected');
+assert.match(providerCalendar, /data-calendar-provider-calendars="google"/,
+  'adults can load calendars from the read-only provider account');
+assert.match(providerCalendar, /data-calendar-provider-disconnect="provider-account"/,
+  'adults can disconnect a provider account');
+assert.match(providerCalendar, /data-calendar-provider-connect="microsoft"/,
+  'unconnected providers can begin authorization');
+assert.match(providerCalendar, /<option value="google">Google Calendar<\/option>/,
+  'connected providers can be chosen when adding a read-only source');
+assert.match(providerCalendar, /<option value="microsoft">Microsoft Outlook<\/option>/,
+  'Microsoft calendars use the same read-only subscription flow');
+assert.match(providerCalendar, /data-provider-calendar-list hidden/,
+  'provider calendars are loaded only after an explicit action');
+assert.doesNotMatch(providerCalendar, /access-token|refresh-token|client-secret/,
+  'provider credentials never reach calendar markup');
+const providerChildCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], false, {
+    enabled: true, googleEnabled: true, microsoftEnabled: true, subscriptions: [],
+    providers: [{ id: 'provider-account', provider: 'google' }],
+  });
+assert.doesNotMatch(providerChildCalendar, /data-calendar-provider-|Google Calendar connected/,
+  'child profiles do not see provider account management');
+
 console.log('Calendar category UI checks passed.');

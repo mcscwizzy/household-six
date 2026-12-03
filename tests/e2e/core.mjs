@@ -368,6 +368,64 @@ for (const engine of engines) {
   if (subscriptionStatus.status() === 200) {
     const subscriptionOptions = await subscriptionStatus.json();
     let feedName = null;
+    await page.evaluate(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__providerOriginalFetch = originalFetch;
+      window.__providerCreatePayload = null;
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+        const method = String(init.method || 'GET').toUpperCase();
+        if (url.pathname === '/api/calendar/subscriptions' && method === 'GET') {
+          const response = await originalFetch(input, init);
+          const data = await response.json();
+          return new Response(JSON.stringify({ ...data, googleEnabled: true, microsoftEnabled: true,
+            providers: [{ id: 'browser-provider-google', provider: 'google' }] }), {
+            status: 200, headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.pathname === '/api/calendar/providers/google/calendars' && method === 'GET') {
+          return new Response(JSON.stringify({ calendars: [
+            { id: 'school-calendar', name: 'School calendar' },
+            { id: 'unsafe-<calendar>', name: '<img src=x onerror=alert(1)>' },
+          ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url.pathname === '/api/calendar/subscriptions' && method === 'POST') {
+          window.__providerCreatePayload = JSON.parse(init.body || '{}');
+          return new Response(JSON.stringify({ id: 'browser-provider-subscription', status: 'pending' }), {
+            status: 201, headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return originalFetch(input, init);
+      };
+    });
+    await page.locator('button[data-nav=tasks]:visible').click();
+    await page.getByRole('heading', { name: 'Chore board' }).waitFor();
+    await page.locator('button[data-nav=calendar]:visible').click();
+    await page.getByRole('button', { name: 'Load calendars' }).waitFor();
+    const providerSource = page.locator('#calendar-subscription-form [name=sourceType]');
+    await providerSource.selectOption('google');
+    await page.getByLabel('Public feed or CalDAV server URL').waitFor({ state: 'hidden' });
+    assert.equal(await page.getByLabel('Public feed or CalDAV server URL').getAttribute('required'), null,
+      `${engine.name()} OAuth provider sources do not require a public URL`);
+    await page.getByRole('button', { name: 'Load calendars' }).click();
+    await page.locator('[data-provider-calendar-select] option[value="school-calendar"]').waitFor({ state: 'attached' });
+    const unsafeOption = page.locator('[data-provider-calendar-select] option[value="unsafe-<calendar>"]');
+    assert.equal(await unsafeOption.textContent(), '<img src=x onerror=alert(1)>',
+      `${engine.name()} provider calendar names are inserted as text`);
+    await page.locator('[data-provider-calendar-select]').selectOption('school-calendar');
+    await page.getByLabel('Feed name').fill(`Google school ${engine.name()}`);
+    await page.getByLabel('Add events to').selectOption({ label: calendarName });
+    await page.getByRole('button', { name: 'Add read-only source' }).click();
+    await page.getByText('Read-only calendar source added.').waitFor();
+    const providerPayload = await page.evaluate(() => window.__providerCreatePayload);
+    assert.deepEqual(providerPayload, {
+      sourceType: 'google', name: `Google school ${engine.name()}`, calendarId: await page.locator('#calendar-collection').inputValue(),
+      providerAccountId: 'browser-provider-google', externalCalendarId: 'school-calendar',
+      csrf: providerPayload.csrf, mutationId: providerPayload.mutationId,
+    }, `${engine.name()} provider source creation sends only scoped provider/calendar identifiers`);
+    assert.ok(!('url' in providerPayload) && !('username' in providerPayload) && !('appPassword' in providerPayload),
+      `${engine.name()} provider source creation must not send arbitrary addresses or credentials`);
+    await page.evaluate(() => { window.fetch = window.__providerOriginalFetch; });
     if (subscriptionOptions.caldavEnabled) {
       const appPassword = `CalDAV-${crypto.randomUUID()}-Private`;
       await page.evaluate(engineName => {

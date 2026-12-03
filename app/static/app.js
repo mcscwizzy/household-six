@@ -39,6 +39,8 @@ let calendarSubscriptionsEnabled = false;
 let calendarSubscriptionSaving = false;
 let calendarSubscriptionBusy = '';
 let calendarDiscoveryBusy = false;
+let calendarProviderBusy = '';
+const calendarProviderCalendars = { google: [], microsoft: [] };
 let dashboardData = null;
 let dashboardPreferences = null;
 let wallDisplayPreferences = null;
@@ -373,6 +375,9 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'), {
       enabled: calendarSubscriptionsEnabled, subscriptions: calendarSubscriptionData?.subscriptions || [],
       icsEnabled: calendarSubscriptionData?.icsEnabled, caldavEnabled: calendarSubscriptionData?.caldavEnabled,
+      googleEnabled: calendarSubscriptionData?.googleEnabled, microsoftEnabled: calendarSubscriptionData?.microsoftEnabled,
+      providers: calendarSubscriptionData?.providers || [], providerCalendars: calendarProviderCalendars,
+      providerBusy: calendarProviderBusy,
       saving: calendarSubscriptionSaving, busyId: calendarSubscriptionBusy,
     })
   :screen==='calendar-form'?calendarForm(calendarDraft, members, calendarState.anchor, calendarOccurrence, calendarAllDay, calendarData?.calendars || [], calendarState.calendarId):screen==='tasks'?choresView(choreData, choreDay, householdDate(me.timezone), me.role, items, itemCard, choreStepSaving, routineOrderEditing, domainSaving, {historySearch:choreHistorySearch,members})
@@ -1000,6 +1005,102 @@ async function changeCalendarSubscription(action, subscriptionId = '', fields = 
   }
 }
 
+async function changeCalendarProvider(action, providerOrAccount) {
+  if (calendarProviderBusy) return;
+  const memberId = me?.id;
+  const provider = action === 'disconnect'
+    ? (calendarSubscriptionData?.providers || []).find(item => item.id === providerOrAccount)?.provider
+    : providerOrAccount;
+  if (!provider && action !== 'disconnect') return;
+  calendarProviderBusy = providerOrAccount;
+  const button = action === 'disconnect'
+    ? document.querySelector(`[data-calendar-provider-disconnect="${CSS.escape(providerOrAccount)}"]`)
+    : document.querySelector(`[data-calendar-provider-${action}="${CSS.escape(providerOrAccount)}"]`);
+  if (button) button.disabled = true;
+  try {
+    if (action === 'connect') {
+      const response = await api(`/api/calendar/providers/${encodeURIComponent(provider)}/connect`, {
+        method: 'POST', cache: 'no-store', body: JSON.stringify({ csrf }),
+      });
+      if (me?.id !== memberId || screen !== 'calendar') return;
+      if (response.status === 401) return expireLocalSession();
+      const data = await response.json();
+      if (!response.ok) throw Error(data?.error || 'Calendar provider could not be connected.');
+      const destination = new URL(data.authorizationUrl);
+      const trustedHost = provider === 'google' ? 'accounts.google.com' : 'login.microsoftonline.com';
+      if (destination.protocol !== 'https:' || destination.hostname !== trustedHost
+          || destination.username || destination.password || destination.port) {
+        throw Error('Calendar provider authorization address was rejected.');
+      }
+      window.location.assign(destination.href);
+      return;
+    }
+    if (action === 'calendars') {
+      const response = await api(`/api/calendar/providers/${encodeURIComponent(provider)}/calendars`, {
+        method: 'GET', cache: 'no-store',
+      });
+      if (me?.id !== memberId || screen !== 'calendar') return;
+      if (response.status === 401) return expireLocalSession();
+      const data = await response.json();
+      if (!response.ok) throw Error(data?.error || 'Provider calendars could not be loaded.');
+      const calendars = Array.isArray(data.calendars) ? data.calendars.filter(calendar =>
+        typeof calendar?.id === 'string' && calendar.id && typeof calendar?.name === 'string') : [];
+      calendarProviderCalendars[provider] = calendars.slice(0, 100);
+      const form = document.querySelector('#calendar-subscription-form');
+      if (!form) return;
+      updateProviderCalendarChoices(form, provider);
+      return;
+    }
+    if (action === 'disconnect') {
+      if (!window.confirm('Disconnect this provider? Remove its read-only calendar sources first.')) return;
+      const response = await api(`/api/calendar/providers/accounts/${encodeURIComponent(providerOrAccount)}`, {
+        method: 'DELETE', cache: 'no-store', body: JSON.stringify({ csrf }),
+      });
+      if (me?.id !== memberId || screen !== 'calendar') return;
+      if (response.status === 401) return expireLocalSession();
+      if (!response.ok) {
+        const data = await response.json();
+        throw Error(data?.error || 'Calendar provider could not be disconnected.');
+      }
+      message = 'Calendar provider disconnected.';
+      error = '';
+      await loadData();
+    }
+  } catch (err) {
+    if (me?.id !== memberId || screen !== 'calendar') return;
+    showFormError(err instanceof TypeError ? 'Reconnect to manage calendar providers.' : err.message);
+  } finally {
+    calendarProviderBusy = '';
+    if (button) button.disabled = false;
+    if (action !== 'calendars' && screen === 'calendar') render();
+  }
+}
+
+function updateProviderCalendarChoices(form, provider) {
+  const fieldset = form?.querySelector('[data-provider-calendar-list]');
+  const selector = form?.querySelector('[data-provider-calendar-select]');
+  const status = form?.querySelector('[data-provider-calendar-status]');
+  if (!fieldset || !selector) return;
+  const isProvider = provider === 'google' || provider === 'microsoft';
+  fieldset.hidden = !isProvider;
+  selector.required = isProvider;
+  selector.replaceChildren();
+  const calendars = isProvider ? calendarProviderCalendars[provider] || [] : [];
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = calendars.length ? 'Choose a calendar' : 'Load calendars above first';
+  selector.append(placeholder);
+  for (const calendar of calendars) {
+    const option = document.createElement('option');
+    option.value = calendar.id;
+    option.textContent = calendar.name;
+    selector.append(option);
+  }
+  if (status) status.textContent = calendars.length
+    ? `${calendars.length} provider calendars loaded.`
+    : isProvider ? 'Load calendars from the connected account before adding a source.' : '';
+}
+
 async function discoverCalDAV(form) {
   if (calendarDiscoveryBusy || !form || form.elements.sourceType?.value !== 'caldav') return;
   const url = String(form.elements.url?.value || '').trim();
@@ -1083,6 +1184,18 @@ app.addEventListener('click', event => {
   if ('calendarNew' in action) return openCalendarForm();
   if ('caldavDiscover' in action) {
     void discoverCalDAV(button.closest('#calendar-subscription-form'));
+    return;
+  }
+  if (action.calendarProviderConnect) {
+    void changeCalendarProvider('connect', action.calendarProviderConnect);
+    return;
+  }
+  if (action.calendarProviderCalendars) {
+    void changeCalendarProvider('calendars', action.calendarProviderCalendars);
+    return;
+  }
+  if (action.calendarProviderDisconnect) {
+    void changeCalendarProvider('disconnect', action.calendarProviderDisconnect);
     return;
   }
   if ('calendarEdit' in action) {
@@ -1200,7 +1313,18 @@ app.addEventListener('submit', async event => {
     const fields = Object.fromEntries(new FormData(form));
     const source = String(fields.sourceType || 'ics');
     const payload = { sourceType: source, name: String(fields.name || ''),
-      url: String(fields.url || ''), calendarId: String(fields.calendarId || '') };
+      calendarId: String(fields.calendarId || '') };
+    if (source === 'google' || source === 'microsoft') {
+      const account = (calendarSubscriptionData?.providers || []).find(item => item.provider === source);
+      if (!account) {
+        showFormError('Connect this provider before adding one of its calendars.');
+        return;
+      }
+      payload.providerAccountId = account.id;
+      payload.externalCalendarId = String(fields.externalCalendarId || '');
+    } else {
+      payload.url = String(fields.url || '');
+    }
     if (source === 'caldav') {
       payload.username = String(fields.username || '');
       payload.appPassword = String(fields.appPassword || '');
@@ -3093,7 +3217,16 @@ app.addEventListener('submit', event => {
 app.addEventListener('change', event => {
   if (event.target.name === 'sourceType' && event.target.closest('#calendar-subscription-form')) {
     const form = event.target.closest('#calendar-subscription-form');
-    const enabled = event.target.value === 'caldav';
+    const source = event.target.value;
+    const enabled = source === 'caldav';
+    const providerSource = source === 'google' || source === 'microsoft';
+    const urlLabel = form.querySelector('[data-subscription-url]');
+    const urlInput = form.elements.url;
+    if (urlLabel) urlLabel.hidden = providerSource;
+    if (urlInput) {
+      urlInput.required = !providerSource;
+      if (providerSource) urlInput.value = '';
+    }
     const credentials = form.querySelector('[data-caldav-credentials]');
     if (credentials) {
       credentials.hidden = !enabled;
@@ -3113,6 +3246,7 @@ app.addEventListener('change', event => {
       discoveryPanel.hidden = true;
       form.querySelector('[data-caldav-select]')?.replaceChildren();
     }
+    updateProviderCalendarChoices(form, source);
   }
   if (event.target.matches('[data-caldav-select]')) {
     const form = event.target.closest('#calendar-subscription-form');
@@ -3151,10 +3285,22 @@ function startLive() {
   live.addEventListener('error', revalidateSession);
 }
 
+function consumeCalendarProviderNotice() {
+  const url = new URL(window.location.href);
+  const statuses = url.searchParams.getAll('calendarProvider');
+  if (statuses.length !== 1 || !['connected', 'cancelled', 'error'].includes(statuses[0])) return;
+  message = statuses[0] === 'connected' ? 'Calendar provider connected. Choose which calendars to add.'
+    : statuses[0] === 'cancelled' ? 'Calendar provider connection was cancelled.'
+      : 'Calendar provider connection could not be completed.';
+  screen = 'calendar';
+  url.searchParams.delete('calendarProvider');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+}
+
 window.addEventListener('storage', event => {
   if (event.key === SIGNED_OUT && event.newValue === '1' && me) void expireLocalSession();
 });
 window.addEventListener('online',()=>{if(offlineVaultMode){void revalidateTrustedOfflineSession();return}startLive();flushQueue()});window.addEventListener('offline',()=>{if(offlineVaultMode)return;offline=!!me;if(me)authState='offline-authorized';if(!formHasDraft())render()});
 for(const eventName of ['pointerdown','keydown','touchstart'])window.addEventListener(eventName,extendOfflineLock,{passive:true});
 if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-(async()=>{try{const stateResponse=await fetch('/api/setup-state');if(!stateResponse.ok)throw Error('Household server is unavailable.');const state=await stateResponse.json();if(!state.initialized){renderAuth(true);return}if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}const r=await api('/api/me');if(r.status===401){try{await clearTrustedSnapshot()}catch{}renderAuth(false);return}if(!r.ok)throw Error('Household server is unavailable.');const d=await r.json();if(d.user){await clearSnapshotForDifferentIdentity(d.user).catch(()=>{});me=d.user;csrf=d.csrf;authState='authenticated';await recoverInterruptedQueue(me.householdId,me.id).catch(()=>{});if(me.role==='display')screen='wall';await loadData();startLive()}else{authState='signed-out';renderAuth(false)}}catch(err){me=null;members=[];items=[];offline=false;authState='signed-out';if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}if(err instanceof TypeError||!navigator.onLine){trustedOfflineInfo=await trustedSnapshotInfo().catch(()=>null);if(trustedOfflineInfo){offlineVaultMode=true;offlineUnlockError='';renderTrustedOffline();return}}error='Household server is unavailable. Connect to your local network and sign in to continue.';renderAuth(false)}})();
+(async()=>{try{const stateResponse=await fetch('/api/setup-state');if(!stateResponse.ok)throw Error('Household server is unavailable.');const state=await stateResponse.json();if(!state.initialized){renderAuth(true);return}if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}const r=await api('/api/me');if(r.status===401){try{await clearTrustedSnapshot()}catch{}renderAuth(false);return}if(!r.ok)throw Error('Household server is unavailable.');const d=await r.json();if(d.user){await clearSnapshotForDifferentIdentity(d.user).catch(()=>{});me=d.user;csrf=d.csrf;authState='authenticated';consumeCalendarProviderNotice();await recoverInterruptedQueue(me.householdId,me.id).catch(()=>{});if(me.role==='display')screen='wall';await loadData();startLive()}else{authState='signed-out';renderAuth(false)}}catch(err){me=null;members=[];items=[];offline=false;authState='signed-out';if(localStorage.getItem(SIGNED_OUT)==='1'){renderAuth(false);return}if(err instanceof TypeError||!navigator.onLine){trustedOfflineInfo=await trustedSnapshotInfo().catch(()=>null);if(trustedOfflineInfo){offlineVaultMode=true;offlineUnlockError='';renderTrustedOffline();return}}error='Household server is unavailable. Connect to your local network and sign in to continue.';renderAuth(false)}})();
