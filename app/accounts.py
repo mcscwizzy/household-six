@@ -249,8 +249,9 @@ def redeem_invitation(database, code, username, display_name, password, color="#
                 color=color, avatar=avatar)
         except IntegrityError:
             raise DomainError(409, "That username is already in use.") from None
-        statement(connection, "UPDATE household_invitations SET consumed_at=:now WHERE id=:id AND consumed_at IS NULL",
-                  now=now, id=invitation["id"])
+        statement(connection, """UPDATE household_invitations SET consumed_at=:now
+            WHERE id=:id AND household_id=:household AND consumed_at IS NULL""",
+            now=now, id=invitation["id"], household=invitation["household_id"])
         statement(connection, """INSERT INTO audit_log(id,household_id,actor_id,action,object_id)
             VALUES(:id,:household,:actor,'invitation.claim',:object)""", id=str(uuid.uuid4()),
             household=invitation["household_id"], actor=user_id, object=invitation["id"])

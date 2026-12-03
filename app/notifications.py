@@ -228,8 +228,9 @@ def sync_source_reminder(connection, actor, *, key, category, signature, title, 
         if existing and existing["source_signature"] is not None:
             state = "cancelled" if existing["state"] == "active" else existing["state"]
             statement(connection, """UPDATE scheduled_reminders SET source_signature=NULL,state=:state,
-                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-                state=state, id=existing["id"])
+                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP
+                WHERE id=:id AND household_id=:household""",
+                state=state, id=existing["id"], household=household)
         return
     members_json = json.dumps(recipients, separators=(",", ":"))
     if not existing:
@@ -252,18 +253,18 @@ def sync_source_reminder(connection, actor, *, key, category, signature, title, 
         ):
             statement(connection, """UPDATE scheduled_reminders SET created_by=:created_by,title=:title,body=:body,
                 member_ids=:members,due_at=:due,recurrence=:recurrence,interval_count=:interval,
-                version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+                version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
                 created_by=created_by, title=title, body=body, members=members_json, due=keep_due,
-                recurrence=recurrence, interval=interval, id=existing["id"])
+                recurrence=recurrence, interval=interval, id=existing["id"], household=household)
         return
 
     statement(connection, """UPDATE scheduled_reminders SET created_by=:created_by,title=:title,body=:body,
         category=:category,due_at=:due,recurrence=:recurrence,interval_count=:interval,member_ids=:members,state='active',
         attempts=0,retry_at=NULL,last_error=NULL,source_signature=:signature,version=version+1,
-        updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
+        updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
         created_by=created_by, title=title, body=body, category=category, due=due_at,
         recurrence=recurrence, interval=interval,
-        members=members_json, signature=signature, id=existing["id"])
+        members=members_json, signature=signature, id=existing["id"], household=household)
 
 
 def sync_date_reminder(connection, actor, *, key, category, title, local_date, body="",
@@ -468,7 +469,9 @@ def create_reminder(database, actor, data):
             (id,household_id,created_by,title,body,category,due_at,recurrence,interval_count,member_ids,state)
             VALUES(:id,:household_id,:created_by,:title,:body,:category,:due_at,:recurrence,:interval_count,:member_ids,:state)""",
             **record)
-        record = row(connection, "SELECT * FROM scheduled_reminders WHERE id=:id", id=identifier)
+        record = row(connection, """SELECT * FROM scheduled_reminders
+            WHERE id=:id AND household_id=:household""",
+            id=identifier, household=actor["household_id"])
         mutation.finish(identifier, 1)
         connection.commit()
     return 201, _serialize_reminder(record)
@@ -640,8 +643,9 @@ def cancel_reminder(database, actor, reminder_id, data):
             return {"cancelled": True, "id": reminder_id}
         if record["version"] != expected:
             raise DomainError(409, "This reminder changed. Refresh and try again.")
-        statement(connection, "UPDATE scheduled_reminders SET state='cancelled',version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id",
-                  id=reminder_id)
+        statement(connection, """UPDATE scheduled_reminders SET state='cancelled',version=version+1,
+            updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
+            id=reminder_id, household=actor["household_id"])
         mutation.finish(reminder_id, expected + 1)
         connection.commit()
     return {"cancelled": True, "id": reminder_id}
@@ -721,11 +725,14 @@ def process_due(database, *, now=None, limit=100):
                         )
                         if next_due is None or finished_devotional:
                             statement(connection, """UPDATE scheduled_reminders SET state='complete',attempts=0,
-                                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""", id=job["id"])
+                                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP
+                                WHERE id=:id AND household_id=:household""",
+                                id=job["id"], household=job["household_id"])
                         else:
                             statement(connection, """UPDATE scheduled_reminders SET due_at=:due,attempts=0,
-                                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-                                due=_iso(next_due), id=job["id"])
+                                retry_at=NULL,last_error=NULL,version=version+1,updated_at=CURRENT_TIMESTAMP
+                                WHERE id=:id AND household_id=:household""",
+                                due=_iso(next_due), id=job["id"], household=job["household_id"])
                 result["processed"] += 1
                 result["notificationsCreated"] += created_for_job
                 if created_for_job and job["household_id"] not in result["households"]:
@@ -734,13 +741,16 @@ def process_due(database, *, now=None, limit=100):
                 attempts = job["attempts"] + 1
                 if attempts >= MAX_ATTEMPTS:
                     statement(connection, """UPDATE scheduled_reminders SET attempts=:attempts,state='dead',
-                        last_error='delivery_failed',updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-                        attempts=attempts, id=job["id"])
+                        last_error='delivery_failed',updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id AND household_id=:household""",
+                        attempts=attempts, id=job["id"], household=job["household_id"])
                 else:
                     delay = min(300, 2 ** attempts)
                     statement(connection, """UPDATE scheduled_reminders SET attempts=:attempts,
-                        retry_at=:due,last_error='delivery_failed',updated_at=CURRENT_TIMESTAMP WHERE id=:id""",
-                        attempts=attempts, due=_iso(now_dt + timedelta(seconds=delay)), id=job["id"])
+                        retry_at=:due,last_error='delivery_failed',updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id AND household_id=:household""",
+                        attempts=attempts, due=_iso(now_dt + timedelta(seconds=delay)),
+                        id=job["id"], household=job["household_id"])
                 result["failures"] += 1
         connection.commit()
     return result
