@@ -4,6 +4,8 @@
 
 - Added a visible date-check warning to image-derived calendar proposals. The job response exposes only a `hasImage` boolean and continues to omit the private attachment payload and extracted source text. Python response privacy and Six view regressions cover both the warning and plain-text behavior; the full local suite passed 342 tests (304 passed, 38 skipped), and Chromium/WebKit passed with 62 screenshots in `artifacts/e2e/homefront-image-warning-20261203`. This is a review aid, not an OCR accuracy guarantee.
 
+- Stabilized the WebKit child chore checklist journey after PR run #86 timed out waiting for its first step response. The test now waits for the child's chore and task lists and the rendered checklist before clicking, and logs only request outcome categories if the response is missing. Full local Chromium/WebKit and GitHub Actions push run #87 and PR run #88 passed; PR artifact [15675976894](https://github.com/mcscwizzy/household-six/actions/runs/47012832165/artifacts/15675976894) contains 62 screenshots and is retained through March 3, 2027.
+
 - Prevented Six from using vision inference to guess calendar dates from images. Calendar attachments now require OCR text that the deterministic parser can validate; unreadable or unsupported dates produce a clarification. A regression supplies known-wrong model dates and verifies that no proposal or calendar records are created. Live model/Compose OCR verification of this change remains pending.
 
 - Improved school-calendar extraction so a single clearly formatted OCR date row can produce one editable event proposal; unreadable dates still stop for clarification and never use vision inference.
