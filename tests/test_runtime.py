@@ -163,23 +163,46 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(owner, "/api/calendar/subscriptions", create_fields)[0], 404)
 
         self.start_subscription_server()
-        owner = self.client()
-        child = self.client()
-        display = self.client()
+        clients = {role: self.client() for role in ("owner", "admin", "adult", "child", "display")}
+        owner, child, display = clients["owner"], clients["child"], clients["display"]
         foreign = self.client()
         owner_auth = self.setup_owner(owner)
         calendar_id = self.request(owner, "/api/calendars")[1]["calendars"][0]["id"]
-        for username, role in (("child", "child"), ("display", "display")):
+        for role in ("admin", "adult", "child", "display"):
             self.assertEqual(self.request(owner, "/api/members", {
-                "csrf": owner_auth["csrf"], "displayName": username.title(), "username": username,
+                "csrf": owner_auth["csrf"], "displayName": role.title(), "username": role,
                 "role": role, "password": "A disposable passphrase",
             })[0], 201)
-        child_auth = self.request(child, "/api/login", {
-            "username": "child", "password": "A disposable passphrase",
-        })[1]
-        display_auth = self.request(display, "/api/login", {
-            "username": "display", "password": "A disposable passphrase",
-        })[1]
+        auth = {"owner": owner_auth}
+        for role in ("admin", "adult", "child", "display"):
+            status, auth[role] = self.request(clients[role], "/api/login", {
+                "username": role, "password": "A disposable passphrase",
+            })
+            self.assertEqual(status, 200)
+
+        for role, client in clients.items():
+            status, visible = self.request(client, "/api/calendar/subscriptions")
+            self.assertEqual(status, 200, role)
+            self.assertNotIn("url", repr(visible))
+
+        for role in ("admin", "adult"):
+            status, managed = self.request(clients[role], "/api/calendar/subscriptions", {
+                "csrf": auth[role]["csrf"], "mutationId": str(uuid.uuid4()),
+                "name": f"{role.title()} feed", "url": f"https://calendar.example/{role}.ics?secret={role}",
+                "calendarId": calendar_id,
+            })
+            self.assertEqual(status, 201, role)
+            self.assertNotIn("secret", repr(managed))
+            self.assertEqual(self.request(clients[role], f"/api/calendar/subscriptions/{managed['id']}", {
+                "csrf": auth[role]["csrf"], "mutationId": str(uuid.uuid4()),
+            }, method="DELETE")[0], 204, role)
+
+        for role in ("child", "display"):
+            self.assertEqual(self.request(clients[role], "/api/calendar/subscriptions", {
+                "csrf": auth[role]["csrf"], "mutationId": str(uuid.uuid4()),
+                "name": f"{role.title()} feed", "url": f"https://calendar.example/{role}.ics",
+                "calendarId": calendar_id,
+            })[0], 403, role)
 
         fields = {"name": "School feed", "url": "https://calendar.example/feed.ics?secret=private-value",
                   "calendarId": calendar_id, "mutationId": str(uuid.uuid4()), "csrf": owner_auth["csrf"]}
@@ -194,11 +217,10 @@ class RuntimeTest(unittest.TestCase):
         sync_path = f"/api/calendar/subscriptions/{created['id']}/sync"
         delete_path = f"/api/calendar/subscriptions/{created['id']}"
         self.assertEqual(self.request(owner, sync_path, {"csrf": "wrong"})[0], 403)
-        self.assertEqual(self.request(child, "/api/calendar/subscriptions", fields, method="POST")[0], 403)
-        self.assertEqual(self.request(child, sync_path, {"csrf": child_auth["csrf"]})[0], 403)
-        self.assertEqual(self.request(display, sync_path, {"csrf": display_auth["csrf"]})[0], 403)
+        self.assertEqual(self.request(child, sync_path, {"csrf": auth["child"]["csrf"]})[0], 403)
+        self.assertEqual(self.request(display, sync_path, {"csrf": auth["display"]["csrf"]})[0], 403)
         self.assertEqual(self.request(child, delete_path, {
-            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "csrf": auth["child"]["csrf"], "mutationId": str(uuid.uuid4()),
         }, method="DELETE")[0], 403)
 
         foreign_auth = self.setup_foreign_owner(foreign)
