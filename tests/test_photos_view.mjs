@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { photosView, startPhotoSlideshow } from '../app/static/photos.js';
+import { createThumbnail, photosView, startPhotoSlideshow } from '../app/static/photos.js';
 import { wallView } from '../app/static/announcements.js';
 
 const photo = { id: 'one', album: 'Family <script>', caption: 'Park day', accessScope: 'household',
@@ -20,6 +20,51 @@ assert.ok(!photosView({ photos: [photo] }, false).includes('photo-upload'));
 const videoGallery = photosView({ photos: [video] }, false);
 assert.match(videoGallery, /<video[^>]*controls[^>]*src="\/api\/photos\/clip\/image"/,
   'saved videos have native direct playback in the album');
+
+const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+let assignedPreviewUrl = '';
+let revokedPreviewUrl = '';
+const videoFile = { name: '<img src=x onerror=alert(1)>.mp4', type: 'video/mp4', size: 32 };
+class PreviewVideo {
+  constructor() { this.listeners = new Map(); this.duration = 2; this.videoWidth = 640; this.videoHeight = 360; }
+  addEventListener(type, callback) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(callback);
+  }
+  removeEventListener(type, callback) { this.listeners.get(type)?.delete(callback); }
+  dispatch(type) { for (const callback of this.listeners.get(type) || []) callback(); }
+  set src(value) { assignedPreviewUrl = value; queueMicrotask(() => this.dispatch('loadedmetadata')); }
+  set currentTime(_value) { queueMicrotask(() => this.dispatch('seeked')); }
+  pause() {}
+  removeAttribute() {}
+  load() {}
+}
+try {
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement: type => type === 'video' ? new PreviewVideo() : {
+      width: 0, height: 0, getContext: () => ({ drawImage() {} }),
+      toBlob: callback => callback({ size: 128, type: 'image/jpeg' }),
+    },
+  } });
+  URL.createObjectURL = file => {
+    assert.equal(file, videoFile);
+    return 'blob:household-six-local-preview';
+  };
+  URL.revokeObjectURL = value => { revokedPreviewUrl = value; };
+  const thumbnail = await createThumbnail(videoFile);
+  assert.equal(thumbnail.size, 128);
+  assert.equal(assignedPreviewUrl, 'blob:household-six-local-preview',
+    'temporary video decoding uses the browser-created local object URL, not the upload filename');
+  assert.equal(revokedPreviewUrl, assignedPreviewUrl,
+    'the temporary local object URL is revoked after the thumbnail is created');
+} finally {
+  URL.createObjectURL = originalCreateObjectURL;
+  URL.revokeObjectURL = originalRevokeObjectURL;
+  if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+  else delete globalThis.document;
+}
 
 const hostileText = '<svg onload="window.__photoXss=1"></svg>';
 const hostilePhoto = { ...photo, id: hostileText, album: hostileText, caption: hostileText,
