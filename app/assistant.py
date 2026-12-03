@@ -472,8 +472,8 @@ def deterministic_calendar(text, user, source_text=None):
                 continue
         raise DomainError(422, "This schedule date is not valid.")
 
-    def batch(events):
-        if not 2 <= len(events) <= 10:
+    def batch(events, minimum=2):
+        if not minimum <= len(events) <= 10:
             return None
         plan = prepare("calendar", CalendarEventsOutput(events=events), user)
         return {"state": "proposal", "result": plan, "processingMode": "deterministic"}
@@ -540,7 +540,7 @@ def deterministic_calendar(text, user, source_text=None):
             return clarification("I found schedule entries that don't all have an exact date. Please review the event lines.")
         if len(source_events) > 1 and re.search(r"\b(?:only|just)\s+(?:the\s+)?(?:first|one|single)\b", text, re.IGNORECASE):
             return clarification("The schedule has multiple events. Which exact event should I use?")
-        planned = batch(source_events)
+        planned = batch(source_events, minimum=1)
         if planned:
             return planned
         if len(source_events) > 10:

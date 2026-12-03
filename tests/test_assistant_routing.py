@@ -160,6 +160,17 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
         self.assertEqual(routed["state"], "proposal")
         self.assertEqual(len(routed["result"]["data"]["events"]), 2)
 
+    def test_calendar_image_with_one_clear_ocr_row_proposes_the_printed_date(self):
+        routed = assistant.deterministic_interpret(
+            "calendar", "Create an event from this school schedule.", USER,
+            image="dGVzdA==", source_text="March 9, 2027 | Science Fair Open House")
+
+        self.assertEqual(routed["state"], "proposal")
+        self.assertEqual(routed["processingMode"], "deterministic")
+        self.assertEqual(routed["result"]["data"]["events"], [{
+            "title": "Science Fair Open House", "start": "2027-03-09", "end": "2027-03-10", "allDay": True,
+        }])
+
     def test_school_schedule_ocr_month_name_rows_preserve_printed_dates(self):
         source = """North Valley Elementary
 Spring Family Dates
