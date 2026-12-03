@@ -2,7 +2,7 @@
 
 Household Six uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. This is a deployment procedure, not a physical-device acceptance report: the current branch has not been installed on a Synology NAS or accepted on an iPhone/iPad.
 
-Automated readiness check (December 3, 2026, code commit `2b8a5b15ed46510279c595642b10f6e6989143bb`): push run [#201](https://github.com/mcscwizzy/household-six/actions/runs/47140998191) and PR run [#202](https://github.com/mcscwizzy/household-six/actions/runs/47141010799) passed Compose restart/persistence, Chromium/WebKit and both CodeQL jobs. Local `docker-compose config -q` passed with Compose v1.29.2. This is not a target-NAS installation, resource benchmark or iPhone/iPad acceptance result.
+Automated readiness check (December 3, 2026, application commit `2023aea478413d09cb10d0168486187ce8f9363d`): push run [#209](https://github.com/mcscwizzy/household-six/actions/runs/47159213569) and PR run [#210](https://github.com/mcscwizzy/household-six/actions/runs/47159227914) passed all five jobs, including Compose, Chromium/WebKit, audits and both CodeQL analyses. Push run #209 contains 64 browser screenshots. Local `docker-compose config -q` passed with Compose v1.29.2. These checks are not a target-NAS installation, household-load benchmark or iPhone/iPad acceptance result.
 
 ## Before installing
 
@@ -45,7 +45,7 @@ The local continuation includes schema 45 for budget-entry edits and soft archiv
 
 On December 3, 2026, a separate disposable Compose v1.29.2 project reached healthy schema 45 with OCR enabled and AI, MCP and calendar integrations disabled. SQLite integrity and the health endpoint passed. Two idle Docker samples 30 seconds apart reported 0.24–0.26% CPU and 64.89–65.04 MiB of the app's 512 MiB limit. The project, named volumes and unique image were removed. This is a local idle sample only; it does not measure household load, AI inference or Synology hardware.
 
-The latest local continuation also built and health-checked schema 46 with default integrations disabled, authenticated synthetic records across a container restart, and verified SQLite integrity. The database/metadata backup tests preserve an encrypted CalDAV credential row while excluding its encryption key. A new schema-46 separate-volume archive restore and physical Synology/iPhone/iPad acceptance have not been run.
+The latest local continuation built and health-checked schema 46 with default integrations disabled, preserved authenticated synthetic records across a container restart, and passed SQLite integrity. A complete archive restored into a separate empty named volume; the restored app reached Alembic revision 046, authenticated persistence passed, and a document, photo original and thumbnail passed SHA-256 checks. All disposable test volumes were removed. Backup tests also preserve an encrypted CalDAV credential row while excluding its encryption key. This local Linux rehearsal is not physical Synology/iPhone/iPad acceptance.
 
 Application commit `2023aea` passed all five GitHub Actions jobs in [push run #209](https://github.com/mcscwizzy/household-six/actions/runs/47159213569) and PR run [#210](https://github.com/mcscwizzy/household-six/actions/runs/47159227914). Push run #209 contains 64 browser screenshots. These CI jobs do not substitute for target NAS or iPhone/iPad acceptance. One photo-rendering CodeQL review thread remains unresolved; passing CI does not prove zero vulnerabilities.
 
