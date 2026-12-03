@@ -156,6 +156,36 @@ then serve.
         wrapped_banner = assistant.deterministic_recipe(source.replace(" · VEGETARIAN", "\nVEGETARIAN"))
         self.assertEqual(wrapped_banner["result"]["data"]["title"], "Skillet Chickpeas")
 
+    def test_recipe_card_prep_and_cook_metadata_do_not_replace_unlabeled_title(self):
+        source = """FAMILY RECIPE CARD · DINNER
+Skillet Chickpeas
+Prep Time: 15 minutes
+Cook Time: 20 minutes
+Serves 3
+Ingredients
+- 1 can chickpeas
+Instructions
+- Warm the chickpeas in a skillet.
+"""
+
+        imported = assistant.deterministic_recipe(source)
+
+        self.assertEqual(imported["result"]["data"]["title"], "Skillet Chickpeas")
+
+    def test_recipe_card_banner_keeps_hyphens_inside_tag_names(self):
+        source = """FAMILY RECIPE CARD · DINNER · LOW-CARB · DAIRY-FREE
+Title: Skillet Chickpeas
+Serves 3
+Ingredients
+- 1 can chickpeas
+Instructions
+- Warm the chickpeas in a skillet.
+"""
+
+        imported = assistant.deterministic_recipe(source)
+
+        self.assertEqual(imported["result"]["data"]["tags"], ["Dinner", "Low-Carb", "Dairy-Free"])
+
     def test_recipe_import_parses_schema_org_jsonld_without_network_access(self):
         source = json.dumps({
             "@context": "https://schema.org", "@type": "Recipe", "name": "Skillet beans",

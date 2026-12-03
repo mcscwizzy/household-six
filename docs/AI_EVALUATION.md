@@ -2,22 +2,22 @@
 
 ## Latest live evaluation and attachment checks — December 3, 2026
 
-The checked-in 112-fixture evaluation ran against the actual local Ollama `qwen3.5:0.8b` service using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-recipe-ocr-20261203/`. Ollama used two CPU equivalents, a 4 GiB memory limit, one concurrent inference, a 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal. This run did not collect resource samples.
+The checked-in 112-fixture evaluation ran against the actual local Ollama `qwen3.5:0.8b` service using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-recipe-ocr-reviewfix-20261203/`. Ollama used two CPU equivalents, a 4 GiB memory limit, one concurrent inference, a 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal. This run did not collect resource samples.
 
 | Measure | Result |
 |---|---:|
 | End-to-end fixture accuracy | 112 / 112 (100%) |
 | Processing path | 105 deterministic, 7 local-model |
 | Requests confirmed or applied by the evaluator | 0 |
-| All-request latency | 1.143 s median, 5.286 s p95 |
-| Deterministic-path latency | 1.138 s median, 1.200 s p95 |
-| Local-model-path latency | 5.313 s median, 18.113 s p95 |
+| All-request latency | 1.145 s median, 5.301 s p95 |
+| Deterministic-path latency | 0.964 s median, 1.184 s p95 |
+| Local-model-path latency | 5.583 s median, 17.196 s p95 |
 
 All 22 fixture groups passed. The seven local-model requests were one invalid-date request and six question-topic routes. This measures the checked fixture set and runtime only; the fixtures do not measure image recognition or general model accuracy.
 
-The authenticated live attachment regression passed 1/1 in 87.469 seconds against the actual local model. It used disposable data and covered a scanned note image, a printed synthetic school schedule, a synthetic recipe-card image and a text-bearing PDF. Actual Tesseract runs measured 90.57 mean word confidence for the schedule JPEG and deterministic parsing proposed its three expected dates. A lower-quality schedule PNG measured 77.13, below the 85 calendar threshold, and returns a clarification without event proposals. The recipe-card OCR measured 59.06, below the 72 threshold, so its image falls through to local vision inference; the proposal passed checked title, servings, ingredient and instruction fields. The note image used local inference and the PDF used deterministic local extraction. No attachment proposal was confirmed.
+The authenticated live attachment regression passed 1/1 in 83.756 seconds against the actual local model. It used disposable data and covered a scanned note image, a printed synthetic school schedule, a synthetic recipe-card image and a text-bearing PDF. Actual Tesseract runs measured 90.57 mean word confidence for the schedule JPEG and deterministic parsing proposed its three expected dates. A lower-quality schedule PNG measured 77.13, below the 85 calendar threshold, and returns a clarification without event proposals. The recipe-card OCR measured 59.06, below the 72 threshold, so its image falls through to local vision inference; the proposal passed checked title, servings, ingredient and instruction fields. The note image used local inference and the PDF used deterministic local extraction. No attachment proposal was confirmed.
 
-The separate authenticated live proposal/confirmation regression passed 1/1 in 41.004 seconds. It used the actual local model and a disposable database to exercise editable pending proposals, stale-version rejection, idempotent confirmation and application of the confirmed grocery and calendar proposals. The test app was limited to one CPU and 512 MiB; Ollama retained its two-CPU and 4-GiB limits. No resource utilization was measured during these two HTTP tests.
+The separate authenticated live proposal/confirmation regression passed 1/1 in 50.256 seconds. It used the actual local model and a disposable database to exercise editable pending proposals, stale-version rejection, idempotent confirmation and application of the confirmed grocery and calendar proposals. The test app was limited to one CPU and 512 MiB; Ollama retained its two-CPU and 4-GiB limits. No resource utilization was measured during these two HTTP tests.
 
 Confidence gates reduce unsafe guesses but do not prove OCR correctness: a high-confidence row may still contain a wrong date, so adults must compare every image-derived date with its source. These checks cover one synthetic schedule and one synthetic recipe card, not real household documents or a real food photograph. General vision/OCR accuracy, malformed live-model output and physical NAS resource behavior remain unevaluated.
 

@@ -814,6 +814,10 @@ def recipe_from_labeled_text(text):
         tag_match = re.fullmatch(r"(?:tags|category|keywords)\s*:?\s*(.*)", line, re.IGNORECASE)
         heading = re.fullmatch(r"(?:ingredients|instructions|directions|method)\s*:?\s*(.*)", line, re.IGNORECASE)
         banner = re.fullmatch(r"(?:family\s+)?recipe\s+card(?:\s*[|•·–—-]\s*(.*))?", line, re.IGNORECASE)
+        metadata = re.fullmatch(
+            r"(?:prep(?:aration)?\s+time|cook(?:ing)?\s+time|total\s+time|active\s+time|ready\s+in)\b\s*:?\s*.*",
+            line, re.IGNORECASE,
+        )
         if title_match:
             title, section = title_match.group(1).strip(), ""
         elif serving_match:
@@ -824,7 +828,10 @@ def recipe_from_labeled_text(text):
             tags.extend(part.strip() for part in tag_match.group(1).split(",") if part.strip())
             section = ""
         elif banner:
-            tags.extend(part.strip().title() for part in re.split(r"\s*[|•·–—-]\s*", banner.group(1) or "") if part.strip())
+            tags.extend(part.strip().title() for part in re.split(
+                r"(?:\s*[|•·–—]\s*|\s+-\s+)", banner.group(1) or "") if part.strip())
+            section = ""
+        elif metadata:
             section = ""
         elif heading:
             label = line.split(":", 1)[0].casefold()
