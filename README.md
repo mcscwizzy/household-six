@@ -78,6 +78,8 @@ Run loopback HTTP tests on a host that permits local sockets:
 HOUSEHOLD_SIX_LIVE=1 python3 -m unittest discover -s tests -v
 ```
 
+Current verification (December 3, 2026): the latest code commit, `548f15a`, passed all five push CI jobs; PR run #186 passed four jobs but its browser suite timed out in the offline profile-replay flow. The full local Python suite and Chromium/WebKit browser flow passed (391 Python tests: 345 passed, 46 skipped; 64 screenshots). The discrepancy remains open. See [testing](docs/TESTING.md) for run links, artifacts and exact scope.
+
 The Playwright suite needs installed Chromium and WebKit browsers plus a local server configured with an HTTP `APP_URL`:
 
 ```sh
