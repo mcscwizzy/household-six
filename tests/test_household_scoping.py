@@ -1,11 +1,93 @@
-"""Static guard for ID-based reminder and invitation SQL scoping."""
+"""Static guards for household predicates and literal tenant-query inventory."""
 import ast
 from pathlib import Path
 import re
+import sqlite3
+import tempfile
 import unittest
+
+from app.database import migrate
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Reviewed exceptions to a literal household predicate: unauthenticated lookups by
+# globally unique account/invitation identifiers; single-process scheduler/assistant
+# queue admission, recovery and due-job sweeps; session-token lookup joined to its
+# owner; and an opaque document storage-key collision check. The photos.load query is
+# assembled dynamically; service and live HTTP regressions verify its household scope.
+REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
+    ("app/accounts.py", "SELECT 1 FROM users WHERE username=:username COLLATE NOCASE"),
+    ("app/server.py", "SELECT id,password_hash,disabled_at,managed_profile FROM users WHERE username=? COLLATE NOCASE LIMIT 1"),
+    ("app/server.py", "SELECT u.*,h.name household_name,h.timezone FROM users u JOIN households h ON h.id=u.household_id WHERE u.id=?"),
+    ("app/server.py", "SELECT s.id_hash,s.device_id,s.csrf_hash,s.parent_user_id,u.id,u.household_id,u.username, u.display_name,u.role,u.color,u.avatar_key,u.managed_profile, h.name household_name,h.timezone FROM sessions s JOIN users u ON u.id=s.user_id JOIN households h ON h.id=u.household_id WHERE s.id_hash=? AND s.expires_at>? AND u.disabled_at IS NULL"),
+    ("app/accounts.py", "SELECT id,household_id,created_by,role FROM household_invitations WHERE code_hash=:code AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>:now"),
+    ("app/assistant.py", "DELETE FROM assistant_jobs WHERE expires_at<=CURRENT_TIMESTAMP"),
+    ("app/assistant.py", "SELECT COUNT(*) AS count FROM assistant_jobs WHERE state IN ('queued','running')"),
+    ("app/assistant.py", "UPDATE assistant_jobs SET state=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END, payload=CASE WHEN attempts<2 THEN payload ELSE NULL END,version=version+1 WHERE state='running'"),
+    ("app/calendar_subscriptions.py", "SELECT id,household_id FROM calendar_subscriptions WHERE archived_at IS NULL AND next_sync_at<=:now ORDER BY next_sync_at,id LIMIT :limit"),
+    ("app/notifications.py", "SELECT r.*,h.timezone household_timezone FROM scheduled_reminders r JOIN households h ON h.id=r.household_id WHERE r.state='active' AND COALESCE(r.retry_at,r.due_at)<=:now ORDER BY COALESCE(r.retry_at,r.due_at),r.id LIMIT :limit"),
+    ("app/budget.py", "SELECT b.*,b.created_by actor_id,h.timezone FROM budget_bills b JOIN households h ON h.id=b.household_id WHERE b.active=1 ORDER BY b.household_id,b.id"),
+    ("app/devotional.py", "SELECT p.*,h.timezone FROM reading_plans p JOIN households h ON h.id=p.household_id WHERE p.archived_at IS NULL AND p.reminder_time IS NOT NULL ORDER BY p.household_id,p.id"),
+    ("app/devotional.py", "SELECT r.source_key,r.household_id,r.created_by,h.timezone FROM scheduled_reminders r JOIN households h ON h.id=r.household_id WHERE r.source_key LIKE 'devotional.plan:%'"),
+    ("app/private_mcp.py", "SELECT id,household_id,role FROM users WHERE username=:name COLLATE NOCASE AND disabled_at IS NULL"),
+    ("app/documents.py", "SELECT 1 FROM documents WHERE storage_key=:key"),
+    # photos.load builds this statement after adding household_id=:household to conditions.
+    ("app/photos.py", "SELECT * FROM photos WHERE ORDER BY created_at DESC,id LIMIT 500"),
+}
+
+
+def has_household_predicate(sql):
+    parameterized = re.search(
+        r"\b(?:WHERE|AND|ON)\b[^;]*?\b(?:[A-Za-z_]\w*\s*\.\s*)?household_id\s*=\s*(?::[A-Za-z_]\w*|\?)",
+        sql, re.IGNORECASE | re.DOTALL,
+    )
+    related_households = re.search(
+        r"\b(?:WHERE|AND|ON)\b[^;]*?\b(?:[A-Za-z_]\w*\s*\.\s*)?household_id\s*=\s*[A-Za-z_]\w*\s*\.\s*household_id\b",
+        sql, re.IGNORECASE | re.DOTALL,
+    )
+    household_root = re.search(
+        r"\b(?:FROM|JOIN)\s+households\s+([A-Za-z_]\w*)\b.*?\bWHERE\b[^;]*?\b\1\.id\s*=\s*(?::[A-Za-z_]\w*|\?)",
+        sql, re.IGNORECASE | re.DOTALL,
+    )
+    return bool(parameterized or related_households or household_root)
+
+
+def literal_unscoped_tenant_queries():
+    with tempfile.TemporaryDirectory(prefix="household-six-scope-audit-") as directory:
+        database_path = Path(directory) / "schema.sqlite3"
+        migrate(database_path)
+        with sqlite3.connect(database_path) as connection:
+            tenant_tables = set()
+            for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+                columns = {column[1] for column in connection.execute(f'PRAGMA table_info("{table}")')}
+                if "household_id" in columns:
+                    tenant_tables.add(table.lower())
+
+    table_reference = re.compile(r"\b(?:FROM|JOIN|UPDATE)\s+[\"`]?([A-Za-z_]\w*)", re.IGNORECASE)
+    unscoped = set()
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            function = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
+            if function in {"row", "statement"} and len(call.args) >= 2:
+                query_node = call.args[1]
+            elif function in {"execute", "exec_driver_sql"} and call.args:
+                query_node = call.args[0]
+            else:
+                continue
+            sql = sql_text(query_node)
+            if not re.match(r"\s*(?:SELECT|UPDATE|DELETE)\b", sql, re.IGNORECASE):
+                continue
+            referenced_tables = {match.group(1).lower() for match in table_reference.finditer(sql)}
+            if referenced_tables & tenant_tables and not has_household_predicate(sql):
+                normalized = " ".join(sql.split())
+                unscoped.add((str(source.relative_to(ROOT)), normalized))
+    return unscoped
 
 
 def sql_text(node):
@@ -79,6 +161,19 @@ def _session_query_is_household_scoped(sql):
 
 
 class HouseholdScopingTest(unittest.TestCase):
+    def test_literal_query_inventory_has_only_reviewed_scope_exceptions(self):
+        actual = literal_unscoped_tenant_queries()
+        self.assertEqual(actual, REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER)
+
+    def test_household_predicate_detector_rejects_unscoped_sql(self):
+        self.assertTrue(has_household_predicate(
+            "SELECT * FROM chores c WHERE c.household_id=:household AND c.id=:id"
+        ))
+        self.assertTrue(has_household_predicate(
+            "SELECT c.id FROM chores c JOIN users u ON u.id=c.created_by AND u.household_id=:household"
+        ))
+        self.assertFalse(has_household_predicate("SELECT * FROM chores WHERE id=:id"))
+
     def test_guard_recognizes_qualified_id_and_household_predicates(self):
         self.assertTrue(_has_household_scoped_id(
             "UPDATE scheduled_reminders r SET state='cancelled' "
