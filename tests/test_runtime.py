@@ -1354,6 +1354,15 @@ class RuntimeTest(unittest.TestCase):
             "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
             "performedOn": "2035-04-06", "costCents": 0,
         })[0], 404)
+        self.assertEqual(self.request(second, f"/api/maintenance/{schedule['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "title": "Foreign maintenance edit", "category": "hvac", "dueOn": "2035-04-06",
+            "frequency": "once",
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/maintenance/{schedule['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+        self.assertEqual(self.request(first, "/api/maintenance")[1]["schedules"][0]["title"], "Private HVAC filter")
 
         vehicle_status, vehicle = self.request(first, "/api/vehicles", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "make": "Toyota", "model": "Prius",
@@ -1361,6 +1370,14 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(vehicle_status, 201)
         self.assertEqual(self.request(second, "/api/vehicles")[1]["vehicles"], [])
+        self.assertEqual(self.request(second, f"/api/vehicles/{vehicle['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            "make": "Cross-household", "model": "Edit", "year": 2022, "fuel": "hybrid", "odometer": 28000,
+        }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/vehicles/{vehicle['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+        self.assertEqual(self.request(first, "/api/vehicles")[1]["vehicles"][0]["make"], "Toyota")
         self.assertEqual(self.request(second, "/api/vehicles/services", {
             "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "vehicleId": vehicle["id"],
             "serviceType": "Tire rotation", "performedOn": "2035-04-06", "odometer": 28000,
