@@ -461,13 +461,25 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(subscription["syncMode"], "bidirectional")
         self.assertNotIn("private-app-password", repr(subscription))
         conflict_path = f"/api/calendar/subscriptions/{subscription['id']}/conflicts"
+        event_day = "2035-04-06"
+        status, event = self.request(owner, "/api/calendar", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Private CalDAV conflict", "start": event_day,
+            "end": "2035-04-07", "allDay": True, "calendarId": calendar_id,
+        })
+        self.assertEqual(status, 201)
+        with sqlite3.connect(self.database_path) as connection:
+            job_id = connection.execute(
+                "SELECT id FROM calendar_outbound_jobs WHERE subscription_id=? AND event_id=?",
+                (subscription["id"], event["id"]),
+            ).fetchone()[0]
+            connection.execute("""UPDATE calendar_outbound_jobs SET status='conflict',
+                safe_error_code='precondition_failed',last_remote_etag='synthetic-remote-etag'
+                WHERE id=?""", (job_id,))
         status, conflict_list = self.request(owner, conflict_path)
         self.assertEqual(status, 200)
-        self.assertEqual(conflict_list, {"conflicts": []})
-        self.assertEqual(self.request(owner, conflict_path + "/missing/resolve", {
-            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
-            "expectedVersion": 1,
-        })[0], 404)
+        self.assertEqual([item["id"] for item in conflict_list["conflicts"]], [job_id])
+        self.assertEqual(conflict_list["conflicts"][0]["localTitle"], "Private CalDAV conflict")
         child = self.client()
         child_status, _child_profile = self.request(owner, "/api/members", {
             "csrf": owner_auth["csrf"], "displayName": "Child", "username": "bidichild",
@@ -478,17 +490,36 @@ class RuntimeTest(unittest.TestCase):
             "username": "bidichild", "password": "A disposable passphrase",
         })[1]
         self.assertEqual(self.request(child, conflict_path)[0], 403)
-        self.assertEqual(self.request(child, conflict_path + "/missing/resolve", {
+        self.assertEqual(self.request(child, conflict_path + f"/{job_id}/resolve", {
             "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
-            "expectedVersion": 1,
+            "expectedVersion": event["version"],
         })[0], 403)
         foreign = self.client()
         foreign_auth = self.setup_foreign_owner(foreign)
         self.assertEqual(self.request(foreign, conflict_path)[0], 404)
-        self.assertEqual(self.request(foreign, conflict_path + "/missing/resolve", {
+        self.assertEqual(self.request(foreign, conflict_path + f"/{job_id}/resolve", {
             "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
-            "expectedVersion": 1,
+            "expectedVersion": event["version"],
         })[0], 404)
+        foreign_calendar_id = self.request(foreign, "/api/calendars")[1]["calendars"][0]["id"]
+        status, foreign_subscription = self.request(foreign, "/api/calendar/subscriptions", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "name": "Foreign writable calendar", "sourceType": "caldav", "syncMode": "bidirectional",
+            "url": "https://calendar.example/dav/foreign/", "username": "foreign@example.test",
+            "appPassword": "foreign-private-app-password", "calendarId": foreign_calendar_id,
+        })
+        self.assertEqual(status, 201)
+        foreign_path = f"/api/calendar/subscriptions/{foreign_subscription['id']}/conflicts"
+        self.assertEqual(self.request(foreign, foreign_path)[1], {"conflicts": []})
+        self.assertEqual(self.request(foreign, foreign_path + f"/{job_id}/resolve", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
+            "expectedVersion": event["version"],
+        })[0], 404)
+        with sqlite3.connect(self.database_path) as connection:
+            owner_job = connection.execute(
+                "SELECT household_id,status FROM calendar_outbound_jobs WHERE id=?", (job_id,)
+            ).fetchone()
+        self.assertEqual(owner_job, (owner_auth["user"]["householdId"], "conflict"))
 
     def test_authenticated_workflow(self):
         owner, child = self.client(), self.client()
