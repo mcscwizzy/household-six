@@ -40,8 +40,9 @@ assert.match(restoredDisplayHtml, /value="8" data-recipe-scale="4"/,
   'a recipe rerender should retain the requested serving scale without changing its base servings');
 assert.equal((restoredDisplayHtml.match(/473\.18 ml/g) || []).length, 2,
   'both the recipe card and cooking mode should render retained display choices');
-assert.match(serviceWorker, /household-six-shell-v45/,
-  'the shell cache version should change when adding a static module');
+const shellCacheVersion = Number(serviceWorker.match(/household-six-shell-v(\d+)/)?.[1]);
+assert.ok(Number.isInteger(shellCacheVersion) && shellCacheVersion >= 46,
+  'the shell cache should be versioned after static shell changes');
 assert.match(serviceWorker, /'\/recipe-units\.js'/,
   'the offline shell should precache the recipe units module imported by the app');
 assert.equal(formatRecipeIngredient(1, 'cup', 4, 4, 'metric'), '236.59 ml');

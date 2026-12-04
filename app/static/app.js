@@ -38,6 +38,8 @@ let calendarSubscriptionData = null;
 let calendarSubscriptionsEnabled = false;
 let calendarSubscriptionSaving = false;
 let calendarSubscriptionBusy = '';
+let calendarConflictData = null;
+let calendarConflictBusy = '';
 let calendarDiscoveryBusy = false;
 let calendarProviderBusy = '';
 const calendarProviderCalendars = { google: [], microsoft: [] };
@@ -196,6 +198,8 @@ function resetPrivateViews() {
   calendarSubscriptionsEnabled = false;
   calendarSubscriptionSaving = false;
   calendarSubscriptionBusy = '';
+  calendarConflictData = null;
+  calendarConflictBusy = '';
   dashboardData = null;
   calendarState = { anchor: null, view: 'month', member: '', category: '', calendarId: '' };
   calendarDraft = null;
@@ -375,7 +379,10 @@ function render(){if(offlineVaultMode){renderTrustedOffline();return}if(!me){ren
     entry => entry.choreId ? choreCard(entry, me.role !== 'display', choreStepSaving) : itemCard(entry), memberChips):screen==='calendar'?calendarView(calendarData, calendarState, members, canCreateKind('event'), {
       enabled: calendarSubscriptionsEnabled, subscriptions: calendarSubscriptionData?.subscriptions || [],
       icsEnabled: calendarSubscriptionData?.icsEnabled, caldavEnabled: calendarSubscriptionData?.caldavEnabled,
+      caldavBidirectionalEnabled: calendarSubscriptionData?.caldavBidirectionalEnabled,
       googleEnabled: calendarSubscriptionData?.googleEnabled, microsoftEnabled: calendarSubscriptionData?.microsoftEnabled,
+      conflicts: calendarConflictData,
+      conflictsBusy: calendarConflictBusy,
       providers: calendarSubscriptionData?.providers || [], providerCalendars: calendarProviderCalendars,
       providerBusy: calendarProviderBusy,
       saving: calendarSubscriptionSaving, busyId: calendarSubscriptionBusy,
@@ -990,7 +997,9 @@ async function changeCalendarSubscription(action, subscriptionId = '', fields = 
     if (response.status === 401) return expireLocalSession();
     const data = response.status === 204 ? null : await response.json();
     if (!response.ok) throw Error(data?.error || 'Calendar subscription could not be changed.');
-    message = action === 'create' ? 'Read-only calendar source added.'
+    message = action === 'create' ? (fields.syncMode === 'bidirectional'
+      ? 'Bidirectional CalDAV source added. Household changes will sync after confirmation.'
+      : 'Read-only calendar source added.')
       : action === 'delete' ? 'Calendar source removed.'
         : data?.status === 'error' ? 'Calendar source sync needs attention.' : 'Calendar source synchronized.';
     error = '';
@@ -1001,6 +1010,70 @@ async function changeCalendarSubscription(action, subscriptionId = '', fields = 
   } finally {
     calendarSubscriptionSaving = false;
     calendarSubscriptionBusy = '';
+    if (screen === 'calendar') render();
+  }
+}
+
+async function toggleCalendarConflicts(subscriptionId) {
+  if (calendarConflictBusy) return;
+  if (calendarConflictData?.subscriptionId === subscriptionId) {
+    calendarConflictData = null;
+    render();
+    return;
+  }
+  const memberId = me?.id;
+  calendarConflictBusy = subscriptionId;
+  render();
+  try {
+    const response = await api(`/api/calendar/subscriptions/${encodeURIComponent(subscriptionId)}/conflicts`, {
+      cache: 'no-store',
+    });
+    if (me?.id !== memberId || screen !== 'calendar') return;
+    if (response.status === 401) return expireLocalSession();
+    const data = await response.json();
+    if (!response.ok) throw Error(data?.error || 'Calendar conflicts could not be loaded.');
+    calendarConflictData = { subscriptionId, conflicts: Array.isArray(data.conflicts) ? data.conflicts : [] };
+  } catch (err) {
+    if (me?.id === memberId && screen === 'calendar') showFormError(
+      err instanceof TypeError ? 'Reconnect to review calendar conflicts.' : err.message);
+  } finally {
+    calendarConflictBusy = '';
+    if (screen === 'calendar') render();
+  }
+}
+
+async function resolveCalendarConflict(subscriptionId, conflict, choice) {
+  if (!conflict || calendarConflictBusy) return;
+  const remoteMissing = conflict.safeErrorCode === 'remote_missing';
+  const message = choice === 'use_remote'
+    ? (remoteMissing
+      ? `Use the remote version for “${conflict.localTitle}”? This will remove the local event.`
+      : `Replace “${conflict.localTitle}” with the remote version “${conflict.remoteTitle || ''}”?`)
+    : `Keep the local version of “${conflict.localTitle}” and retry its conditional sync?`;
+  if (!window.confirm(message)) return;
+  const memberId = me?.id;
+  const view = screen;
+  calendarConflictBusy = conflict.id;
+  render();
+  try {
+    const response = await api(`/api/calendar/subscriptions/${encodeURIComponent(subscriptionId)}` +
+      `/conflicts/${encodeURIComponent(conflict.id)}/resolve`, {
+        method: 'POST', body: JSON.stringify({ csrf, mutationId: crypto.randomUUID(), choice,
+          expectedVersion: conflict.eventVersion }),
+      });
+    if (me?.id !== memberId || screen !== view) return;
+    if (response.status === 401) return expireLocalSession();
+    const data = await response.json();
+    if (!response.ok) throw Error(data?.error || 'Calendar conflict could not be resolved.');
+    message = choice === 'use_remote' ? 'Remote calendar version applied.' : 'Local calendar version queued for sync.';
+    calendarConflictData = null;
+    error = '';
+    await loadData();
+  } catch (err) {
+    if (me?.id === memberId && screen === view) showFormError(
+      err instanceof TypeError ? 'Reconnect to resolve calendar conflicts.' : err.message);
+  } finally {
+    calendarConflictBusy = '';
     if (screen === 'calendar') render();
   }
 }
@@ -1223,6 +1296,19 @@ app.addEventListener('click', event => {
     void changeCalendarSubscription('sync', action.calendarSubscriptionSync);
     return;
   }
+  if (action.calendarConflictList) {
+    void toggleCalendarConflicts(action.calendarConflictList);
+    return;
+  }
+  if (action.calendarConflictKeep || action.calendarConflictRemote) {
+    const conflict = (calendarConflictData?.conflicts || []).find(item =>
+      item.id === (action.calendarConflictKeep || action.calendarConflictRemote));
+    if (conflict && calendarConflictData?.subscriptionId) {
+      void resolveCalendarConflict(calendarConflictData.subscriptionId, conflict,
+        action.calendarConflictKeep ? 'keep_local' : 'use_remote');
+    }
+    return;
+  }
   if (action.calendarSubscriptionDelete) {
     if (window.confirm('Remove this feed and its imported events?')) {
       void changeCalendarSubscription('delete', action.calendarSubscriptionDelete);
@@ -1328,6 +1414,7 @@ app.addEventListener('submit', async event => {
     if (source === 'caldav') {
       payload.username = String(fields.username || '');
       payload.appPassword = String(fields.appPassword || '');
+      payload.syncMode = String(fields.syncMode || 'read_only');
     }
     void changeCalendarSubscription('create', '', payload);
     return;

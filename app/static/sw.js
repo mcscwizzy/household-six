@@ -1,4 +1,4 @@
-const CACHE = 'household-six-shell-v45';
+const CACHE = 'household-six-shell-v46';
 const SHELL = ['/', '/style.css', '/app.js', '/offline.js', '/trusted-offline.js', '/shopping.js', '/html.js', '/calendar.js', '/chores.js', '/rewards.js', '/meals.js', '/recipe-units.js', '/six.js', '/members-life.js', '/inventory.js', '/barcode.js', '/budget.js', '/devotional.js', '/emergency.js', '/documents.js', '/photos.js', '/notifications.js', '/property-care.js', '/announcements.js', '/dashboard.js', '/dates.js', '/manifest.webmanifest', '/logo.svg', '/icon.svg',
   '/apple-touch-icon.png', '/pwa-192.png', '/pwa-512.png', '/pwa-maskable-512.png'];
 

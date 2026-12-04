@@ -100,27 +100,46 @@ function subscriptionPanel(state, canManage) {
     const status = feed.status === 'synced' ? 'Up to date' : feed.status === 'pending'
       ? 'Waiting for first sync' : 'Needs attention';
     const safeError = SUBSCRIPTION_ERRORS[feed.safeErrorCode] || '';
+    const outboundStatus = feed.syncMode === 'bidirectional'
+      ? [feed.outboundPendingCount ? `${feed.outboundPendingCount} change${feed.outboundPendingCount === 1 ? '' : 's'} waiting` : '',
+        feed.outboundConflictCount ? `${feed.outboundConflictCount} conflict${feed.outboundConflictCount === 1 ? '' : 's'} need review` : '']
+        .filter(Boolean).join(' · ') : '';
     const busy = !!state.busyId;
     const sourceEnabled = feed.sourceType === 'caldav' ? state.caldavEnabled
       : feed.sourceType === 'google' ? state.googleEnabled
         : feed.sourceType === 'microsoft' ? state.microsoftEnabled : state.icsEnabled !== false;
-    const sourceLabel = feed.sourceType === 'caldav' ? 'CalDAV · read-only'
+    const sourceLabel = feed.sourceType === 'caldav' ? (feed.syncMode === 'bidirectional'
+      ? 'CalDAV · two-way sync' : 'CalDAV · read-only')
       : feed.sourceType === 'google' ? 'Google Calendar · read-only'
         : feed.sourceType === 'microsoft' ? 'Microsoft Outlook · read-only' : 'Public iCalendar · read-only';
+    const openedConflicts = state.conflicts?.subscriptionId === feed.id;
+    const conflicts = openedConflicts ? state.conflicts.conflicts || [] : [];
+    const conflictRows = conflicts.length ? conflicts.map(conflict => {
+      const reason = conflict.safeErrorCode === 'remote_missing' ? 'The remote event was removed.'
+        : conflict.safeErrorCode === 'precondition_failed' ? 'Both calendars changed this event.'
+          : 'The event needs review before synchronization.';
+      const remote = conflict.remoteTitle ? `<p class="item-detail">Remote version: <strong>${h(conflict.remoteTitle)}</strong></p>`
+        : conflict.safeErrorCode === 'remote_missing' ? '<p class="item-detail">The remote version is missing.</p>' : '';
+      const actions = `<button class="secondary" type="button" data-calendar-conflict-keep="${h(conflict.id)}" ${state.conflictsBusy ? 'disabled' : ''}>Keep local</button>` +
+        (conflict.canUseRemote ? `<button class="secondary danger" type="button" data-calendar-conflict-remote="${h(conflict.id)}" ${state.conflictsBusy ? 'disabled' : ''}>Use remote</button>` : '');
+      return `<article class="calendar-conflict-item"><div><strong>${h(conflict.localTitle || 'Calendar event')}</strong><p class="item-detail">${h(reason)}</p>${remote}</div><div class="actions">${actions}</div></article>`;
+    }).join('') : '<p class="empty">No unresolved calendar conflicts.</p>';
     return `<article class="calendar-subscription-item">
       <div><strong>${h(feed.name)}</strong><span class="calendar-event-calendar" style="--calendar-color:#78937D">${h(feed.calendarName)}</span>
         <span class="calendar-subscription-source">${h(sourceLabel)}</span></div>
-      <p class="calendar-subscription-status" role="status">${h(status)}${safeError ? ` · ${h(safeError)}` : ''}</p>
+      <p class="calendar-subscription-status" role="status">${h(status)}${outboundStatus ? ` · ${h(outboundStatus)}` : ''}${safeError ? ` · ${h(safeError)}` : ''}</p>
       <dl><div><dt>Last sync</dt><dd>${h(subscriptionTimestamp(feed.lastSyncAt))}</dd></div>
         <div><dt>Next sync</dt><dd>${h(subscriptionTimestamp(feed.nextSyncAt))}</dd></div></dl>
       ${sourceEnabled ? '' : '<p class="item-detail">This provider is disabled in server configuration.</p>'}
       <div class="actions"><button class="secondary" type="button" data-calendar-subscription-sync="${h(feed.id)}" ${busy || !sourceEnabled ? 'disabled' : ''}>Sync now</button>
+        ${feed.sourceType === 'caldav' && feed.syncMode === 'bidirectional' ? `<button class="secondary" type="button" data-calendar-conflict-list="${h(feed.id)}" ${state.conflictsBusy ? 'disabled' : ''}>${openedConflicts ? 'Hide conflicts' : 'Review conflicts'}</button>` : ''}
         <button class="secondary danger" type="button" data-calendar-subscription-delete="${h(feed.id)}" ${busy ? 'disabled' : ''}>Remove source</button></div>
+      ${openedConflicts ? `<div class="calendar-conflict-list" aria-live="polite">${conflictRows}</div>` : ''}
     </article>`;
   }).join('');
   return `<section class="card calendar-subscriptions" aria-labelledby="calendar-subscriptions-heading">
-    <h2 id="calendar-subscriptions-heading">Read-only calendar subscriptions</h2>
-    <p class="item-detail">Imported events are read-only and update from their source. Source addresses and account credentials stay private.</p>
+    <h2 id="calendar-subscriptions-heading">Calendar subscriptions</h2>
+    <p class="item-detail">Read-only sources import events from their provider. An optional CalDAV two-way source can send local event changes after explicit opt-in. Source addresses and credentials stay private.</p>
     ${providerRows}
     <form id="calendar-subscription-form" class="form">
       <label class="field">Feed name<input name="name" maxlength="80" autocomplete="off" required></label>
@@ -133,7 +152,9 @@ function subscriptionPanel(state, canManage) {
       ${state.caldavEnabled ? `<fieldset data-caldav-credentials hidden><legend>CalDAV credentials</legend>
         <label class="field">Account name<input name="username" maxlength="320" autocomplete="username"></label>
         <label class="field">App-specific password<input type="password" name="appPassword" maxlength="512" autocomplete="new-password"></label>
-        <p class="item-detail">For iCloud, use your Apple Account email and an app-specific password. Apple requires two-factor authentication to create one. Enter the CalDAV HTTPS address for your account, then use Find calendars. Imported events are read-only, and this iCloud connection has not been verified with a live Apple account. <a href="https://support.apple.com/en-us/102654" target="_blank" rel="noopener noreferrer">Create an app-specific password</a>. Credentials are encrypted on this server.</p>
+        ${state.caldavBidirectionalEnabled ? `<label class="field">Synchronization<select name="syncMode"><option value="read_only">Read-only import</option><option value="bidirectional">Two-way CalDAV</option></select></label>
+          <p class="item-detail">Two-way mode sends calendar event changes to this CalDAV collection. Changes use conditional ETags; conflicts stop automatic writes until an adult chooses which version to keep.</p>` : '<input type="hidden" name="syncMode" value="read_only">'}
+        <p class="item-detail">For iCloud, use your Apple Account email and an app-specific password. Apple requires two-factor authentication to create one. Enter the CalDAV HTTPS address for your account, then use Find calendars. Read-only mode imports events. Two-way mode is conditional and has not been verified with a live Apple account. <a href="https://support.apple.com/en-us/102654" target="_blank" rel="noopener noreferrer">Create an app-specific password</a>. Credentials are encrypted on this server.</p>
       </fieldset>
       <button class="secondary" type="button" data-caldav-discover hidden>Find calendars on this server</button>
       <div data-caldav-discovery hidden aria-live="polite">
@@ -149,7 +170,7 @@ function subscriptionPanel(state, canManage) {
       <label class="field">Add events to<select name="calendarId" required>
         ${(state.calendars || []).map(calendar => `<option value="${h(calendar.id)}">${h(calendar.name)}</option>`).join('')}
       </select></label>
-      <button class="secondary" ${state.saving || state.busyId ? 'disabled' : ''}>Add read-only source</button>
+      <button class="secondary" ${state.saving || state.busyId ? 'disabled' : ''}>Add calendar source</button>
     </form>
     ${cards ? `<div class="calendar-subscription-list">${cards}</div>` : '<p class="empty">No subscribed feeds yet.</p>'}
   </section>`;

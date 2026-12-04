@@ -58,6 +58,24 @@ class CalendarEventRemindersTest(unittest.TestCase):
             suffix, title=title, start=local_start, end=local_end, assignedTo=assigned_to or "",
             timezone="America/Chicago"))[1]
 
+    def enable_bidirectional_caldav(self):
+        with self.engine.begin() as connection:
+            calendar_id = connection.exec_driver_sql(
+                "SELECT id FROM calendars WHERE household_id='home' AND is_default=1").scalar_one()
+            connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,sync_mode,
+                 next_sync_at,created_by)
+                VALUES('caldav-write','home',?,'Writable CalDAV','https://calendar.example/dav/',
+                       'caldav',X'010203','bidirectional','2099-01-01T00:00:00+00:00','owner')""",
+                (calendar_id,))
+        return calendar_id
+
+    def outbound_job(self, event_id):
+        with self.engine.connect() as connection:
+            return connection.exec_driver_sql("""SELECT id,subscription_id,household_id,event_id,external_uid,
+                operation,resource_href,expected_etag,payload,status,attempt_count,safe_error_code
+                FROM calendar_outbound_jobs WHERE event_id=?""", (event_id,)).mappings().one_or_none()
+
     def source_job(self, event_id):
         with self.engine.connect() as connection:
             return connection.exec_driver_sql("""SELECT id,created_by,title,body,due_at,member_ids,state,source_signature
@@ -262,6 +280,205 @@ class CalendarEventRemindersTest(unittest.TestCase):
                 76, title="Private note", details="", start="2027-01-02", end="2027-01-03",
                 allDay=True, assignedTo="", timezone="America/Chicago", category="medical"))
         self.assertEqual(rejected.exception.status, 422)
+
+    def test_bidirectional_caldav_event_create_and_edit_queue_latest_conditional_snapshot(self):
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=4)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(91, title="Family dinner", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        job = self.outbound_job(event["id"])
+        self.assertIsNotNone(job)
+        self.assertEqual(tuple(job[key] for key in ("subscription_id", "household_id", "event_id", "operation",
+                                                     "status", "attempt_count")),
+                         ("caldav-write", "home", event["id"], "put", "pending", 0))
+        self.assertEqual(job["external_uid"], f"{event['id']}@household-six.local")
+        self.assertEqual(job["resource_href"], f"household-six-{event['id']}.ics")
+        self.assertIsNone(job["expected_etag"])
+        parsed = self.calendar.read_ics(bytes(job["payload"]).decode("utf-8"), ZoneInfo("America/Chicago"))
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0][1]["title"], "Family dinner")
+
+        updated_start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=5)
+        new_start, new_end = self.event_times(updated_start)
+        self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"],
+            self.mutation(92, expectedVersion=event["version"], title="Updated family dinner",
+                          start=new_start, end=new_end, timezone="America/Chicago", calendarId=calendar_id))
+        updated = self.outbound_job(event["id"])
+        parsed_update = self.calendar.read_ics(bytes(updated["payload"]).decode("utf-8"), ZoneInfo("America/Chicago"))
+        self.assertEqual(updated["status"], "pending")
+        self.assertEqual(parsed_update[0][1]["title"], "Updated family dinner")
+        with self.engine.connect() as connection:
+            origin = connection.exec_driver_sql("""SELECT origin FROM calendar_subscription_events
+                WHERE subscription_id='caldav-write' AND event_id=?""", (event["id"],)).scalar_one()
+        self.assertEqual(origin, "local")
+
+    def test_bidirectional_caldav_delete_cancels_unsent_create_without_remote_delete(self):
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=3)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(93, title="Cancel before sync", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        self.calendar.write(self.engine, self.actor(), "calendar.delete", event["id"],
+            self.mutation(94, expectedVersion=event["version"]))
+        self.assertIsNone(self.outbound_job(event["id"]))
+        with self.engine.connect() as connection:
+            mappings = connection.exec_driver_sql("""SELECT count(*) FROM calendar_subscription_events
+                WHERE subscription_id='caldav-write' AND event_id=?""", (event["id"],)).scalar_one()
+        self.assertEqual(mappings, 0)
+
+    def test_bidirectional_caldav_worker_persists_success_etag_and_conflicts(self):
+        import importlib
+        from unittest.mock import patch
+
+        subscriptions = importlib.import_module("app.calendar_subscriptions")
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=6)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(95, title="Provider controlled event", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        moment = datetime.now(timezone.utc) + timedelta(minutes=3)
+        writes = []
+
+        def accepted(base, href, username, password, *, method, body, etag):
+            writes.append((base, href, username, password, method, body, etag))
+            return subscriptions.FeedResponse(201, b"", '"server-v1"', None)
+
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            result = subscriptions.process_outbound_due(self.engine, now=moment, writer=accepted)
+        self.assertEqual(result, [{"id": self.outbound_job(event["id"])["id"], "status": "complete"}])
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][4], "PUT")
+        self.assertIsNone(writes[0][6])
+        with self.engine.connect() as connection:
+            job = connection.exec_driver_sql("""SELECT status,attempt_count,last_remote_etag
+                FROM calendar_outbound_jobs WHERE event_id=?""", (event["id"],)).one()
+            mapping = connection.exec_driver_sql("""SELECT remote_etag,origin FROM calendar_subscription_events
+                WHERE subscription_id='caldav-write' AND event_id=? AND recurrence_id=''""",
+                (event["id"],)).one()
+        self.assertEqual(tuple(job), ("complete", 1, '"server-v1"'))
+        self.assertEqual(tuple(mapping), ('"server-v1"', "local"))
+
+        new_start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=7)
+        new_local_start, new_local_end = self.event_times(new_start)
+        self.calendar.write(self.engine, self.actor(), "calendar.update", event["id"],
+            self.mutation(96, expectedVersion=event["version"], title="Local edit", start=new_local_start,
+                          end=new_local_end, timezone="America/Chicago", calendarId=calendar_id))
+
+        def rejected(*_args, **_kwargs):
+            return subscriptions.FeedResponse(412, b"", None, None)
+
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            conflict = subscriptions.process_outbound_due(self.engine, now=moment + timedelta(minutes=1), writer=rejected)
+        self.assertEqual(conflict[0]["status"], "conflict")
+        with self.engine.connect() as connection:
+            job = connection.exec_driver_sql("""SELECT status,safe_error_code,expected_etag
+                FROM calendar_outbound_jobs WHERE event_id=?""", (event["id"],)).one()
+            saved_title = connection.exec_driver_sql("SELECT title FROM items WHERE id=?", (event["id"],)).scalar_one()
+        self.assertEqual(tuple(job), ("conflict", "precondition_failed", '"server-v1"'))
+        self.assertEqual(saved_title, "Local edit")
+
+    def test_bidirectional_caldav_reconcile_preserves_local_edits_as_resolvable_conflicts(self):
+        import importlib
+        from unittest.mock import patch
+
+        subscriptions = importlib.import_module("app.calendar_subscriptions")
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=8)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(97, title="Local calendar title", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        job = self.outbound_job(event["id"])
+        remote_ics = bytes(job["payload"]).replace(b"SUMMARY:Local calendar title", b"SUMMARY:Remote calendar title")
+        uid = job["external_uid"]
+        moment = datetime.now(timezone.utc) + timedelta(minutes=5)
+        response = subscriptions.FeedResponse(200, remote_ics, None, None,
+            {uid: {"href": job["resource_href"], "etag": '"remote-v2"'}})
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            result = subscriptions.sync_subscription(self.engine, "caldav-write", household_id="home",
+                caldav_fetcher=lambda *_args: response, now=moment)
+        self.assertEqual(result["status"], "synced")
+        with self.engine.connect() as connection:
+            current_title = connection.exec_driver_sql("SELECT title FROM items WHERE id=?", (event["id"],)).scalar_one()
+            conflict = connection.exec_driver_sql("""SELECT status,safe_error_code,last_remote_etag,
+                remote_payload FROM calendar_outbound_jobs WHERE event_id=?""", (event["id"],)).one()
+            etag = connection.exec_driver_sql("""SELECT remote_etag FROM calendar_subscription_events
+                WHERE subscription_id='caldav-write' AND event_id=? AND recurrence_id=''""",
+                (event["id"],)).scalar_one()
+        self.assertEqual(current_title, "Local calendar title")
+        self.assertEqual(tuple(conflict[:3]), ("conflict", "precondition_failed", '"remote-v2"'))
+        self.assertEqual(json.loads(bytes(conflict[3]).decode("utf-8"))["master"]["title"], "Remote calendar title")
+        self.assertEqual(etag, '"remote-v2"')
+        conflict_rows = subscriptions.load_outbound_conflicts(self.engine, self.actor("adult"), "caldav-write")["conflicts"]
+        self.assertEqual(conflict_rows[0]["remoteTitle"], "Remote calendar title")
+        with self.assertRaises(subscriptions.DomainError) as denied:
+            subscriptions.load_outbound_conflicts(self.engine, self.actor("child"), "caldav-write")
+        self.assertEqual(denied.exception.status, 403)
+        resolution = subscriptions.resolve_outbound_conflict(self.engine, self.actor("adult"),
+            "caldav-write", conflict_rows[0]["id"], {"mutationId": str(uuid.uuid4()),
+                "choice": "keep_local", "expectedVersion": event["version"]})
+        self.assertEqual(resolution["status"], "pending")
+        with self.engine.connect() as connection:
+            retry = connection.exec_driver_sql("""SELECT status,expected_etag,safe_error_code
+                FROM calendar_outbound_jobs WHERE event_id=?""", (event["id"],)).one()
+        self.assertEqual(tuple(retry), ("pending", '"remote-v2"', None))
+
+    def test_bidirectional_caldav_adult_can_explicitly_apply_remote_conflict_version(self):
+        import importlib
+        from unittest.mock import patch
+
+        subscriptions = importlib.import_module("app.calendar_subscriptions")
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=10)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(99, title="Keep remote choice", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        job = self.outbound_job(event["id"])
+        body = bytes(job["payload"]).replace(b"SUMMARY:Keep remote choice", b"SUMMARY:Use remote title")
+        response = subscriptions.FeedResponse(200, body, None, None,
+            {job["external_uid"]: {"href": job["resource_href"], "etag": '"remote-v4"'}})
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            subscriptions.sync_subscription(self.engine, "caldav-write", household_id="home",
+                caldav_fetcher=lambda *_args: response, now=datetime.now(timezone.utc)+timedelta(minutes=7))
+        conflict = subscriptions.load_outbound_conflicts(self.engine, self.actor(), "caldav-write")["conflicts"][0]
+        resolved = subscriptions.resolve_outbound_conflict(self.engine, self.actor(), "caldav-write", conflict["id"],
+            {"mutationId": str(uuid.uuid4()), "choice": "use_remote",
+             "expectedVersion": event["version"]})
+        self.assertEqual(resolved["status"], "complete")
+        with self.engine.connect() as connection:
+            title = connection.exec_driver_sql("SELECT title FROM items WHERE id=?", (event["id"],)).scalar_one()
+            state = connection.exec_driver_sql("""SELECT status,safe_error_code FROM calendar_outbound_jobs
+                WHERE event_id=?""", (event["id"],)).one()
+        self.assertEqual(title, "Use remote title")
+        self.assertEqual(tuple(state), ("complete", None))
+
+    def test_bidirectional_caldav_matching_remote_snapshot_completes_a_timed_out_local_write(self):
+        import importlib
+        from unittest.mock import patch
+
+        subscriptions = importlib.import_module("app.calendar_subscriptions")
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=9)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(98, title="Already remote", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        job = self.outbound_job(event["id"])
+        response = subscriptions.FeedResponse(200, bytes(job["payload"]), None, None,
+            {job["external_uid"]: {"href": job["resource_href"], "etag": '"remote-v3"'}})
+        moment = datetime.now(timezone.utc) + timedelta(minutes=6)
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            subscriptions.sync_subscription(self.engine, "caldav-write", household_id="home",
+                caldav_fetcher=lambda *_args: response, now=moment)
+        with self.engine.connect() as connection:
+            status = connection.exec_driver_sql("SELECT status FROM calendar_outbound_jobs WHERE event_id=?",
+                                                (event["id"],)).scalar_one()
+        self.assertEqual(status, "complete")
 
     def test_legacy_calendar_update_without_category_preserves_existing_category(self):
         _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, self.mutation(

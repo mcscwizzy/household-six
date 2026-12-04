@@ -815,6 +815,11 @@ def calendar_caldav_subscriptions_enabled():
         return False
 
 
+def calendar_caldav_bidirectional_enabled():
+    return (calendar_caldav_subscriptions_enabled()
+            and os.environ.get("CALENDAR_CALDAV_BIDIRECTIONAL_ENABLED", "false").strip().lower() == "true")
+
+
 def calendar_google_subscriptions_enabled():
     return calendar_providers.provider_configuration("google") is not None
 
@@ -848,7 +853,8 @@ async def lifespan(_):
         on_credit=lambda household: EVENTS.publish(household, {"kind": "allowance", "action": "credited"}))
     calendar_subscription_stop = await run_in_threadpool(
         calendar_subscriptions.start_worker, database.engine(DB_PATH),
-        enabled=bool(calendar_subscription_sources_enabled()), allowed_sources=calendar_subscription_sources_enabled())
+        enabled=bool(calendar_subscription_sources_enabled()), allowed_sources=calendar_subscription_sources_enabled(),
+        outbound_enabled=calendar_caldav_bidirectional_enabled())
     try:
         if MCP_HTTP_SERVER is None:
             yield
@@ -1200,6 +1206,7 @@ def calendar_subscriptions_read(request: Request):
                          calendar_providers.load_provider_accounts(database.engine(DB_PATH), dict(user)))
     return {**data, "icsEnabled": calendar_ics_subscriptions_enabled(),
             "caldavEnabled": calendar_caldav_subscriptions_enabled(),
+            "caldavBidirectionalEnabled": calendar_caldav_bidirectional_enabled(),
             "googleEnabled": calendar_google_subscriptions_enabled(),
             "microsoftEnabled": calendar_microsoft_subscriptions_enabled(),
             **provider_accounts}
@@ -1339,7 +1346,8 @@ async def calendar_subscription_create(request: Request):
         source_type = data.get("sourceType", "ics") if isinstance(data, dict) else "ics"
         _require_calendar_subscription_feature(source_type)
         status, result, entity = calendar_subscriptions.create_subscription(
-            database.engine(DB_PATH), user, data)
+            database.engine(DB_PATH), user, data,
+            allow_bidirectional=calendar_caldav_bidirectional_enabled())
         if entity:
             EVENTS.publish(user["household_id"], {"kind": "calendar", "id": entity, "action": "subscription.create"})
         return JSONResponse(result, status_code=status)
@@ -1383,6 +1391,32 @@ async def calendar_subscription_sync(request: Request, subscription_id: str):
         return JSONResponse(result, status_code=200)
 
     return await run_in_threadpool(sync)
+
+
+@app.get("/api/calendar/subscriptions/{subscription_id}/conflicts", name="calendar.subscription.conflicts")
+def calendar_subscription_conflicts(request: Request, subscription_id: str):
+    user = authorized(RequestContext(request))
+    require_permission(user, "calendar.write")
+    _require_calendar_subscription_feature("caldav")
+    result = calendar_subscriptions.load_outbound_conflicts(database.engine(DB_PATH), user, subscription_id)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Pragma": "no-cache"})
+
+
+@app.post("/api/calendar/subscriptions/{subscription_id}/conflicts/{job_id}/resolve",
+          name="calendar.subscription.conflict.resolve")
+async def calendar_subscription_conflict_resolve(request: Request, subscription_id: str, job_id: str):
+    context = RequestContext(request)
+    if not context.origin_ok():
+        raise DomainError(403, "Request origin was not accepted.")
+    data = await context.body(8192)
+    user = authorized(context, mutation=data)
+    require_permission(user, "calendar.write")
+    _require_calendar_subscription_feature("caldav")
+    result = await run_in_threadpool(calendar_subscriptions.resolve_outbound_conflict,
+        database.engine(DB_PATH), user, subscription_id, job_id, data)
+    EVENTS.publish(user["household_id"], {"kind": "calendar", "id": subscription_id,
+                                           "action": "subscription.conflict.resolved"})
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Pragma": "no-cache"})
 
 
 @app.delete("/api/calendar/subscriptions/{subscription_id}", name="calendar.subscription.delete")

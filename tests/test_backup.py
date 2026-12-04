@@ -42,6 +42,7 @@ class BackupRestoreTest(unittest.TestCase):
                      MCP_HTTP_ALLOWED_ORIGINS="https://householdsix.home.arpa:8443",
                      MCP_HTTP_REQUESTS_PER_MINUTE="120",CALENDAR_ICS_SUBSCRIPTIONS_ENABLED="true",
                      CALENDAR_CALDAV_ENABLED="true",CALDAV_CREDENTIALS_KEY="61"*32,
+                     CALENDAR_CALDAV_BIDIRECTIONAL_ENABLED="false",
                      CALENDAR_GOOGLE_ENABLED="true",CALENDAR_MICROSOFT_ENABLED="false",
                      GOOGLE_CALENDAR_CLIENT_ID="public-client-id",
                      GOOGLE_CALENDAR_CLIENT_SECRET="do-not-back-up-google-secret",
@@ -93,6 +94,7 @@ class BackupRestoreTest(unittest.TestCase):
             self.assertEqual(config["environment"]["MCP_HTTP_REQUESTS_PER_MINUTE"], "120")
             self.assertEqual(config["environment"]["CALENDAR_ICS_SUBSCRIPTIONS_ENABLED"], "true")
             self.assertEqual(config["environment"]["CALENDAR_CALDAV_ENABLED"], "true")
+            self.assertEqual(config["environment"]["CALENDAR_CALDAV_BIDIRECTIONAL_ENABLED"], "false")
             self.assertEqual(config["environment"]["CALENDAR_GOOGLE_ENABLED"], "true")
             self.assertEqual(config["environment"]["CALENDAR_MICROSOFT_ENABLED"], "false")
             self.assertEqual(config["environment"]["GOOGLE_CALENDAR_CLIENT_ID"], "public-client-id")

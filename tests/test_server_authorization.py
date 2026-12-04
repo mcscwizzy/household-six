@@ -199,6 +199,8 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             ("POST", "/api/calendar/subscriptions"),
             ("POST", "/api/calendar/subscriptions/discover"),
             ("POST", "/api/calendar/subscriptions/{subscription_id}/sync"),
+            ("GET", "/api/calendar/subscriptions/{subscription_id}/conflicts"),
+            ("POST", "/api/calendar/subscriptions/{subscription_id}/conflicts/{job_id}/resolve"),
             ("DELETE", "/api/calendar/subscriptions/{subscription_id}"),
         }
         actual = {
@@ -212,6 +214,15 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         self.assertEqual(server.write_permission("calendar.subscription.discover", "adult"), "calendar.write")
         self.assertEqual(server.write_permission("calendar.subscription.sync", "adult"), "calendar.write")
         self.assertEqual(server.write_permission("calendar.subscription.delete", "adult"), "calendar.write")
+        conflicts_get = next(route.endpoint for route in server.app.routes
+            if route.path == "/api/calendar/subscriptions/{subscription_id}/conflicts" and "GET" in route.methods)
+        self.assertIn("require_permission", conflicts_get.__code__.co_names)
+        self.assertIn("authorized", conflicts_get.__code__.co_names)
+        conflicts_resolve = next(route.endpoint for route in server.app.routes
+            if route.path == "/api/calendar/subscriptions/{subscription_id}/conflicts/{job_id}/resolve"
+            and "POST" in route.methods)
+        self.assertIn("require_permission", conflicts_resolve.__code__.co_names)
+        self.assertIn("authorized", conflicts_resolve.__code__.co_names)
         self.assertTrue(permissions.allowed("adult", "calendar.write"))
         self.assertFalse(permissions.allowed("child", "calendar.write"))
         self.assertFalse(permissions.allowed("display", "calendar.write"))

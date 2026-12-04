@@ -45,8 +45,8 @@ const subscribedEvent = { id: 'source-event', title: 'School pickup', readOnly: 
   occurrenceStart: '2027-01-02', occurrenceEnd: '2027-01-03', occurrenceDate: '2027-01-02' };
 const subscribed = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [subscribedEvent] },
   { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true, subscriptionState);
-assert.match(subscribed, /Read-only calendar subscriptions/,
-  'adult calendar view offers the read-only subscription panel when enabled');
+assert.match(subscribed, /Calendar subscriptions/,
+  'adult calendar view offers the subscriptions panel when enabled');
 assert.match(subscribed, /School calendar/);
 assert.match(subscribed, /Last sync/);
 assert.match(subscribed, /Next sync/);
@@ -73,7 +73,7 @@ const busyCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calend
   { ...subscriptionState, saving: true, busyId: 'feed-1' });
 assert.match(busyCalendar, /data-calendar-subscription-sync="feed-2"[^>]*disabled/,
   'all feed actions are disabled while a different feed operation is in progress');
-assert.match(busyCalendar, /<button class="secondary" disabled>Add read-only source<\/button>/,
+assert.match(busyCalendar, /<button class="secondary" disabled>Add calendar source<\/button>/,
   'adding a feed is disabled while another subscription request is in progress');
 
 const caldavState = { enabled: true, icsEnabled: true, caldavEnabled: true, subscriptions: [{
@@ -107,6 +107,23 @@ const caldavDisabled = calendarView({ today: '2027-01-02', unscheduled: [], cale
   { ...caldavState, caldavEnabled: false });
 assert.doesNotMatch(caldavDisabled, /option value="caldav"|data-caldav-credentials/,
   'disabled CalDAV is not offered by the interface');
+
+const writableCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
+  { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true, {
+    ...caldavState, caldavBidirectionalEnabled: true,
+    subscriptions: [{ ...caldavState.subscriptions[0], syncMode: 'bidirectional', outboundConflictCount: 1 }],
+    conflicts: { subscriptionId: 'caldav-1', conflicts: [{ id: 'conflict-1', eventVersion: 2,
+      localTitle: '<img src=x onerror=alert(1)>', remoteTitle: '<svg onload=alert(1)>',
+      safeErrorCode: 'precondition_failed', canUseRemote: true }] },
+  });
+assert.match(writableCalendar, /option value="bidirectional">Two-way CalDAV/,
+  'two-way mode appears only when its separate server switch is enabled');
+assert.match(writableCalendar, /CalDAV · two-way sync/);
+assert.match(writableCalendar, /data-calendar-conflict-list="caldav-1"/);
+assert.match(writableCalendar, /data-calendar-conflict-keep="conflict-1"/);
+assert.match(writableCalendar, /data-calendar-conflict-remote="conflict-1"/);
+assert.doesNotMatch(writableCalendar, /<img src=x|<svg onload=/,
+  'conflict summaries escape household titles before rendering');
 
 const providerCalendar = calendarView({ today: '2027-01-02', unscheduled: [], calendars, events: [] },
   { anchor: '2027-01-02', view: 'agenda', member: '', category: '', calendarId: '' }, [], true, {

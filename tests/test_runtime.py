@@ -93,8 +93,8 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("no-store", response.headers["Cache-Control"])
             return response.status
 
-    def start_subscription_server(self, *, caldav_enabled=False, google_enabled=False,
-                                  microsoft_enabled=False):
+    def start_subscription_server(self, *, caldav_enabled=False, caldav_bidirectional_enabled=False,
+                                  google_enabled=False, microsoft_enabled=False):
         directory = tempfile.TemporaryDirectory(prefix="household-six-ics-runtime-")
         self.addCleanup(directory.cleanup)
         with socket.socket() as probe:
@@ -109,6 +109,7 @@ class RuntimeTest(unittest.TestCase):
                  "APP_URL": base, "HOUSEHOLD_TIMEZONE": "America/Chicago", "REMINDER_POLL_SECONDS": "1",
                  "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "true",
                  "CALENDAR_CALDAV_ENABLED": "true" if caldav_enabled else "false",
+                 "CALENDAR_CALDAV_BIDIRECTIONAL_ENABLED": "true" if caldav_bidirectional_enabled else "false",
                  "CALDAV_CREDENTIALS_KEY": "61" * 32 if caldav_enabled else "",
                  "CALENDAR_GOOGLE_ENABLED": "true" if google_enabled else "false",
                  "CALENDAR_MICROSOFT_ENABLED": "true" if microsoft_enabled else "false",
@@ -400,6 +401,7 @@ class RuntimeTest(unittest.TestCase):
         })[1]
         visible = self.request(owner, "/api/calendar/subscriptions")[1]
         self.assertTrue(visible["caldavEnabled"])
+        self.assertFalse(visible["caldavBidirectionalEnabled"])
         self.assertTrue(visible["icsEnabled"])
 
         discover_fields = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
@@ -439,6 +441,54 @@ class RuntimeTest(unittest.TestCase):
             ).fetchone()[0]
         self.assertNotIn(b"private-app-password", encrypted)
         self.assertNotIn(b"family@example.test", encrypted)
+        denied_writeback = {**secret_fields, "mutationId": str(uuid.uuid4()), "syncMode": "bidirectional"}
+        self.assertEqual(self.request(owner, "/api/calendar/subscriptions", denied_writeback)[0], 403)
+
+    def test_bidirectional_caldav_creation_requires_a_separate_default_off_flag(self):
+        self.start_subscription_server(caldav_enabled=True, caldav_bidirectional_enabled=True)
+        owner = self.client()
+        owner_auth = self.setup_owner(owner)
+        calendar_id = self.request(owner, "/api/calendars")[1]["calendars"][0]["id"]
+        visible = self.request(owner, "/api/calendar/subscriptions")[1]
+        self.assertTrue(visible["caldavBidirectionalEnabled"])
+        status, subscription = self.request(owner, "/api/calendar/subscriptions", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "name": "Writable local test", "sourceType": "caldav", "syncMode": "bidirectional",
+            "url": "https://calendar.example/dav/family/", "username": "family@example.test",
+            "appPassword": "private-app-password", "calendarId": calendar_id,
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(subscription["syncMode"], "bidirectional")
+        self.assertNotIn("private-app-password", repr(subscription))
+        conflict_path = f"/api/calendar/subscriptions/{subscription['id']}/conflicts"
+        status, conflict_list = self.request(owner, conflict_path)
+        self.assertEqual(status, 200)
+        self.assertEqual(conflict_list, {"conflicts": []})
+        self.assertEqual(self.request(owner, conflict_path + "/missing/resolve", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
+            "expectedVersion": 1,
+        })[0], 404)
+        child = self.client()
+        child_status, _child_profile = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Child", "username": "bidichild",
+            "role": "child", "password": "A disposable passphrase",
+        })
+        self.assertEqual(child_status, 201)
+        child_auth = self.request(child, "/api/login", {
+            "username": "bidichild", "password": "A disposable passphrase",
+        })[1]
+        self.assertEqual(self.request(child, conflict_path)[0], 403)
+        self.assertEqual(self.request(child, conflict_path + "/missing/resolve", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
+            "expectedVersion": 1,
+        })[0], 403)
+        foreign = self.client()
+        foreign_auth = self.setup_foreign_owner(foreign)
+        self.assertEqual(self.request(foreign, conflict_path)[0], 404)
+        self.assertEqual(self.request(foreign, conflict_path + "/missing/resolve", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "choice": "keep_local",
+            "expectedVersion": 1,
+        })[0], 404)
 
     def test_authenticated_workflow(self):
         owner, child = self.client(), self.client()

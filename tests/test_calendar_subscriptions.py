@@ -586,7 +586,7 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 "2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", 2, "preserved-owner",
                 "2026-12-01T10:00:00Z", "2026-12-02T12:00:00Z", "ics", None,
             ))
-            self.assertEqual(version, 49)
+            self.assertEqual(version, 50)
             self.assertIn("calendar_subscriptions", event_trigger)
             with engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -659,7 +659,75 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 "feed-49", "home-49", "school-49", "", "event-49", "2026-12-04T00:00:00Z",
                 None, None, "School", "school-49",
             ))
-            self.assertEqual(version, 49)
+            self.assertEqual(version, 50)
+            database.engine.cache_clear()
+
+    def test_migration_050_keeps_existing_sources_read_only_and_mappings_intact(self):
+        from alembic import command, config
+
+        with tempfile.TemporaryDirectory(prefix="household-six-calendar-migration-050-") as temp:
+            path = Path(temp) / "household.sqlite3"
+            database.migrate(path)
+            engine = database.engine(path)
+            settings = config.Config()
+            settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.downgrade(settings, "049_caldav_resource_metadata")
+                connection.commit()
+            with engine.begin() as connection:
+                connection.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('home-50','Home','UTC')")
+                connection.exec_driver_sql("""INSERT INTO users
+                    (id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner-50','home-50','owner-50','hash','Owner','owner')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                    (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,next_sync_at,created_by)
+                    VALUES('feed-50','home-50','home-50:family','iCloud','https://calendar.example/dav/',
+                           'caldav',X'010203','2026-12-05T00:00:00Z','owner-50')""")
+                connection.exec_driver_sql("""INSERT INTO items
+                    (id,household_id,kind,title,created_by)
+                    VALUES('event-50','home-50','event','School','owner-50')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_events
+                    (item_id,household_id,starts_at,ends_at,all_day,exceptions,ics_uid,event_timezone,category,calendar_id)
+                    VALUES('event-50','home-50','2026-12-05','2026-12-06',1,'[]','school-50',
+                           'UTC','school','home-50:family')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_subscription_events
+                    (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at,remote_href,remote_etag)
+                    VALUES('feed-50','home-50','school-50','','event-50','2026-12-04T00:00:00Z',
+                           '/dav/legacy.ics','\"legacy-etag\"')""")
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "head")
+                connection.commit()
+            with engine.connect() as connection:
+                subscription = connection.exec_driver_sql("""SELECT id,household_id,source_type,sync_mode
+                    FROM calendar_subscriptions WHERE id='feed-50'""").one()
+                mapping = connection.exec_driver_sql("""SELECT subscription_id,household_id,external_uid,
+                    recurrence_id,event_id,remote_href,remote_etag,origin FROM calendar_subscription_events
+                    WHERE event_id='event-50'""").one()
+                jobs = connection.exec_driver_sql("SELECT count(*) FROM calendar_outbound_jobs").scalar_one()
+                version = connection.exec_driver_sql("SELECT max(version) FROM schema_migrations").scalar_one()
+                with self.assertRaises(Exception):
+                    connection.exec_driver_sql("UPDATE calendar_subscriptions SET sync_mode='unknown' WHERE id='feed-50'")
+                connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                    (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,
+                     sync_mode,next_sync_at,created_by)
+                    VALUES('feed-50-write','home-50','home-50:family','Writable','https://calendar.example/dav/',
+                           'caldav',X'010203','bidirectional','2026-12-05T00:00:00Z','owner-50')""")
+                with self.assertRaises(Exception):
+                    connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                        (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,
+                         sync_mode,next_sync_at,created_by)
+                        VALUES('feed-50-duplicate','home-50','home-50:family','Duplicate','https://calendar.example/dav/',
+                               'caldav',X'010203','bidirectional','2026-12-05T00:00:00Z','owner-50')""")
+            self.assertEqual(tuple(subscription), ("feed-50", "home-50", "caldav", "read_only"))
+            self.assertEqual(tuple(mapping), (
+                "feed-50", "home-50", "school-50", "", "event-50", "/dav/legacy.ics", '\"legacy-etag\"', "remote",
+            ))
+            self.assertEqual(jobs, 0)
+            self.assertEqual(version, 50)
             database.engine.cache_clear()
 
 
@@ -771,6 +839,29 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
                              ("family@example.test", "secret-app-password"))
             with self.assertRaises(DomainError):
                 decrypt_caldav_credentials(record["credentials_ciphertext"], entity, "other")
+
+    def test_bidirectional_caldav_requires_feature_opt_in_and_an_isolated_source(self):
+        data = {"name": "iCloud Writable", "sourceType": "caldav",
+                "url": "https://calendar.example/dav/writable/", "username": "family@example.test",
+                "appPassword": "application-password", "calendarId": self.feed_calendar(),
+                "syncMode": "bidirectional", "mutationId": str(uuid.uuid4())}
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            with self.assertRaises(DomainError) as disabled:
+                create_subscription(self.engine, self.actor(), data, resolver=lambda _host: ["8.8.8.8"])
+            self.assertEqual(disabled.exception.status, 403)
+            with self.assertRaises(DomainError) as non_caldav:
+                create_subscription(self.engine, self.actor(), {**data, "sourceType": "ics",
+                    "url": "https://calendar.example/feed.ics"}, resolver=lambda _host: ["8.8.8.8"],
+                    allow_bidirectional=True)
+            self.assertEqual(non_caldav.exception.status, 422)
+            status, saved, _entity = create_subscription(
+                self.engine, self.actor(), data, resolver=lambda _host: ["8.8.8.8"], allow_bidirectional=True)
+            self.assertEqual(status, 201)
+            self.assertEqual(saved["syncMode"], "bidirectional")
+            with self.assertRaises(DomainError) as duplicate:
+                create_subscription(self.engine, self.actor(), {**data, "mutationId": str(uuid.uuid4())},
+                                    resolver=lambda _host: ["8.8.8.8"], allow_bidirectional=True)
+            self.assertEqual(duplicate.exception.status, 409)
 
     def test_google_subscription_is_household_bound_and_syncs_a_read_only_snapshot(self):
         tokens = {"access_token": "provider-access", "refresh_token": "provider-refresh",
@@ -1146,6 +1237,32 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
             event = connection.exec_driver_sql("SELECT title,deleted_at FROM items WHERE id=?", (event_id,)).mappings().one()
         self.assertEqual((source_count, mapping_count), (0, 0))
         self.assertEqual((event["title"], bool(event["deleted_at"])), ("Imported school event", True))
+
+    def test_unlinking_bidirectional_caldav_keeps_locally_created_calendar_events(self):
+        calendar_id = self.feed_calendar()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,sync_mode,
+                 next_sync_at,created_by)
+                VALUES('writable-feed','home',?,'Writable feed','https://calendar.example/dav/',
+                       'caldav',X'010203','bidirectional','2099-01-01T00:00:00Z','owner')""",
+                (calendar_id,))
+        _, local_event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None, {
+            "mutationId": str(uuid.uuid4()), "title": "Family-created event", "details": "",
+            "start": "2026-12-04", "end": "2026-12-05", "allDay": True,
+            "assignedTo": "", "timezone": "America/Chicago", "calendarId": calendar_id,
+        })
+
+        self.assertEqual(delete_subscription(self.engine, self.actor(), "writable-feed",
+                                             {"mutationId": str(uuid.uuid4())})[0], 204)
+        with self.engine.connect() as connection:
+            event = connection.exec_driver_sql("SELECT title,deleted_at FROM items WHERE id=?",
+                                               (local_event["id"],)).mappings().one()
+            linked_rows = connection.exec_driver_sql("""SELECT
+                (SELECT count(*) FROM calendar_subscription_events WHERE subscription_id='writable-feed'),
+                (SELECT count(*) FROM calendar_outbound_jobs WHERE subscription_id='writable-feed')""").one()
+        self.assertEqual((event["title"], event["deleted_at"]), ("Family-created event", None))
+        self.assertEqual(tuple(linked_rows), (0, 0))
 
 
 if __name__ == "__main__":

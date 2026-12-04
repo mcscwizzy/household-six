@@ -13,10 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Reviewed exceptions to a direct predicate on the query's root alias: globally
 # unique account/invitation/token lookups; owner-scoped session and CSRF operations
-# that bind through users.household_id; single-process scheduler/assistant sweeps;
-# household-equality joins in private MCP and allowance queries; per-branch scoped
-# archived-budget unions; and an opaque document storage-key collision check. The
-# static guard intentionally does not infer authorization through joins or EXISTS.
+# bound through users.household_id; single-process household-wide scheduler,
+# assistant, and CalDAV outbox sweeps; household-equality joins in private MCP and
+# allowance queries; per-branch scoped archived-budget unions; and an opaque
+# document storage-key collision check. The static guard intentionally does not
+# infer authorization through joins or EXISTS.
 REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/accounts.py", "SELECT 1 FROM users WHERE username=:username COLLATE NOCASE"),
     ("app/server.py", "SELECT id,password_hash,disabled_at,managed_profile FROM users WHERE username=? COLLATE NOCASE LIMIT 1"),
@@ -27,6 +28,7 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/assistant.py", "SELECT COUNT(*) AS count FROM assistant_jobs WHERE state IN ('queued','running')"),
     ("app/assistant.py", "UPDATE assistant_jobs SET state=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END, payload=CASE WHEN attempts<2 THEN payload ELSE NULL END,version=version+1 WHERE state='running'"),
     ("app/calendar_subscriptions.py", "SELECT id,household_id FROM calendar_subscriptions WHERE archived_at IS NULL AND next_sync_at<=:now AND ((:allow_ics=1 AND source_type='ics') OR (:allow_caldav=1 AND source_type='caldav') OR (:allow_google=1 AND source_type='google') OR (:allow_microsoft=1 AND source_type='microsoft')) ORDER BY next_sync_at,id LIMIT :limit"),
+    ("app/calendar_subscriptions.py", "SELECT j.*,s.source_url,s.credentials_ciphertext FROM calendar_outbound_jobs j JOIN calendar_subscriptions s ON s.id=j.subscription_id AND s.household_id=j.household_id WHERE j.status IN ('pending','retrying') AND j.next_attempt_at<=:now AND s.source_type='caldav' AND s.sync_mode='bidirectional' AND s.archived_at IS NULL ORDER BY j.next_attempt_at,j.id LIMIT :limit"),
     ("app/notifications.py", "SELECT r.*,h.timezone household_timezone FROM scheduled_reminders r JOIN households h ON h.id=r.household_id WHERE r.state='active' AND COALESCE(r.retry_at,r.due_at)<=:now ORDER BY COALESCE(r.retry_at,r.due_at),r.id LIMIT :limit"),
     ("app/budget.py", "SELECT b.*,b.created_by actor_id,h.timezone FROM budget_bills b JOIN households h ON h.id=b.household_id WHERE b.active=1 ORDER BY b.household_id,b.id"),
     ("app/devotional.py", "SELECT p.*,h.timezone FROM reading_plans p JOIN households h ON h.id=p.household_id WHERE p.archived_at IS NULL AND p.reminder_time IS NOT NULL ORDER BY p.household_id,p.id"),

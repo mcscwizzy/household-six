@@ -32,6 +32,7 @@ DAV_NAMESPACE = "DAV:"
 RETRY_DELAYS = (300, 900, 1800, 3600, 7200, 14400, 21600)
 _ACTIVE_FETCH = threading.BoundedSemaphore(1)
 _SYNC_LOCK = threading.Lock()
+_OUTBOUND_LOCK = threading.Lock()
 IPV4_TRANSLATION_PREFIXES = (
     ipaddress.ip_network("64:ff9b::/96"),
     ipaddress.ip_network("64:ff9b:1::/48"),
@@ -949,6 +950,9 @@ def _serialize_subscription(record):
     return {
         "id": record["id"], "name": record["name"], "calendarId": record["calendar_id"],
         "calendarName": record["calendar_name"], "sourceType": record["source_type"],
+        "syncMode": record["sync_mode"],
+        "outboundPendingCount": int(record.get("outbound_pending_count", 0) or 0),
+        "outboundConflictCount": int(record.get("outbound_conflict_count", 0) or 0),
         "status": record["status"],
         "safeErrorCode": record["safe_error_code"], "lastSyncAt": record["last_sync_at"],
         "nextSyncAt": record["next_sync_at"], "failureCount": record["failure_count"],
@@ -962,18 +966,26 @@ def _subscription_record(connection, subscription_id, household):
         id=subscription_id, household=household)
 
 
-def create_subscription(database, user, data, *, resolver=None):
-    """Create an adult-managed read-only calendar source; never return secrets."""
+def create_subscription(database, user, data, *, resolver=None, allow_bidirectional=False):
+    """Create an adult-managed calendar source; bidirectional CalDAV is separately opt-in."""
     if user["role"] not in {"owner", "admin", "adult"}:
         raise DomainError(403, "Only an adult can manage calendar subscriptions.")
     allowed = {"csrf", "mutationId", "name", "url", "calendarId", "sourceType", "username", "appPassword",
-               "providerAccountId", "externalCalendarId"}
+               "providerAccountId", "externalCalendarId", "syncMode"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise DomainError(422, "Check the calendar subscription fields and try again.")
     name = clean(data.get("name"), 80, required=True)
     source_type = data.get("sourceType", "ics")
     if not isinstance(source_type, str) or source_type not in {"ics", "caldav", "google", "microsoft"}:
         raise DomainError(422, "Choose a supported read-only calendar source.")
+    sync_mode = data.get("syncMode", "read_only")
+    if not isinstance(sync_mode, str) or sync_mode not in {"read_only", "bidirectional"}:
+        raise DomainError(422, "Choose a supported calendar sync mode.")
+    if sync_mode == "bidirectional":
+        if source_type != "caldav":
+            raise DomainError(422, "Bidirectional synchronization is available only for CalDAV.")
+        if allow_bidirectional is not True:
+            raise DomainError(403, "Bidirectional CalDAV is not enabled.")
     provider_account_id = None
     external_calendar_id = None
     if source_type in {"google", "microsoft"}:
@@ -1012,6 +1024,10 @@ def create_subscription(database, user, data, *, resolver=None):
                        h=household, id=calendar_id)
         if not calendar:
             raise DomainError(422, "Choose a calendar in this household.")
+        if sync_mode == "bidirectional" and row(connection, """SELECT 1 FROM calendar_subscriptions
+                WHERE household_id=:household AND calendar_id=:calendar AND sync_mode='bidirectional'
+                  AND archived_at IS NULL LIMIT 1""", household=household, calendar=calendar_id):
+            raise DomainError(409, "This calendar already has a bidirectional CalDAV source.")
         if source_type in {"google", "microsoft"}:
             account = row(connection, """SELECT id FROM calendar_provider_accounts
                 WHERE id=:id AND household_id=:household AND provider=:provider""",
@@ -1027,13 +1043,13 @@ def create_subscription(database, user, data, *, resolver=None):
             return 201, _serialize_subscription(existing), None
         statement(connection, """INSERT INTO calendar_subscriptions
             (id,household_id,calendar_id,name,source_url,source_type,credentials_ciphertext,
-             provider_account_id,external_calendar_id,status,next_sync_at,created_by)
+             provider_account_id,external_calendar_id,sync_mode,status,next_sync_at,created_by)
             VALUES(:id,:household,:calendar,:name,:url,:source_type,:credentials,
-                   :provider_account,:external_calendar,'pending',:next_sync,:actor)""",
+                   :provider_account,:external_calendar,:sync_mode,'pending',:next_sync,:actor)""",
             id=subscription_id, household=household, calendar=calendar_id, name=name, url=url,
             source_type=source_type, credentials=credentials_ciphertext,
             provider_account=provider_account_id, external_calendar=external_calendar_id,
-            next_sync=_iso(now), actor=user["id"])
+            sync_mode=sync_mode, next_sync=_iso(now), actor=user["id"])
         mutation.finish(subscription_id, 1)
         created = _subscription_record(connection, subscription_id, household)
         connection.commit()
@@ -1042,7 +1058,12 @@ def create_subscription(database, user, data, *, resolver=None):
 
 def load_subscriptions(database, user):
     with database.connect() as connection:
-        records = statement(connection, """SELECT s.*,c.name AS calendar_name FROM calendar_subscriptions s
+        records = statement(connection, """SELECT s.*,c.name AS calendar_name,
+            (SELECT count(*) FROM calendar_outbound_jobs j WHERE j.household_id=s.household_id
+              AND j.subscription_id=s.id AND j.status IN ('pending','retrying')) AS outbound_pending_count,
+            (SELECT count(*) FROM calendar_outbound_jobs j WHERE j.household_id=s.household_id
+              AND j.subscription_id=s.id AND j.status='conflict') AS outbound_conflict_count
+            FROM calendar_subscriptions s
             JOIN calendars c ON c.id=s.calendar_id AND c.household_id=s.household_id
             WHERE s.household_id=:household AND s.archived_at IS NULL
             ORDER BY c.name COLLATE NOCASE,s.name COLLATE NOCASE,s.id LIMIT 100""",
@@ -1077,10 +1098,12 @@ def delete_subscription(database, user, subscription_id, data):
             id=subscription_id, household=household)
         if not subscription:
             raise DomainError(404, "That calendar subscription was not found.")
-        mappings = statement(connection, """SELECT event_id,recurrence_id FROM calendar_subscription_events
+        mappings = statement(connection, """SELECT event_id,recurrence_id,origin FROM calendar_subscription_events
             WHERE subscription_id=:id AND household_id=:household""",
             id=subscription_id, household=household).mappings().all()
         for mapping in mappings:
+            if mapping["origin"] == "local":
+                continue
             if mapping["recurrence_id"]:
                 statement(connection, """DELETE FROM calendar_occurrence_overrides
                     WHERE household_id=:household AND override_item_id=:event""",
@@ -1148,8 +1171,17 @@ def _same_event(record, fields, uid):
     )
 
 
+def _same_remote_event(record, fields, uid):
+    if not record:
+        return False
+    # iCalendar does not carry Household Six member assignments, so retain
+    # those local assignments when remote fields otherwise match.
+    comparison = {**dict(record), "assigned_to": fields["assigned"]}
+    return _same_event(comparison, fields, uid)
+
+
 def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, raw_fields, now,
-                         remote_metadata=None):
+                         remote_metadata=None, origin="remote", preserve_assignment=False):
     from app import calendar_service
     household = subscription["household_id"]
     mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
@@ -1164,6 +1196,8 @@ def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, ra
                   id=entity, household=household)
     fields = _event_fields(connection, subscription, raw_fields, calendar_service)
     current = _current_source_event(connection, household, entity) if state and state["deleted_at"] is None else None
+    if current and preserve_assignment:
+        fields["assigned"] = current["assigned_to"]
     if state and state["deleted_at"] is not None:
         version = state["version"] + 1
         current = None
@@ -1181,17 +1215,18 @@ def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, ra
             event=entity, seen=_iso(now))
     elif not mapping:
         statement(connection, """INSERT INTO calendar_subscription_events
-            (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at,remote_href,remote_etag)
-            VALUES(:subscription,:household,:uid,:recurrence,:event,:seen,:href,:etag)""",
+            (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at,remote_href,remote_etag,origin)
+            VALUES(:subscription,:household,:uid,:recurrence,:event,:seen,:href,:etag,:origin)""",
             subscription=subscription["id"], household=household, uid=uid, recurrence=recurrence_id,
-            event=entity, seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"))
+            event=entity, seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"),
+            origin=origin)
     elif remote_metadata is not None:
         statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen,
-            remote_href=:href,remote_etag=:etag
+            remote_href=:href,remote_etag=:etag,origin=:origin
             WHERE household_id=:household AND subscription_id=:subscription
             AND external_uid=:uid AND recurrence_id=:recurrence""",
             seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"),
-            household=household, subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
+            origin=origin, household=household, subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
     else:
         statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen
             WHERE household_id=:household AND subscription_id=:subscription
@@ -1199,6 +1234,340 @@ def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, ra
             seen=_iso(now), household=household, subscription=subscription["id"],
             uid=uid, recurrence=recurrence_id)
     return entity, fields
+
+
+def _same_local_series(connection, subscription, uid, master_fields, overrides):
+    from app import calendar_service
+
+    household = subscription["household_id"]
+    master_mapping = row(connection, """SELECT event_id,origin FROM calendar_subscription_events
+        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid
+          AND recurrence_id=''""", household=household, subscription=subscription["id"], uid=uid)
+    if not master_mapping or master_mapping["origin"] != "local":
+        return None
+    master_id = master_mapping["event_id"]
+    override_dates = {item["occurrenceDate"] for item in overrides}
+    source_exceptions = set(master_fields["exceptions"])
+    stored_master = {**master_fields, "exceptions": sorted(source_exceptions | override_dates)}
+    master = _current_source_event(connection, household, master_id)
+    normalized = _event_fields(connection, subscription, stored_master, calendar_service)
+    if not _same_remote_event(master, normalized, uid):
+        return False
+    current_overrides = statement(connection, """SELECT i.id,o.occurrence_date FROM calendar_occurrence_overrides o
+        JOIN items i ON i.id=o.override_item_id AND i.household_id=o.household_id
+        WHERE o.household_id=:household AND o.series_item_id=:master AND i.deleted_at IS NULL""",
+        household=household, master=master_id).mappings().all()
+    actual_by_date = {item["occurrence_date"]: item["id"] for item in current_overrides}
+    remote_by_date = {item["occurrenceDate"]: item for item in overrides}
+    if set(actual_by_date) != set(remote_by_date):
+        return False
+    for occurrence, remote in remote_by_date.items():
+        current = _current_source_event(connection, household, actual_by_date[occurrence])
+        fields = {**remote["fields"], "repeat": "", "rule": None, "exceptions": []}
+        normalized = _event_fields(connection, subscription, fields, calendar_service)
+        if not _same_remote_event(current, normalized, uid):
+            return False
+    return True
+
+
+def _record_local_conflict(connection, actor, subscription, uid, master_fields, overrides,
+                           remote_metadata, now):
+    from app import calendar_service
+
+    mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
+        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid
+          AND recurrence_id=''""", household=subscription["household_id"],
+        subscription=subscription["id"], uid=uid)
+    if not mapping:
+        return
+    job = row(connection, """SELECT id,operation FROM calendar_outbound_jobs
+        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+        household=subscription["household_id"], subscription=subscription["id"], uid=uid)
+    if not job:
+        calendar_service._queue_caldav_resource(
+            connection, actor, mapping["event_id"], subscription["id"], "put")
+        job = row(connection, """SELECT id,operation FROM calendar_outbound_jobs
+            WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+            household=subscription["household_id"], subscription=subscription["id"], uid=uid)
+    if not job:
+        return
+    remote_payload = json.dumps({"master": master_fields, "overrides": overrides},
+                                ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(remote_payload) > MAX_FEED_BYTES:
+        remote_payload = None
+    remote_metadata = remote_metadata or {}
+    error = "precondition_failed" if remote_metadata.get("etag") else "remote_missing"
+    statement(connection, """UPDATE calendar_outbound_jobs SET status='conflict',safe_error_code=:error,
+        resource_href=COALESCE(:href,resource_href),last_remote_etag=:etag,remote_payload=:payload,
+        next_attempt_at=:next,updated_at=CURRENT_TIMESTAMP
+        WHERE id=:id AND household_id=:household""",
+        error=error, href=remote_metadata.get("href"), etag=remote_metadata.get("etag"),
+        payload=remote_payload, next=_iso(now),
+        id=job["id"], household=subscription["household_id"])
+    statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen,
+        remote_href=COALESCE(:href,remote_href),remote_etag=:etag,origin='local'
+        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+        seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"),
+        household=subscription["household_id"], subscription=subscription["id"], uid=uid)
+
+
+def _record_local_remote_match(connection, subscription, uid, remote_metadata, now):
+    remote_metadata = remote_metadata or {}
+    statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen,
+        remote_href=COALESCE(:href,remote_href),remote_etag=:etag,origin='local'
+        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+        seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"),
+        household=subscription["household_id"], subscription=subscription["id"], uid=uid)
+    statement(connection, """UPDATE calendar_outbound_jobs SET status='complete',safe_error_code=NULL,
+        last_remote_etag=:etag,remote_payload=NULL,expected_etag=:etag,next_attempt_at=:next,
+        updated_at=CURRENT_TIMESTAMP WHERE household_id=:household AND subscription_id=:subscription
+          AND external_uid=:uid AND operation='put'""",
+        etag=remote_metadata.get("etag"), next=_iso(now), household=subscription["household_id"],
+        subscription=subscription["id"], uid=uid)
+
+
+def _reconcile_source_series(connection, actor, subscription, uid, master_fields, overrides, now,
+                             remote_metadata=None, preserve_assignment=False):
+    from app import calendar_service
+
+    override_dates = {item["occurrenceDate"] for item in overrides}
+    source_exceptions = set(master_fields["exceptions"])
+    stored_master = {**master_fields, "exceptions": sorted(source_exceptions | override_dates)}
+    master_id, _master_normalized = _upsert_source_event(
+        connection, actor, subscription, uid, "", stored_master, now,
+        remote_metadata=remote_metadata, preserve_assignment=preserve_assignment)
+    seen = {(uid, "")}
+    master_row = _current_source_event(connection, subscription["household_id"], master_id)
+    if not master_row:
+        raise DomainError(422, "The subscribed event could not be stored.")
+    master = calendar_service.event_data(master_row, ZoneInfo(subscription["timezone"]))
+    master["exceptions"] = sorted(source_exceptions - override_dates)
+    for override in overrides:
+        occurrence = calendar_service.parse_date(override["occurrenceDate"])
+        _, scheduled = calendar_service.recurrence_position(master, occurrence)
+        recurrence = override["recurrenceId"]
+        if master["allDay"]:
+            if recurrence != occurrence.isoformat():
+                raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
+        elif recurrence != scheduled.replace(tzinfo=None).isoformat():
+            raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
+        override_fields = {**override["fields"], "repeat": "", "rule": None, "exceptions": []}
+        override_id, _ = _upsert_source_event(connection, actor, subscription, uid, recurrence,
+                                              override_fields, now, remote_metadata=remote_metadata,
+                                              preserve_assignment=preserve_assignment)
+        seen.add((uid, recurrence))
+        existing_override = row(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
+            WHERE household_id=:household AND override_item_id=:id""",
+            household=subscription["household_id"], id=override_id)
+        if existing_override:
+            statement(connection, """UPDATE calendar_occurrence_overrides SET series_item_id=:series,
+                occurrence_date=:occurrence WHERE household_id=:household AND override_item_id=:id""",
+                series=master_id, occurrence=occurrence.isoformat(), household=subscription["household_id"],
+                id=override_id)
+        else:
+            statement(connection, """INSERT INTO calendar_occurrence_overrides
+                (override_item_id,household_id,series_item_id,occurrence_date)
+                VALUES(:override,:household,:series,:occurrence)""",
+                override=override_id, household=subscription["household_id"], series=master_id,
+                occurrence=occurrence.isoformat())
+    return master_id, seen
+
+
+def load_outbound_conflicts(database, user, subscription_id):
+    """Return adult-only, household-scoped conflict summaries without DAV URLs or secrets."""
+    if user["role"] not in {"owner", "admin", "adult"}:
+        raise DomainError(403, "Only an adult can review calendar conflicts.")
+    with database.connect() as connection:
+        source = row(connection, """SELECT id FROM calendar_subscriptions
+            WHERE id=:id AND household_id=:household AND source_type='caldav'
+              AND sync_mode='bidirectional' AND archived_at IS NULL""",
+            id=subscription_id, household=user["household_id"])
+        if not source:
+            raise DomainError(404, "That calendar subscription was not found.")
+        conflicts = statement(connection, """SELECT j.id,j.operation,j.event_id,j.safe_error_code,
+                j.remote_payload,i.version AS event_version,i.title AS local_title
+            FROM calendar_outbound_jobs j LEFT JOIN items i
+              ON i.id=j.event_id AND i.household_id=j.household_id
+            WHERE j.subscription_id=:subscription AND j.household_id=:household AND j.status='conflict'
+            ORDER BY j.updated_at,j.id LIMIT 100""", subscription=subscription_id,
+            household=user["household_id"]).mappings().all()
+    result = []
+    for conflict in conflicts:
+        remote_title = None
+        if conflict["remote_payload"]:
+            try:
+                remote = json.loads(bytes(conflict["remote_payload"]).decode("utf-8"))
+                if isinstance(remote, dict) and isinstance(remote.get("master"), dict):
+                    value = remote["master"].get("title")
+                    if isinstance(value, str) and len(value) <= 120:
+                        remote_title = value
+            except (UnicodeDecodeError, ValueError, TypeError):
+                remote_title = None
+        result.append({
+            "id": conflict["id"], "operation": conflict["operation"],
+            "eventId": conflict["event_id"], "eventVersion": conflict["event_version"],
+            "localTitle": conflict["local_title"], "remoteTitle": remote_title,
+            "safeErrorCode": conflict["safe_error_code"],
+            "canUseRemote": bool(conflict["remote_payload"] or conflict["safe_error_code"] == "remote_missing"),
+        })
+    return {"conflicts": result}
+
+
+def _delete_local_series(connection, actor, subscription, uid, master_id):
+    from app import calendar_service
+
+    household = actor["household_id"]
+    overrides = statement(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
+        WHERE household_id=:household AND series_item_id=:master""",
+        household=household, master=master_id).scalars().all()
+    for override_id in overrides:
+        statement(connection, """UPDATE items SET deleted_at=COALESCE(deleted_at,CURRENT_TIMESTAMP),
+            version=CASE WHEN deleted_at IS NULL THEN version+1 ELSE version END,updated_at=CURRENT_TIMESTAMP
+            WHERE household_id=:household AND id=:id AND kind='event'""",
+            household=household, id=override_id)
+        statement(connection, """DELETE FROM calendar_occurrence_overrides
+            WHERE household_id=:household AND override_item_id=:id""",
+            household=household, id=override_id)
+        calendar_service.sync_event_reminder(connection, actor, override_id)
+    statement(connection, """UPDATE items SET deleted_at=COALESCE(deleted_at,CURRENT_TIMESTAMP),
+        version=CASE WHEN deleted_at IS NULL THEN version+1 ELSE version END,updated_at=CURRENT_TIMESTAMP
+        WHERE household_id=:household AND id=:id AND kind='event'""",
+        household=household, id=master_id)
+    statement(connection, """DELETE FROM calendar_subscription_events WHERE household_id=:household
+        AND subscription_id=:subscription AND external_uid=:uid""",
+        household=household, subscription=subscription["id"], uid=uid)
+    calendar_service.sync_event_reminder(connection, actor, master_id)
+
+
+def resolve_outbound_conflict(database, user, subscription_id, job_id, data):
+    """Apply an adult's explicit keep-local/use-remote decision to a CalDAV conflict."""
+    if user["role"] not in {"owner", "admin", "adult"}:
+        raise DomainError(403, "Only an adult can resolve calendar conflicts.")
+    if not isinstance(data, dict) or set(data) - {"csrf", "mutationId", "choice", "expectedVersion"}:
+        raise DomainError(422, "Check the calendar conflict fields and try again.")
+    choice = data.get("choice")
+    if choice not in {"keep_local", "use_remote"}:
+        raise DomainError(422, "Choose which calendar version to keep.")
+    expected = data.get("expectedVersion")
+    if type(expected) is not int or not 1 <= expected < 2**63:
+        raise DomainError(422, "Refresh this calendar event and try again.")
+    from app import calendar_service
+
+    household = user["household_id"]
+    now = _utc_now()
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        mutation = Mutation(connection, user, "calendar.subscription.conflict.resolve", data, job_id)
+        conflict = row(connection, """SELECT j.*,s.source_url,s.calendar_id,h.timezone AS household_timezone
+            FROM calendar_outbound_jobs j JOIN calendar_subscriptions s
+              ON s.id=j.subscription_id AND s.household_id=j.household_id
+            JOIN households h ON h.id=s.household_id
+            WHERE j.id=:job AND j.subscription_id=:subscription AND j.household_id=:household
+              AND j.status='conflict' AND s.source_type='caldav' AND s.sync_mode='bidirectional'
+              AND s.archived_at IS NULL""", job=job_id, subscription=subscription_id, household=household)
+        if not conflict:
+            if mutation.replay_id:
+                replay = row(connection, """SELECT status FROM calendar_outbound_jobs
+                    WHERE id=:job AND subscription_id=:subscription AND household_id=:household""",
+                    job=job_id, subscription=subscription_id, household=household)
+                if replay:
+                    connection.commit()
+                    return {"id": job_id, "status": replay["status"], "replayed": True}
+            raise DomainError(404, "That calendar conflict was not found.")
+        if mutation.replay_id:
+            connection.commit()
+            return {"id": job_id, "status": conflict["status"], "replayed": True}
+        current = row(connection, """SELECT version,deleted_at FROM items
+            WHERE id=:event AND household_id=:household AND kind='event'""",
+            event=conflict["event_id"], household=household)
+        if not current or current["version"] != expected:
+            raise DomainError(409, "This calendar event changed. Refresh and try again.")
+        uid = conflict["external_uid"]
+        if choice == "keep_local":
+            if conflict["operation"] == "delete" and not conflict["last_remote_etag"]:
+                raise DomainError(409, "The remote version has no safe delete validator. Review the source again.")
+            if conflict["operation"] == "delete" and conflict["safe_error_code"] == "remote_missing":
+                statement(connection, """DELETE FROM calendar_subscription_events WHERE household_id=:household
+                    AND subscription_id=:subscription AND external_uid=:uid""",
+                    household=household, subscription=subscription_id, uid=uid)
+                statement(connection, """UPDATE calendar_outbound_jobs SET status='complete',safe_error_code=NULL,
+                    remote_payload=NULL,next_attempt_at=:now,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=:id AND household_id=:household""",
+                    now=_iso(now), id=job_id, household=household)
+            else:
+                etag = conflict["last_remote_etag"]
+                statement(connection, """UPDATE calendar_subscription_events SET remote_etag=:etag,origin='local'
+                    WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+                    etag=etag, household=household, subscription=subscription_id, uid=uid)
+                statement(connection, """UPDATE calendar_outbound_jobs SET status='pending',
+                    expected_etag=:etag,attempt_count=0,next_attempt_at=:now,safe_error_code=NULL,
+                    remote_payload=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
+                    etag=etag, now=_iso(now), id=job_id, household=household)
+        else:
+            remote_payload = conflict["remote_payload"]
+            master_mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
+                WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid
+                  AND recurrence_id=''""", household=household, subscription=subscription_id, uid=uid)
+            if remote_payload:
+                try:
+                    decoded = json.loads(bytes(remote_payload).decode("utf-8"))
+                except (UnicodeDecodeError, ValueError, TypeError):
+                    raise DomainError(409, "The saved remote calendar version is unavailable. Sync the source again.") from None
+                if (not isinstance(decoded, dict) or set(decoded) != {"master", "overrides"}
+                        or not isinstance(decoded["master"], dict) or not isinstance(decoded["overrides"], list)
+                        or len(decoded["overrides"]) > 200):
+                    raise DomainError(409, "The saved remote calendar version is unavailable. Sync the source again.")
+                subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
+                    JOIN households h ON h.id=s.household_id WHERE s.id=:id AND s.household_id=:household""",
+                    id=subscription_id, household=household)
+                actor = {"id": user["id"], "role": user["role"], "household_id": household,
+                         "timezone": subscription["timezone"]}
+                desired_dates = {item.get("occurrenceDate") for item in decoded["overrides"]
+                                 if isinstance(item, dict) and isinstance(item.get("occurrenceDate"), str)}
+                master_id = master_mapping["event_id"] if master_mapping else conflict["event_id"]
+                old_overrides = statement(connection, """SELECT override_item_id,occurrence_date
+                    FROM calendar_occurrence_overrides WHERE household_id=:household AND series_item_id=:master""",
+                    household=household, master=master_id).mappings().all()
+                for old_override in old_overrides:
+                    if old_override["occurrence_date"] in desired_dates:
+                        continue
+                    statement(connection, """DELETE FROM calendar_subscription_events WHERE household_id=:household
+                        AND subscription_id=:subscription AND event_id=:event""",
+                        household=household, subscription=subscription_id, event=old_override["override_item_id"])
+                    statement(connection, """UPDATE items SET deleted_at=COALESCE(deleted_at,CURRENT_TIMESTAMP),
+                        version=CASE WHEN deleted_at IS NULL THEN version+1 ELSE version END,
+                        updated_at=CURRENT_TIMESTAMP WHERE household_id=:household AND id=:event""",
+                        household=household, event=old_override["override_item_id"])
+                    statement(connection, """DELETE FROM calendar_occurrence_overrides
+                        WHERE household_id=:household AND override_item_id=:event""",
+                        household=household, event=old_override["override_item_id"])
+                    calendar_service.sync_event_reminder(connection, actor, old_override["override_item_id"])
+                remote_metadata = {"href": conflict["resource_href"], "etag": conflict["last_remote_etag"]}
+                _reconcile_source_series(connection, actor, subscription, uid, decoded["master"],
+                                         decoded["overrides"], now, remote_metadata,
+                                         preserve_assignment=True)
+            elif conflict["safe_error_code"] == "remote_missing":
+                if master_mapping:
+                    subscription = row(connection, """SELECT s.*,h.timezone FROM calendar_subscriptions s
+                        JOIN households h ON h.id=s.household_id WHERE s.id=:id AND s.household_id=:household""",
+                        id=subscription_id, household=household)
+                    actor = {"id": user["id"], "role": user["role"], "household_id": household,
+                             "timezone": subscription["timezone"]}
+                    _delete_local_series(connection, actor, subscription, uid, master_mapping["event_id"])
+            else:
+                raise DomainError(409, "The remote calendar version cannot be applied. Sync the source again.")
+            statement(connection, """UPDATE calendar_outbound_jobs SET status='complete',safe_error_code=NULL,
+                remote_payload=NULL,expected_etag=last_remote_etag,next_attempt_at=:now,
+                updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
+                now=_iso(now), id=job_id, household=household)
+        version = row(connection, """SELECT version FROM items
+            WHERE id=:event AND household_id=:household AND kind='event'""",
+            event=conflict["event_id"], household=household)
+        mutation.finish(job_id, version["version"] if version else current["version"])
+        connection.commit()
+    return {"id": job_id, "status": "complete" if choice == "use_remote" else
+            ("complete" if conflict["operation"] == "delete" and conflict["safe_error_code"] == "remote_missing"
+             else "pending"), "choice": choice}
 
 
 def _reconcile(database, subscription_id, household_id, records, response, now):
@@ -1218,54 +1587,84 @@ def _reconcile(database, subscription_id, household_id, records, response, now):
                              if subscription["source_type"] == "caldav" else None)
         seen = set()
         for uid, master_fields, overrides in records:
-            override_dates = {item["occurrenceDate"] for item in overrides}
-            source_exceptions = set(master_fields["exceptions"])
-            stored_master = {**master_fields, "exceptions": sorted(source_exceptions | override_dates)}
-            master_id, master_normalized = _upsert_source_event(
-                connection, actor, subscription, uid, "", stored_master, now,
-                remote_metadata=resource_metadata.get(uid) if resource_metadata is not None else None)
-            seen.add((uid, ""))
-            master_row = _current_source_event(connection, subscription["household_id"], master_id)
-            if not master_row:
-                raise DomainError(422, "The subscribed event could not be stored.")
-            master = calendar_service.event_data(master_row, ZoneInfo(subscription["timezone"]))
-            # Detached instances replace the base occurrence. Validate their
-            # recurrence point against the feed's original exclusions first.
-            master["exceptions"] = sorted(source_exceptions - override_dates)
-            for override in overrides:
-                occurrence = calendar_service.parse_date(override["occurrenceDate"])
-                _, scheduled = calendar_service.recurrence_position(master, occurrence)
-                recurrence = override["recurrenceId"]
-                if master["allDay"]:
-                    if recurrence != occurrence.isoformat():
-                        raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
-                elif recurrence != scheduled.replace(tzinfo=None).isoformat():
-                    raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
-                override_fields = {**override["fields"], "repeat": "", "rule": None, "exceptions": []}
-                override_id, _ = _upsert_source_event(connection, actor, subscription, uid, recurrence,
-                                                       override_fields, now,
-                                                       remote_metadata=resource_metadata.get(uid)
-                                                       if resource_metadata is not None else None)
-                seen.add((uid, recurrence))
-                existing_override = row(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
-                    WHERE household_id=:household AND override_item_id=:id""",
-                    household=subscription["household_id"], id=override_id)
-                if existing_override:
-                    statement(connection, """UPDATE calendar_occurrence_overrides SET series_item_id=:series,
-                        occurrence_date=:occurrence WHERE household_id=:household AND override_item_id=:id""",
-                        series=master_id, occurrence=occurrence.isoformat(), household=subscription["household_id"],
-                        id=override_id)
+            metadata = resource_metadata.get(uid) if resource_metadata is not None else None
+            local_mapping = row(connection, """SELECT event_id,origin FROM calendar_subscription_events
+                WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid
+                  AND recurrence_id=''""", household=subscription["household_id"],
+                subscription=subscription_id, uid=uid)
+            if (subscription["source_type"] == "caldav" and subscription["sync_mode"] == "bidirectional"
+                    and local_mapping and local_mapping["origin"] == "local"):
+                identical = _same_local_series(connection, subscription, uid, master_fields, overrides)
+                if identical:
+                    _record_local_remote_match(connection, subscription, uid, metadata, now)
                 else:
-                    statement(connection, """INSERT INTO calendar_occurrence_overrides
-                        (override_item_id,household_id,series_item_id,occurrence_date)
-                        VALUES(:override,:household,:series,:occurrence)""",
-                        override=override_id, household=subscription["household_id"], series=master_id,
-                        occurrence=occurrence.isoformat())
-        old = statement(connection, """SELECT external_uid,recurrence_id,event_id FROM calendar_subscription_events
+                    _record_local_conflict(connection, actor, subscription, uid, master_fields,
+                                           overrides, metadata, now)
+                local_mappings = statement(connection, """SELECT external_uid,recurrence_id
+                    FROM calendar_subscription_events WHERE household_id=:household
+                      AND subscription_id=:subscription AND external_uid=:uid""",
+                    household=subscription["household_id"], subscription=subscription_id, uid=uid).mappings().all()
+                seen.update((item["external_uid"], item["recurrence_id"]) for item in local_mappings)
+                continue
+            _master_id, event_keys = _reconcile_source_series(
+                connection, actor, subscription, uid, master_fields, overrides, now, metadata)
+            seen.update(event_keys)
+        old = statement(connection, """SELECT external_uid,recurrence_id,event_id,origin FROM calendar_subscription_events
             WHERE household_id=:household AND subscription_id=:id""",
             household=subscription["household_id"], id=subscription_id).mappings().all()
         stale = [mapping for mapping in old if (mapping["external_uid"], mapping["recurrence_id"]) not in seen]
+        handled_missing = set()
         for mapping in stale:
+            uid = mapping["external_uid"]
+            if (subscription["source_type"] == "caldav" and subscription["sync_mode"] == "bidirectional"
+                    and mapping["origin"] == "local"):
+                if uid in handled_missing:
+                    continue
+                handled_missing.add(uid)
+                master_mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
+                    WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid
+                      AND recurrence_id=''""", household=subscription["household_id"],
+                    subscription=subscription_id, uid=uid)
+                if not master_mapping:
+                    continue
+                local_event = row(connection, """SELECT deleted_at FROM items
+                    WHERE household_id=:household AND id=:event AND kind='event'""",
+                    household=subscription["household_id"], event=master_mapping["event_id"])
+                job = row(connection, """SELECT id,operation,status,expected_etag FROM calendar_outbound_jobs
+                    WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+                    household=subscription["household_id"], subscription=subscription_id, uid=uid)
+                if job and job["operation"] == "delete":
+                    statement(connection, """DELETE FROM calendar_subscription_events WHERE household_id=:household
+                        AND subscription_id=:subscription AND external_uid=:uid""",
+                        household=subscription["household_id"], subscription=subscription_id, uid=uid)
+                    statement(connection, """UPDATE calendar_outbound_jobs SET status='complete',safe_error_code=NULL,
+                        remote_payload=NULL,last_remote_etag=NULL,updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id AND household_id=:household""", id=job["id"],
+                        household=subscription["household_id"])
+                    continue
+                if not local_event or local_event["deleted_at"] is not None:
+                    statement(connection, """DELETE FROM calendar_subscription_events WHERE household_id=:household
+                        AND subscription_id=:subscription AND external_uid=:uid""",
+                        household=subscription["household_id"], subscription=subscription_id, uid=uid)
+                    continue
+                if not job:
+                    from app import calendar_service
+                    calendar_service._queue_caldav_resource(
+                        connection, actor, master_mapping["event_id"], subscription_id, "put")
+                    job = row(connection, """SELECT id,operation,status,expected_etag FROM calendar_outbound_jobs
+                        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+                        household=subscription["household_id"], subscription=subscription_id, uid=uid)
+                if job and job["operation"] == "put" and job["expected_etag"] is None:
+                    # A create-only write is already safe when the feed has not
+                    # observed the resource; If-None-Match protects it on retry.
+                    continue
+                if job:
+                    statement(connection, """UPDATE calendar_outbound_jobs SET status='conflict',
+                        safe_error_code='remote_missing',last_remote_etag=NULL,remote_payload=NULL,
+                        next_attempt_at=:now,updated_at=CURRENT_TIMESTAMP
+                        WHERE id=:id AND household_id=:household""", now=_iso(now), id=job["id"],
+                        household=subscription["household_id"])
+                continue
             if mapping["recurrence_id"]:
                 statement(connection, """DELETE FROM calendar_occurrence_overrides
                     WHERE household_id=:household AND override_item_id=:event""",
@@ -1416,7 +1815,7 @@ def sync_due(database, *, now=None, max_jobs=2, fetcher=fetch_feed, provider_fet
     return results
 
 
-def start_worker(database, *, enabled, poll_seconds=None, allowed_sources=None):
+def start_worker(database, *, enabled, poll_seconds=None, allowed_sources=None, outbound_enabled=False):
     """Start the optional single-process feed worker only after explicit opt-in."""
     if not enabled:
         return None
@@ -1431,9 +1830,134 @@ def start_worker(database, *, enabled, poll_seconds=None, allowed_sources=None):
         while not stop.is_set():
             try:
                 sync_due(database, max_jobs=2, allowed_sources=allowed_sources)
+                if outbound_enabled and "caldav" in (allowed_sources or ()):
+                    process_outbound_due(database, max_jobs=2)
             except Exception:
                 pass
             stop.wait(delay)
 
     threading.Thread(target=loop, name="household-calendar-feeds", daemon=True).start()
     return stop
+
+
+def _outbound_finish(database, job, *, now, status, error=None, etag=None, retry_at=None):
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        current = row(connection, """SELECT j.id,j.operation,j.external_uid,j.subscription_id,j.household_id,
+                j.resource_href,s.archived_at,s.sync_mode FROM calendar_outbound_jobs j
+            JOIN calendar_subscriptions s ON s.id=j.subscription_id AND s.household_id=j.household_id
+            WHERE j.id=:id AND j.household_id=:household""", id=job["id"], household=job["household_id"])
+        if not current or current["archived_at"] is not None or current["sync_mode"] != "bidirectional":
+            connection.commit()
+            return
+        if status == "complete" and current["operation"] == "delete":
+            statement(connection, """DELETE FROM calendar_subscription_events
+                WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+                household=current["household_id"], subscription=current["subscription_id"],
+                uid=current["external_uid"])
+        elif status == "complete" and current["operation"] == "put":
+            statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen,
+                remote_href=:href,remote_etag=:etag,origin='local'
+                WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+                seen=_iso(now), href=current["resource_href"], etag=etag,
+                household=current["household_id"], subscription=current["subscription_id"],
+                uid=current["external_uid"])
+        statement(connection, """UPDATE calendar_outbound_jobs SET status=:status,
+            next_attempt_at=:next,safe_error_code=:error,last_remote_etag=:etag,
+            updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household""",
+            status=status, next=_iso(retry_at or now), error=error, etag=etag,
+            id=current["id"], household=current["household_id"])
+        connection.commit()
+
+
+def process_outbound_due(database, *, now=None, max_jobs=2, writer=write_caldav_resource):
+    """Process at most two durable conditional CalDAV resource writes per poll."""
+    moment = _utc_now(now)
+    try:
+        limit = max(0, min(2, int(max_jobs)))
+    except (TypeError, ValueError, OverflowError):
+        limit = 0
+    if not limit or not _OUTBOUND_LOCK.acquire(blocking=False):
+        return []
+    try:
+        with database.connect() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            due = statement(connection, """SELECT j.*,s.source_url,s.credentials_ciphertext
+                FROM calendar_outbound_jobs j
+                JOIN calendar_subscriptions s ON s.id=j.subscription_id AND s.household_id=j.household_id
+                WHERE j.status IN ('pending','retrying') AND j.next_attempt_at<=:now
+                  AND s.source_type='caldav' AND s.sync_mode='bidirectional' AND s.archived_at IS NULL
+                ORDER BY j.next_attempt_at,j.id LIMIT :limit""",
+                now=_iso(moment), limit=limit).mappings().all()
+            claimed = []
+            for job in due:
+                attempts = min(12, int(job["attempt_count"]) + 1)
+                lease = moment + timedelta(minutes=2)
+                statement(connection, """UPDATE calendar_outbound_jobs SET status='retrying',
+                    attempt_count=:attempts,next_attempt_at=:lease,safe_error_code=NULL,
+                    updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:household
+                      AND status IN ('pending','retrying') AND next_attempt_at<=:now""",
+                    attempts=attempts, lease=_iso(lease), id=job["id"], household=job["household_id"],
+                    now=_iso(moment))
+                claimed.append({**dict(job), "attempt_count": attempts})
+            connection.commit()
+        outcomes = []
+        for job in claimed:
+            try:
+                username, password = decrypt_caldav_credentials(
+                    job["credentials_ciphertext"], job["subscription_id"], job["household_id"])
+            except DomainError:
+                _outbound_finish(database, job, now=moment, status="error", error="credentials_unavailable")
+                outcomes.append({"id": job["id"], "status": "error", "safeErrorCode": "credentials_unavailable"})
+                continue
+            method = "PUT" if job["operation"] == "put" else "DELETE"
+            try:
+                response = writer(job["source_url"], job["resource_href"], username, password,
+                                  method=method, body=job["payload"], etag=job["expected_etag"])
+                if not isinstance(response, FeedResponse) or type(response.status) is not int:
+                    raise FeedFetchError("invalid_response")
+                response_etag = _safe_validator(response.etag)
+                if method == "PUT" and response.status in {200, 201, 204}:
+                    if response_etag is None:
+                        _outbound_finish(database, job, now=moment, status="conflict",
+                                         error="precondition_failed")
+                        outcomes.append({"id": job["id"], "status": "conflict",
+                                         "safeErrorCode": "precondition_failed"})
+                    else:
+                        _outbound_finish(database, job, now=moment, status="complete", etag=response_etag)
+                        outcomes.append({"id": job["id"], "status": "complete"})
+                    continue
+                if method == "DELETE" and response.status in {200, 204, 404}:
+                    _outbound_finish(database, job, now=moment, status="complete")
+                    outcomes.append({"id": job["id"], "status": "complete"})
+                    continue
+                if response.status in {409, 412}:
+                    _outbound_finish(database, job, now=moment, status="conflict",
+                                     error="precondition_failed", etag=response_etag)
+                    outcomes.append({"id": job["id"], "status": "conflict",
+                                     "safeErrorCode": "precondition_failed"})
+                    continue
+                if response.status == 404 and method == "PUT":
+                    _outbound_finish(database, job, now=moment, status="conflict", error="remote_missing")
+                    outcomes.append({"id": job["id"], "status": "conflict", "safeErrorCode": "remote_missing"})
+                    continue
+                raise FeedFetchError("invalid_status")
+            except FeedFetchError as failure:
+                safe_error = "network_error" if failure.code in {"network_error", "dns_error"} else "invalid_status"
+                if job["attempt_count"] >= 12:
+                    status, retry_at = "error", moment
+                else:
+                    status = "retrying"
+                    retry_at = moment + timedelta(seconds=RETRY_DELAYS[
+                        min(job["attempt_count"] - 1, len(RETRY_DELAYS) - 1)])
+                _outbound_finish(database, job, now=moment, status=status, error=safe_error, retry_at=retry_at)
+                outcomes.append({"id": job["id"], "status": status, "safeErrorCode": safe_error})
+            except Exception:
+                status = "error" if job["attempt_count"] >= 12 else "retrying"
+                retry_at = (moment if status == "error" else moment + timedelta(seconds=RETRY_DELAYS[
+                    min(job["attempt_count"] - 1, len(RETRY_DELAYS) - 1)]))
+                _outbound_finish(database, job, now=moment, status=status, error="network_error", retry_at=retry_at)
+                outcomes.append({"id": job["id"], "status": status, "safeErrorCode": "network_error"})
+        return outcomes
+    finally:
+        _OUTBOUND_LOCK.release()

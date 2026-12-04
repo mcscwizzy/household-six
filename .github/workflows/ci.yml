@@ -67,7 +67,7 @@ jobs:
       - name: Start disposable local app
         run: |
           mkdir -p "$RUNNER_TEMP/household-six-e2e"
-          DATA_DIR="$RUNNER_TEMP/household-six-e2e" CALENDAR_CALDAV_ENABLED=true CALDAV_CREDENTIALS_KEY=1111111111111111111111111111111111111111111111111111111111111111 BIND_ADDRESS=127.0.0.1 APP_PORT=3000 APP_URL=http://127.0.0.1:3000 python -m app.server > "$RUNNER_TEMP/household-six-e2e.log" 2>&1 &
+          DATA_DIR="$RUNNER_TEMP/household-six-e2e" CALENDAR_CALDAV_ENABLED=true CALENDAR_CALDAV_BIDIRECTIONAL_ENABLED=true CALDAV_CREDENTIALS_KEY=1111111111111111111111111111111111111111111111111111111111111111 BIND_ADDRESS=127.0.0.1 APP_PORT=3000 APP_URL=http://127.0.0.1:3000 python -m app.server > "$RUNNER_TEMP/household-six-e2e.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/household-six-e2e.pid"
       - name: Wait for application health
         run: curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/api/health

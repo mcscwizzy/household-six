@@ -415,7 +415,7 @@ for (const engine of engines) {
     await page.locator('[data-provider-calendar-select]').selectOption('school-calendar');
     await page.getByLabel('Feed name').fill(`Google school ${engine.name()}`);
     await page.getByLabel('Add events to').selectOption({ label: calendarName });
-    await page.getByRole('button', { name: 'Add read-only source' }).click();
+    await page.getByRole('button', { name: 'Add calendar source' }).click();
     await page.getByText('Read-only calendar source added.').waitFor();
     const providerPayload = await page.evaluate(() => window.__providerCreatePayload);
     assert.deepEqual(providerPayload, {
@@ -458,6 +458,43 @@ for (const engine of engines) {
       assert.ok(!(await page.locator('body').innerText()).includes(appPassword),
         `${engine.name()} discovery must not render the password`);
       await page.evaluate(() => { window.fetch = window.__householdDiscoveryOriginalFetch; });
+      if (subscriptionOptions.caldavBidirectionalEnabled) {
+        const writePassword = `CalDAV-write-${crypto.randomUUID()}-Private`;
+        await page.locator('#calendar-subscription-form [name=sourceType]').selectOption('caldav');
+        await page.getByLabel('Feed name').fill(`Writable CalDAV ${engine.name()}`);
+        await page.getByLabel('Public feed or CalDAV server URL').fill('https://calendar.example/dav/writable/');
+        await page.getByLabel('Account name').fill(`write-${engine.name()}@example.test`);
+        await page.getByLabel('App-specific password').fill(writePassword);
+        await page.getByLabel('Synchronization').selectOption('bidirectional');
+        await page.getByLabel('Add events to').selectOption({ label: calendarName });
+        await page.evaluate(() => {
+          const originalFetch = window.fetch.bind(window);
+          window.__writebackOriginalFetch = originalFetch;
+          window.__writebackPayload = null;
+          window.fetch = async (input, init = {}) => {
+            const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+            const method = String(init.method || 'GET').toUpperCase();
+            if (url.pathname === '/api/calendar/subscriptions' && method === 'POST') {
+              window.__writebackPayload = JSON.parse(init.body || '{}');
+              return new Response(JSON.stringify({ id: 'mock-bidirectional-subscription',
+                syncMode: 'bidirectional', sourceType: 'caldav', status: 'pending' }), {
+                status: 201, headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            return originalFetch(input, init);
+          };
+        });
+        await page.getByRole('button', { name: 'Add calendar source' }).click();
+        await page.getByText(/Bidirectional CalDAV source added/).waitFor();
+        const writebackPayload = await page.evaluate(() => window.__writebackPayload);
+        assert.equal(writebackPayload?.syncMode, 'bidirectional',
+          `${engine.name()} writable CalDAV choice is sent explicitly`);
+        assert.equal(writebackPayload?.appPassword, writePassword,
+          `${engine.name()} app password is sent only in the explicit create request`);
+        assert.ok(!(await page.locator('body').innerText()).includes(writePassword),
+          `${engine.name()} writeback credentials never appear in rendered content`);
+        await page.evaluate(() => { window.fetch = window.__writebackOriginalFetch; });
+      }
     }
     if (subscriptionOptions.icsEnabled) {
       feedName = `Read-only school feed ${engine.name()}`;
@@ -466,7 +503,7 @@ for (const engine of engines) {
       await page.getByLabel('Feed name').fill(feedName);
       await page.getByLabel('Public feed or CalDAV server URL').fill(secretUrl);
       await page.getByLabel('Add events to').selectOption({ label: calendarName });
-      await page.getByRole('button', { name: 'Add read-only source' }).click();
+      await page.getByRole('button', { name: 'Add calendar source' }).click();
       await page.getByText(feedName, { exact: true }).waitFor();
       assert.ok(!(await page.locator('body').innerText()).includes('do-not-render'),
         `${engine.name()} saved feed URL must not be displayed`);

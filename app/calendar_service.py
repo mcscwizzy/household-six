@@ -21,11 +21,12 @@ RULE_FIELDS = {"FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDAY", "BYM
 EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i.created_by,u.display_name,u.color,
     c.starts_at,c.ends_at,c.all_day,c.recurrence_rule,c.exceptions,c.ics_uid,c.event_timezone,c.category,
     c.calendar_id,k.name AS calendar_name,k.color AS calendar_color,o.series_item_id,o.occurrence_date,
-    se.subscription_id AS source_subscription_id
+    se.subscription_id AS source_subscription_id,se.origin AS source_origin,s.sync_mode AS source_sync_mode
     FROM items i LEFT JOIN calendar_events c ON c.item_id=i.id AND c.household_id=i.household_id
     LEFT JOIN calendars k ON k.id=c.calendar_id AND k.household_id=c.household_id
     LEFT JOIN calendar_occurrence_overrides o ON o.override_item_id=i.id AND o.household_id=i.household_id
     LEFT JOIN calendar_subscription_events se ON se.event_id=i.id AND se.household_id=i.household_id
+    LEFT JOIN calendar_subscriptions s ON s.id=se.subscription_id AND s.household_id=se.household_id
     LEFT JOIN users u ON u.id=i.assigned_to AND u.household_id=i.household_id AND u.disabled_at IS NULL
     WHERE i.household_id=:h AND i.kind='event' AND i.deleted_at IS NULL"""
 CALENDAR_LIST_SQL = EVENTS_SQL + """
@@ -164,7 +165,7 @@ def event_data(record, zone):
         "start": start, "end": end, "allDay": all_day, "rule": record["recurrence_rule"],
         "exceptions": json.loads(record["exceptions"] or "[]"),
         "timezone": record["event_timezone"] or zone.key,
-        "readOnly": bool(record["source_subscription_id"]),
+        "readOnly": bool(record["source_subscription_id"] and record["source_sync_mode"] != "bidirectional"),
         "sourceSeriesId": record["series_item_id"], "sourceOccurrenceDate": record["occurrence_date"],
     }
 
@@ -333,6 +334,138 @@ def save_event(connection, user, entity, fields, version, uid=None):
     sync_event_reminder(connection, user, entity)
 
 
+def _queue_caldav_resource(connection, user, event_id, subscription_id, operation):
+    """Store one latest local snapshot for the linked CalDAV resource."""
+    from app import calendar_subscriptions
+
+    household = user["household_id"]
+    selected = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=event_id)
+    if not selected:
+        return
+    master_id = selected["series_item_id"] or selected["id"]
+    master = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=master_id)
+    if not master:
+        return
+    uid = master["ics_uid"] or f"{master_id}@household-six.local"
+    statement(connection, """UPDATE calendar_events SET ics_uid=:uid
+        WHERE item_id=:event AND household_id=:household AND (ics_uid IS NULL OR ics_uid='')""",
+        uid=uid, event=master_id, household=household)
+    subscription = row(connection, """SELECT id,household_id,calendar_id,source_url,source_type,sync_mode
+        FROM calendar_subscriptions WHERE id=:id AND household_id=:household AND archived_at IS NULL
+          AND source_type='caldav' AND sync_mode='bidirectional'""",
+        id=subscription_id, household=household)
+    if not subscription:
+        return
+    mapping = row(connection, """SELECT remote_href,remote_etag FROM calendar_subscription_events
+        WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid
+          AND recurrence_id='' AND event_id=:event""",
+        household=household, subscription=subscription_id, uid=uid, event=master_id)
+    href = (mapping["remote_href"] if mapping else None) or f"household-six-{master_id}.ics"
+    if operation == "put":
+        existing_job = row(connection, """SELECT status FROM calendar_outbound_jobs
+            WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+            household=household, subscription=subscription_id, uid=uid)
+        if existing_job and existing_job["status"] == "conflict":
+            raise DomainError(409, "Resolve the CalDAV conflict before editing this event again.")
+        payload = export_event_ics(connection, user, master_id)
+        if not isinstance(payload, bytes) or not 1 <= len(payload) <= calendar_subscriptions.MAX_FEED_BYTES:
+            raise DomainError(422, "This calendar event cannot be synchronized safely.")
+        statement(connection, """INSERT INTO calendar_subscription_events
+            (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at,
+             remote_href,remote_etag,origin)
+            VALUES(:subscription,:household,:uid,'',:event,:seen,:href,:etag,'local')
+            ON CONFLICT(subscription_id,external_uid,recurrence_id) DO UPDATE SET
+                event_id=:event,last_seen_at=:seen,remote_href=COALESCE(calendar_subscription_events.remote_href,:href),
+                origin='local'
+            WHERE calendar_subscription_events.household_id=:household""",
+            subscription=subscription_id, household=household, uid=uid, event=master_id,
+            seen=datetime.now(timezone.utc).isoformat(timespec="seconds"), href=href,
+            etag=mapping["remote_etag"] if mapping else None)
+        statement(connection, """UPDATE calendar_subscription_events SET origin='local'
+            WHERE household_id=:household AND subscription_id=:subscription AND external_uid=:uid""",
+            household=household, subscription=subscription_id, uid=uid)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        statement(connection, """INSERT INTO calendar_outbound_jobs
+            (id,subscription_id,household_id,event_id,external_uid,operation,resource_href,expected_etag,
+             payload,status,attempt_count,next_attempt_at,safe_error_code,remote_payload,created_at,updated_at)
+            VALUES(:id,:subscription,:household,:event,:uid,'put',:href,:etag,:payload,'pending',0,:next,
+                   NULL,NULL,:now,:now)
+            ON CONFLICT(subscription_id,external_uid) DO UPDATE SET
+                event_id=:event,operation='put',resource_href=:href,expected_etag=:etag,payload=:payload,
+                status='pending',attempt_count=0,next_attempt_at=:next,safe_error_code=NULL,
+                remote_payload=NULL,updated_at=:now
+            WHERE calendar_outbound_jobs.household_id=:household""",
+            id=str(uuid.uuid4()), subscription=subscription_id, household=household, event=master_id,
+            uid=uid, href=href, etag=mapping["remote_etag"] if mapping else None,
+            payload=payload, next=now, now=now)
+        return
+    if operation != "delete":
+        raise ValueError("Unsupported CalDAV operation.")
+    existing_job = row(connection, """SELECT operation,status,attempt_count,expected_etag
+        FROM calendar_outbound_jobs WHERE household_id=:household AND subscription_id=:subscription
+          AND external_uid=:uid""", household=household, subscription=subscription_id, uid=uid)
+    etag = mapping["remote_etag"] if mapping else None
+    if (existing_job and existing_job["operation"] == "put" and existing_job["status"] == "pending"
+            and existing_job["attempt_count"] == 0 and existing_job["expected_etag"] is None):
+        statement(connection, """DELETE FROM calendar_outbound_jobs WHERE household_id=:household
+            AND subscription_id=:subscription AND external_uid=:uid""",
+            household=household, subscription=subscription_id, uid=uid)
+        statement(connection, """DELETE FROM calendar_subscription_events WHERE household_id=:household
+            AND subscription_id=:subscription AND external_uid=:uid""",
+            household=household, subscription=subscription_id, uid=uid)
+        return
+    if not mapping and not existing_job:
+        return
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    status = "pending" if etag else "conflict"
+    error = None if etag else "precondition_failed"
+    statement(connection, """INSERT INTO calendar_subscription_events
+        (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at,remote_href,remote_etag,origin)
+        VALUES(:subscription,:household,:uid,'',:event,:seen,:href,:etag,'local')
+        ON CONFLICT(subscription_id,external_uid,recurrence_id) DO UPDATE SET origin='local'
+        WHERE calendar_subscription_events.household_id=:household""",
+        subscription=subscription_id, household=household, uid=uid, event=master_id, seen=now,
+        href=href, etag=etag)
+    statement(connection, """INSERT INTO calendar_outbound_jobs
+        (id,subscription_id,household_id,event_id,external_uid,operation,resource_href,expected_etag,
+         payload,status,attempt_count,next_attempt_at,safe_error_code,remote_payload,created_at,updated_at)
+        VALUES(:id,:subscription,:household,:event,:uid,'delete',:href,:etag,NULL,:status,0,:next,:error,NULL,:now,:now)
+        ON CONFLICT(subscription_id,external_uid) DO UPDATE SET
+            event_id=:event,operation='delete',resource_href=:href,expected_etag=:etag,payload=NULL,
+            status=:status,attempt_count=0,next_attempt_at=:next,safe_error_code=:error,
+            remote_payload=NULL,updated_at=:now
+        WHERE calendar_outbound_jobs.household_id=:household""",
+        id=str(uuid.uuid4()), subscription=subscription_id, household=household, event=master_id,
+        uid=uid, href=href, etag=etag, status=status, next=now, error=error, now=now)
+
+
+def _queue_caldav_event_change(connection, user, event_id, *, operation="put"):
+    household = user["household_id"]
+    selected = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=event_id)
+    if not selected:
+        return
+    master_id = selected["series_item_id"] or selected["id"]
+    mapped = statement(connection, """SELECT DISTINCT s.id FROM calendar_subscription_events m
+        JOIN calendar_subscriptions s ON s.id=m.subscription_id AND s.household_id=m.household_id
+        WHERE m.household_id=:household AND m.event_id IN (:event,:master)
+          AND s.source_type='caldav' AND s.sync_mode='bidirectional' AND s.archived_at IS NULL""",
+        household=household, event=event_id, master=master_id).scalars().all()
+    desired = row(connection, """SELECT id FROM calendar_subscriptions WHERE household_id=:household
+        AND calendar_id=:calendar AND source_type='caldav' AND sync_mode='bidirectional'
+        AND archived_at IS NULL LIMIT 1""", household=household, calendar=selected["calendar_id"])
+    if operation == "delete":
+        for subscription_id in mapped:
+            _queue_caldav_resource(connection, user, master_id, subscription_id, "delete")
+        return
+    if operation != "put":
+        raise ValueError("Unsupported calendar change.")
+    for subscription_id in mapped:
+        if not desired or subscription_id != desired["id"]:
+            _queue_caldav_resource(connection, user, master_id, subscription_id, "delete")
+    if desired:
+        _queue_caldav_resource(connection, user, master_id, desired["id"], "put")
+
+
 def recurrence_position(event, occurrence):
     if not event["rule"]:
         raise DomainError(422, "Choose an occurrence from a repeating event.")
@@ -407,6 +540,7 @@ def edit_occurrence(connection, user, target, current, data, mutation, zone):
         VALUES(:override,:h,:series,:occurrence)""", override=override_id, h=household,
               series=target, occurrence=occurrence.isoformat())
     sync_event_reminder(connection, user, target)
+    _queue_caldav_event_change(connection, user, target)
     mutation.finish(override_id, version)
     connection.commit()
     record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=override_id)
@@ -464,6 +598,8 @@ def edit_future(connection, user, target, current, data, mutation, zone):
     statement(connection, """UPDATE calendar_occurrence_overrides SET series_item_id=:future
         WHERE household_id=:h AND series_item_id=:source AND occurrence_date>=:occurrence""",
               future=future_id, h=household, source=target, occurrence=occurrence.isoformat())
+    _queue_caldav_event_change(connection, user, target)
+    _queue_caldav_event_change(connection, user, future_id)
     mutation.finish(future_id, version)
     connection.commit()
     record = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=future_id)
@@ -480,8 +616,10 @@ def write(database, user, operation, target, data):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         mutation = Mutation(connection, user, operation, data, target)
         replay = mutation.replay_id
-        if target and row(connection, """SELECT 1 FROM calendar_subscription_events
-                WHERE household_id=:h AND event_id=:id""", h=household, id=target):
+        if target and row(connection, """SELECT 1 FROM calendar_subscription_events m
+                LEFT JOIN calendar_subscriptions s ON s.id=m.subscription_id AND s.household_id=m.household_id
+                WHERE m.household_id=:h AND m.event_id=:id
+                  AND COALESCE(s.sync_mode,'read_only')<>'bidirectional'""", h=household, id=target):
             raise DomainError(403, "This subscribed calendar event is read-only.")
         if operation == "calendar.collection.create":
             if set(data) - {"name", "color", "mutationId", "csrf"}:
@@ -554,6 +692,7 @@ def write(database, user, operation, target, data):
                     WHERE household_id=:h AND item_id=:id""", exceptions=json.dumps(sorted(set(master_exceptions) | override_dates)),
                           h=household, id=series_id)
                 sync_event_reminder(connection, user, series_id)
+                _queue_caldav_event_change(connection, user, series_id)
             mutation.finish(str(created), 1)
             connection.commit()
             return 201, {"created": created}, "import" if created else None
@@ -577,6 +716,7 @@ def write(database, user, operation, target, data):
             version = current["version"] + 1
         if not replay:
             if operation == "calendar.delete":
+                _queue_caldav_event_change(connection, user, entity, operation="delete")
                 overrides = statement(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
                     WHERE household_id=:h AND series_item_id=:id""", h=household, id=entity).scalars().all()
                 for override_id in overrides:
@@ -593,6 +733,7 @@ def write(database, user, operation, target, data):
                                    existing_category=current["category"] if current else None,
                                    existing_calendar_id=current["calendar_id"] if current else None)
                 save_event(connection, user, entity, fields, version)
+                _queue_caldav_event_change(connection, user, entity)
             mutation.finish(entity, version)
             connection.commit()
         if operation == "calendar.delete":
@@ -722,75 +863,91 @@ def read_ics(raw, zone, *, allow_empty=False, max_bytes=128_000, max_events=100)
         raise DomainError(422, "That iCalendar file could not be read.") from None
 
 
-def export_ics(database, user):
-    zone = ZoneInfo(user["timezone"])
+def _serialize_ics_records(records, zone):
     calendar = Calendar()
     calendar.add("prodid", "-//Household Six//Calendar//EN")
     calendar.add("version", "2.0")
     added_zones = {"UTC"}
     components = []
-    with database.connect() as connection:
-        records = statement(connection, EVENTS_SQL, h=user["household_id"]).mappings().all()
-        by_id = {record["id"]: record for record in records}
-        override_dates = {}
-        for record in records:
-            if record["series_item_id"]:
-                override_dates.setdefault(record["series_item_id"], set()).add(record["occurrence_date"])
+    by_id = {record["id"]: record for record in records}
+    override_dates = {}
+    for record in records:
+        if record["series_item_id"]:
+            override_dates.setdefault(record["series_item_id"], set()).add(record["occurrence_date"])
 
-        def add_zone(event):
-            if event["allDay"]:
-                return
-            source = ZoneInfo(event["timezone"])
-            if source.key not in added_zones:
-                calendar.add_component(Timezone.from_tzinfo(
-                    source, first_date=date(1900, 1, 1), last_date=date(2101, 1, 1),
-                ))
-                added_zones.add(source.key)
+    def add_zone(event):
+        if event["allDay"]:
+            return
+        source = ZoneInfo(event["timezone"])
+        if source.key not in added_zones:
+            calendar.add_component(Timezone.from_tzinfo(
+                source, first_date=date(1900, 1, 1), last_date=date(2101, 1, 1),
+            ))
+            added_zones.add(source.key)
 
-        def add_stamp(component):
-            component.add("dtstamp", datetime.now(timezone.utc))
+    def add_stamp(component):
+        component.add("dtstamp", datetime.now(timezone.utc))
 
-        def time_fields(event):
-            add_zone(event)
-            if event["allDay"]:
-                return tuple(date.fromisoformat(event[field]) for field in ("start", "end"))
-            source = ZoneInfo(event["timezone"])
-            return tuple(datetime.fromisoformat(event[field]).replace(tzinfo=source) for field in ("start", "end"))
+    def time_fields(event):
+        add_zone(event)
+        if event["allDay"]:
+            return tuple(date.fromisoformat(event[field]) for field in ("start", "end"))
+        source = ZoneInfo(event["timezone"])
+        return tuple(datetime.fromisoformat(event[field]).replace(tzinfo=source) for field in ("start", "end"))
 
-        for record in records:
-            event = event_data(record, zone)
-            if not event["start"]:
+    for record in records:
+        event = event_data(record, zone)
+        if not event["start"]:
+            continue
+        component = Event()
+        component.add("summary", event["title"])
+        component.add("description", event["details"])
+        component.add("categories", event["category"].upper())
+        component.add("X-HOUSEHOLD-SIX-CALENDAR", event["calendarName"])
+        add_stamp(component)
+        start, end = time_fields(event)
+        if record["series_item_id"]:
+            master_record = by_id.get(record["series_item_id"])
+            if not master_record:
                 continue
-            component = Event()
-            component.add("summary", event["title"])
-            component.add("description", event["details"])
-            component.add("categories", event["category"].upper())
-            component.add("X-HOUSEHOLD-SIX-CALENDAR", event["calendarName"])
-            add_stamp(component)
-            start, end = time_fields(event)
-            if record["series_item_id"]:
-                master_record = by_id.get(record["series_item_id"])
-                if not master_record:
-                    continue
-                master = event_data(master_record, zone)
-                occurrence = parse_date(record["occurrence_date"])
-                candidate_series = {**master, "exceptions": [day for day in master["exceptions"]
-                                                                  if day != occurrence.isoformat()]}
-                _, recurrence_point = recurrence_position(candidate_series, occurrence)
-                component.add("uid", master_record["ics_uid"] or f"{master_record['id']}@household-six.local")
-                component.add("recurrence-id", occurrence if master["allDay"] else recurrence_point)
-            else:
-                component.add("uid", record["ics_uid"] or f"{event['id']}@household-six.local")
-                if event["rule"]:
-                    component.add("rrule", event["rule"])
-                    excluded = set(event["exceptions"]) - override_dates.get(event["id"], set())
-                    for value in sorted(excluded):
-                        day = date.fromisoformat(value)
-                        exception = datetime.combine(day, start.timetz()) if isinstance(start, datetime) else day
-                        component.add("exdate", exception)
-            component.add("dtstart", start)
-            component.add("dtend", end)
-            components.append(component)
+            master = event_data(master_record, zone)
+            occurrence = parse_date(record["occurrence_date"])
+            candidate_series = {**master, "exceptions": [day for day in master["exceptions"]
+                                                              if day != occurrence.isoformat()]}
+            _, recurrence_point = recurrence_position(candidate_series, occurrence)
+            component.add("uid", master_record["ics_uid"] or f"{master_record['id']}@household-six.local")
+            component.add("recurrence-id", occurrence if master["allDay"] else recurrence_point)
+        else:
+            component.add("uid", record["ics_uid"] or f"{event['id']}@household-six.local")
+            if event["rule"]:
+                component.add("rrule", event["rule"])
+                excluded = set(event["exceptions"]) - override_dates.get(event["id"], set())
+                for value in sorted(excluded):
+                    day = date.fromisoformat(value)
+                    exception = datetime.combine(day, start.timetz()) if isinstance(start, datetime) else day
+                    component.add("exdate", exception)
+        component.add("dtstart", start)
+        component.add("dtend", end)
+        components.append(component)
     for component in components:
         calendar.add_component(component)
     return calendar.to_ical()
+
+
+def export_ics(database, user):
+    zone = ZoneInfo(user["timezone"])
+    with database.connect() as connection:
+        records = statement(connection, EVENTS_SQL, h=user["household_id"]).mappings().all()
+    return _serialize_ics_records(records, zone)
+
+
+def export_event_ics(connection, user, event_id):
+    """Serialize one event resource, including recurrence exceptions for its master."""
+    household = user["household_id"]
+    selected = row(connection, EVENTS_SQL + " AND i.id=:id", h=household, id=event_id)
+    if not selected:
+        raise DomainError(404, "That calendar event was not found.")
+    master_id = selected["series_item_id"] or selected["id"]
+    records = statement(connection, EVENTS_SQL + " AND (i.id=:master OR o.series_item_id=:master)",
+                        h=household, master=master_id).mappings().all()
+    return _serialize_ics_records(records, ZoneInfo(user["timezone"]))
