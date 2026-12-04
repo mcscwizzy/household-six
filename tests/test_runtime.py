@@ -301,6 +301,9 @@ class RuntimeTest(unittest.TestCase):
                 "SELECT state_hash,session_id_hash FROM calendar_oauth_states").fetchone()
         self.assertNotIn(state, stored_state[0])
         self.assertEqual(len(stored_state[0]), 64)
+        malformed_state = urllib.parse.urlencode({"error": "access_denied", "state": "é" * 32})
+        self.assertEqual(self.request(owner,
+            f"/api/calendar/providers/google/callback?{malformed_state}")[0], 400)
 
         child = self.client()
         self.assertEqual(self.request(owner, "/api/members", {

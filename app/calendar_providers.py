@@ -624,7 +624,7 @@ def create_oauth_state(database, user, session_id_hash, provider, *, now=None):
 
 
 def consume_oauth_state(database, state, provider, user, session_id_hash, *, now=None):
-    if (not isinstance(state, str) or not 32 <= len(state) <= 256
+    if (not isinstance(state, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", state)
             or not isinstance(user, dict) or not isinstance(user.get("id"), str)
             or not isinstance(user.get("household_id"), str)
             or not isinstance(session_id_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", session_id_hash)

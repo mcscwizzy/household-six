@@ -442,6 +442,8 @@ class CalendarProviderMigrationTest(unittest.TestCase):
                 self.assertNotIn(verifier.encode(), stored["verifier_ciphertext"])
                 self.assertIsNone(consume_state(
                     engine, state, "google", owner, "b" * 64, now=moment + timedelta(seconds=1)))
+                self.assertIsNone(consume_state(
+                    engine, "é" * 32, "google", owner, "a" * 64, now=moment + timedelta(seconds=1)))
                 with patch.dict("os.environ", {"CALENDAR_PROVIDER_CREDENTIALS_KEY": "63" * 32}):
                     self.assertIsNone(consume_state(
                         engine, state, "google", owner, "a" * 64, now=moment + timedelta(seconds=1)))
