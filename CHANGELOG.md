@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### SSE session revocation
+
+- Household SSE streams now revalidate the session before sending replay or change events, and every two seconds while idle. A live regression first reproduced that a logged-out stream still received the next family update; the fixed stream now closes. A second two-household test verifies that changes and durable revisions stay within their owning household.
+- The local Python suite passed 470 tests (415 passed, 55 skipped); both focused live-Uvicorn checks, 12 view tests, compileall, `git diff --check`, Compose configuration and Chromium/WebKit passed with 66 screenshots. Push #392 passed all five CI jobs (470 tests, 466 passed, 4 skipped), including Compose, browser E2E, audits and CodeQL; screenshots: [15860641609](https://github.com/mcscwizzy/household-six/actions/runs/47373161919/artifacts/15860641609). PR #393 has passed unit/static (470 tests, 4 skipped), Compose and CodeQL; the browser job is still installing Playwright.
+
 ### Household isolation follow-up
 
 - Confirmed the existing live budget-summary regression catches a missing income household predicate: the temporary unscoped query returned the owner's 25,000-cent paycheck to the other household. Restoring the predicate passed the focused test. Docs-head CI #389 passed all five jobs, including 468 live-enabled tests (464 passed, 4 skipped), Compose, Chromium/WebKit, audits and CodeQL. Screenshots: [15858900644](https://github.com/mcscwizzy/household-six/actions/runs/47366680181/artifacts/15858900644).
