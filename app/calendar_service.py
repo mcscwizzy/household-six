@@ -15,7 +15,7 @@ ONE_DAY = timedelta(days=1)
 MAX_OCCURRENCE_SCAN = 600
 MAX_SERIES_SPLIT_SCAN = 10_000
 REPEAT = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
-EVENT_CATEGORIES = {"general", "family", "school", "appointment", "birthday", "anniversary", "other"}
+EVENT_CATEGORIES = {"general", "family", "school", "appointment", "birthday", "anniversary", "maintenance", "other"}
 CALENDAR_COLORS = {"#233C32", "#78937D", "#C69A5D", "#54768C", "#9B6B72", "#7B6C9B"}
 RULE_FIELDS = {"FREQ", "INTERVAL", "UNTIL", "COUNT", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"}
 EVENTS_SQL = """SELECT i.id,i.title,i.details,i.version,i.assigned_to,i.due_at,i.created_by,u.display_name,u.color,
@@ -278,7 +278,46 @@ def list_calendars(database, user):
              "isDefault": bool(item["is_default"])} for item in records]
 
 
-def load(database, user, start_value, end_value, member=None, calendar_id=None):
+def _maintenance_calendar_events(connection, household, zone, start, end, member, calendar_id):
+    """Build read-only calendar entries from the current maintenance schedules."""
+    default_calendar = row(connection, """SELECT id,name,color FROM calendars
+        WHERE household_id=:h AND is_default=1""", h=household)
+    if not default_calendar or calendar_id and calendar_id != default_calendar["id"]:
+        return []
+    records = statement(connection, """SELECT s.id,s.title,s.version,s.due_on,s.assigned_to,
+        u.display_name AS member_name,u.color AS member_color
+        FROM maintenance_schedules s
+        JOIN maintenance_assets a ON a.id=s.asset_id AND a.household_id=s.household_id
+        LEFT JOIN users u ON u.id=s.assigned_to AND u.household_id=s.household_id AND u.disabled_at IS NULL
+        WHERE s.household_id=:h AND s.active=1 AND a.archived_at IS NULL
+          AND s.due_on>=:start AND s.due_on<:end
+          AND (:filter_member=0 OR s.assigned_to=:member)
+        ORDER BY s.due_on,s.title,s.id LIMIT 5001""",
+        h=household, start=start.isoformat(), end=end.isoformat(), filter_member=int(bool(member)), member=member,
+    ).mappings().all()
+    if len(records) > 5000:
+        raise DomainError(422, "Select fewer calendar days to view these events.")
+    events = []
+    for record in records:
+        due = date.fromisoformat(record["due_on"])
+        next_day = due + ONE_DAY
+        events.append({
+            "id": f"maintenance:{record['id']}", "sourceType": "maintenance", "sourceId": record["id"],
+            "version": record["version"], "title": record["title"], "details": "",
+            "assignedTo": record["assigned_to"], "memberName": record["member_name"],
+            "memberColor": record["member_color"], "category": "maintenance",
+            "calendarId": default_calendar["id"], "calendarName": default_calendar["name"],
+            "calendarColor": default_calendar["color"], "start": due.isoformat(), "end": next_day.isoformat(),
+            "allDay": True, "rule": None, "exceptions": [], "timezone": zone.key, "readOnly": True,
+            "sourceSeriesId": None, "sourceOccurrenceDate": None,
+            "occurrenceStart": due.isoformat(), "occurrenceEnd": next_day.isoformat(), "utcOffset": None,
+            "occurrenceDate": due.isoformat(), "occurrenceLocalStart": due.isoformat(),
+            "occurrenceLocalEnd": next_day.isoformat(),
+        })
+    return events
+
+
+def load(database, user, start_value, end_value, member=None, calendar_id=None, *, include_maintenance=False):
     zone = ZoneInfo(user["timezone"])
     today = datetime.now(zone).date()
     start = parse_date(start_value) if start_value is not None else today
@@ -312,6 +351,11 @@ def load(database, user, start_value, end_value, member=None, calendar_id=None):
                 if record["starts_at"]:
                     raise
                 unscheduled.append(event)
+        if include_maintenance:
+            result.extend(_maintenance_calendar_events(connection, user["household_id"], zone, start, end,
+                                                       member, calendar_id))
+            if len(result) > 5000:
+                raise DomainError(422, "Select fewer calendar days to view these events.")
     result.sort(key=lambda entry: (entry["occurrenceStart"], entry["id"]))
     return {"events": result, "unscheduled": unscheduled, "today": today.isoformat(), "timezone": zone.key,
             "calendars": list_calendars(database, user)}

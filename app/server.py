@@ -1180,7 +1180,7 @@ def calendar_read(request: Request, member: str | None = None):
     require_permission(user, "calendar.read")
     query = request.query_params
     return calendar_service.load(database.engine(DB_PATH), user, query.get("from"), query.get("to"), member,
-                                 query.get("calendar"))
+                                 query.get("calendar"), include_maintenance=True)
 
 
 @app.get("/api/calendars")

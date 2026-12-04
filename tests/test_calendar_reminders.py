@@ -16,6 +16,7 @@ class CalendarEventRemindersTest(unittest.TestCase):
     def setUpClass(cls):
         cls.calendar = importlib.import_module("app.calendar_service")
         cls.notifications = importlib.import_module("app.notifications")
+        cls.property_care = importlib.import_module("app.property_care")
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="household-six-calendar-reminders-")
@@ -655,6 +656,54 @@ class CalendarEventRemindersTest(unittest.TestCase):
             self.calendar.write(self.engine, self.actor("child"), "calendar.collection.create", None,
                                 self.mutation(86, name="Children", color="#9B6B72"))
         self.assertEqual(denied.exception.status, 403)
+
+    def test_maintenance_calendar_overlay_is_derived_scoped_and_read_only(self):
+        due = datetime.now(ZoneInfo("America/Chicago")).date() + timedelta(days=4)
+        due_end = due + timedelta(days=1)
+        status, schedule, _ = self.property_care.write(self.engine, self.actor(), "maintenance.create", None,
+            self.mutation(150, title="Replace furnace filter", assetTitle="Upstairs furnace", category="hvac",
+                          frequency="quarterly", intervalCount=1, dueOn=due.isoformat(), assignedTo="child",
+                          estimatedCostCents=8400, instructions="Private instructions", assetNotes="Private notes"))
+        self.assertEqual(status, 201)
+
+        default = self.calendar.load(self.engine, self.actor(), due.isoformat(), due_end.isoformat())
+        self.assertFalse(any(item.get("sourceType") == "maintenance" for item in default["events"]))
+        result = self.calendar.load(self.engine, self.actor(), due.isoformat(), due_end.isoformat(),
+                                    include_maintenance=True)
+        events = [item for item in result["events"] if item.get("sourceType") == "maintenance"]
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual((event["sourceId"], event["title"], event["category"], event["readOnly"]),
+                         (schedule["id"], "Replace furnace filter", "maintenance", True))
+        self.assertEqual((event["allDay"], event["occurrenceStart"], event["occurrenceEnd"]),
+                         (True, due.isoformat(), due_end.isoformat()))
+        self.assertEqual(event["memberName"], "Child")
+        self.assertFalse(any(key in event for key in ("estimatedCostCents", "instructions", "assetNotes")))
+        self.assertNotIn("Private", json.dumps(event))
+
+        outside = self.calendar.load(self.engine, self.actor(), due_end.isoformat(),
+                                     (due_end + timedelta(days=1)).isoformat(), include_maintenance=True)
+        self.assertFalse(any(item.get("sourceType") == "maintenance" for item in outside["events"]))
+        unassigned = self.calendar.load(self.engine, self.actor(), due.isoformat(), due_end.isoformat(),
+                                        member="owner", include_maintenance=True)
+        self.assertFalse(any(item.get("sourceType") == "maintenance" for item in unassigned["events"]))
+        assigned = self.calendar.load(self.engine, self.actor(), due.isoformat(), due_end.isoformat(),
+                                      member="child", include_maintenance=True)
+        self.assertEqual([item["sourceId"] for item in assigned["events"] if item.get("sourceType") == "maintenance"],
+                         [schedule["id"]])
+        _, school, _ = self.calendar.write(self.engine, self.actor(), "calendar.collection.create", None,
+                                           self.mutation(151, name="School", color="#54768C"))
+        filtered = self.calendar.load(self.engine, self.actor(), due.isoformat(), due_end.isoformat(),
+                                      calendar_id=school["id"], include_maintenance=True)
+        self.assertFalse(any(item.get("sourceType") == "maintenance" for item in filtered["events"]))
+        foreign = self.calendar.load(self.engine, self.actor("foreign"), due.isoformat(), due_end.isoformat(),
+                                     include_maintenance=True)
+        self.assertFalse(any(item.get("sourceType") == "maintenance" for item in foreign["events"]))
+        self.assertNotIn("Replace furnace filter", self.calendar.export_ics(self.engine, self.actor()).decode("utf-8"))
+        with self.engine.connect() as connection:
+            persisted_events = connection.exec_driver_sql(
+                "SELECT COUNT(*) FROM items WHERE household_id='home' AND kind='event' AND title='Replace furnace filter'").scalar_one()
+        self.assertEqual(persisted_events, 0)
 
     def test_same_imported_uid_is_household_scoped(self):
         ics = "\r\n".join((

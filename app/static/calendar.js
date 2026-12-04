@@ -4,7 +4,7 @@ import { formatClock, formatDay, shiftDay, shiftMonth, weekday } from './dates.j
 export const CALENDAR_VIEWS = ['month', 'week', 'day', 'agenda'];
 export const CALENDAR_CATEGORIES = [
   ['general', 'General'], ['family', 'Family'], ['school', 'School'], ['appointment', 'Appointment'],
-  ['birthday', 'Birthday'], ['anniversary', 'Anniversary'], ['other', 'Other'],
+  ['birthday', 'Birthday'], ['anniversary', 'Anniversary'], ['maintenance', 'Maintenance'], ['other', 'Other'],
 ];
 export const COLOR_NAMES = {
   '#233C32': 'forest', '#78937D': 'sage', '#C69A5D': 'gold',

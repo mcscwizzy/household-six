@@ -2900,6 +2900,79 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(child, "/api/vehicles")[0], 403)
         self.assertEqual(self.request(child, "/api/vehicles/history")[0], 403)
 
+    def test_calendar_shows_read_only_scoped_maintenance_due_dates(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        child_status, child = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Assigned child", "username": "calendar-child",
+            "role": "child", "password": "A disposable child password",
+        })
+        self.assertEqual(child_status, 201)
+        due = (date.today() + timedelta(days=3)).isoformat()
+        due_end = (date.fromisoformat(due) + timedelta(days=1)).isoformat()
+        schedule_status, schedule = self.request(owner, "/api/maintenance", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Replace furnace filter",
+            "assetTitle": "Upstairs furnace", "category": "hvac", "location": "Attic access",
+            "instructions": "Private service instructions", "assetNotes": "Private asset note",
+            "estimatedCostCents": 8400, "dueOn": due, "frequency": "quarterly", "intervalCount": 1,
+            "assignedTo": child["id"],
+        })
+        self.assertEqual(schedule_status, 201)
+
+        calendar_path = f"/api/calendar?from={due}&to={due_end}"
+        calendar_status, calendar = self.request(owner, calendar_path)
+        self.assertEqual(calendar_status, 200)
+        maintenance_events = [event for event in calendar["events"] if event.get("sourceType") == "maintenance"]
+        self.assertEqual(len(maintenance_events), 1, "the calendar should show the current active maintenance due date")
+        event = maintenance_events[0]
+        self.assertEqual((event["sourceId"], event["title"], event["category"], event["readOnly"]),
+                         (schedule["id"], "Replace furnace filter", "maintenance", True))
+        self.assertEqual((event["allDay"], event["occurrenceStart"], event["occurrenceEnd"]),
+                         (True, due, due_end))
+        family_calendar = next(calendar_row for calendar_row in calendar["calendars"] if calendar_row["isDefault"])
+        self.assertEqual((event["calendarId"], event["calendarName"]),
+                         (family_calendar["id"], family_calendar["name"]))
+        self.assertEqual(event["memberName"], "Assigned child")
+        self.assertFalse(any(key in event for key in ("estimatedCostCents", "assetNotes", "instructions", "location")))
+        self.assertNotIn("Private", json.dumps(event))
+
+        assigned = self.request(owner, f"{calendar_path}&member={urllib.parse.quote(child['id'])}")[1]
+        self.assertEqual([event["sourceId"] for event in assigned["events"] if event.get("sourceType") == "maintenance"],
+                         [schedule["id"]])
+        child_client = self.client()
+        child_login, _ = self.request(child_client, "/api/login", {
+            "username": "calendar-child", "password": "A disposable child password",
+        })
+        self.assertEqual(child_login, 200)
+        child_calendar = self.request(child_client, calendar_path)[1]
+        self.assertEqual([event["sourceId"] for event in child_calendar["events"]
+                          if event.get("sourceType") == "maintenance"], [schedule["id"]])
+        unassigned_to_owner = self.request(owner, f"{calendar_path}&member={urllib.parse.quote(owner_auth['user']['id'])}")[1]
+        self.assertFalse(any(event.get("sourceType") == "maintenance" for event in unassigned_to_owner["events"]))
+
+        school_status, school = self.request(owner, "/api/calendars", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "name": "School", "color": "#54768C",
+        })
+        self.assertEqual(school_status, 201)
+        filtered = self.request(owner, f"{calendar_path}&calendar={urllib.parse.quote(school['id'])}")[1]
+        self.assertFalse(any(event.get("sourceType") == "maintenance" for event in filtered["events"]))
+        foreign_calendar = self.request(foreign, calendar_path)[1]
+        self.assertNotIn("Replace furnace filter", json.dumps(foreign_calendar))
+
+        dashboard = self.request(owner, "/api/dashboard")[1]
+        self.assertTrue(any(item["title"] == "Replace furnace filter" for item in dashboard["maintenance"]))
+        self.assertFalse(any(event.get("sourceType") == "maintenance"
+                             for event in dashboard["appointments"] + dashboard["upcoming"]))
+        export_request = urllib.request.Request(self.base + "/api/calendar/export")
+        with owner.open(export_request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            exported = response.read().decode("utf-8")
+        self.assertNotIn("Replace furnace filter", exported)
+        with sqlite3.connect(self.database_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM items WHERE kind='event' AND title=?",
+                                                ("Replace furnace filter",)).fetchone()[0], 0)
+
     def test_household_session_listing_requires_account_management_scope(self):
         owner, child = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
