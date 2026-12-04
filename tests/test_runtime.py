@@ -1646,6 +1646,17 @@ class RuntimeTest(unittest.TestCase):
         unchanged = next(item for item in owner_items if item["id"] == inventory["id"])
         self.assertEqual((unchanged["title"], unchanged["quantity"], unchanged["location"], unchanged["version"]),
                          ("Private pantry item", "2", "pantry", 1))
+        movement_status, _ = self.request(first, f"/api/inventory/{inventory['id']}/stock", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "direction": "use",
+            "amount": "1", "expectedVersion": 1,
+        })
+        self.assertEqual(movement_status, 200)
+        owner_history_status, owner_history = self.request(first, "/api/inventory/history")
+        foreign_history_status, foreign_history = self.request(second, "/api/inventory/history")
+        self.assertEqual((owner_history_status, foreign_history_status), (200, 200))
+        self.assertEqual([(entry["title"], entry["direction"], entry["amount"])
+                          for entry in owner_history["entries"]], [("Private pantry item", "use", "1")])
+        self.assertEqual(foreign_history["entries"], [])
 
         maintenance_status, schedule = self.request(first, "/api/maintenance", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private HVAC filter",
