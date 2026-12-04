@@ -1,5 +1,6 @@
 """Fail-closed checks for shared and specialized write dispatchers."""
 import asyncio
+import ast
 import json
 import sqlite3
 import unittest
@@ -8,6 +9,67 @@ from unittest.mock import patch
 
 from app import permissions, server
 from app.mutations import DomainError
+
+
+# Each direct API GET route is paired with the live HTTP regression that
+# exercises its tenant/member boundary or explicitly global/session-bound
+# behavior. This inventory makes new
+# direct reads require an explicit scope-test review alongside their role gate.
+DIRECT_READ_SCOPE_TESTS = {
+    "invitations_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "parent_pin_status_read": ("test_cross_household_profile_and_parent_pin_writes_stay_in_actor_home",),
+    "notifications_read": (
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+        "test_notification_read_and_reminder_cancel_are_scoped_to_the_member",
+    ),
+    "shopping_read": ("test_cross_household_api_cannot_read_or_modify_identified_records",),
+    "calendar_read": (
+        "test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+        "test_calendar_occurrence_and_future_edit_scopes",
+    ),
+    "calendars_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "calendar_export": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "calendar.subscription.list": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
+    "calendar.provider.callback": ("test_google_provider_oauth_is_adult_only_one_use_and_session_bound",),
+    "calendar.provider.calendars": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
+    "calendar.subscription.conflicts": ("test_bidirectional_caldav_creation_requires_a_separate_default_off_flag",),
+    "dashboard_read": (
+        "test_cross_household_planner_collection_reads_hide_all_foreign_records",
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+    ),
+    "dashboard_preferences_read": ("test_today_preferences_are_persistent_versioned_and_self_scoped",),
+    "wall_display_preferences_read": ("test_wall_display_preferences_are_shared_and_role_protected",),
+    "chores_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "chore_history_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "rewards_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "recipes_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "meals_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "six_read": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
+    "inventory_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "inventory_history_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "maintenance_templates_read": ("test_property_care_http_permissions_schedules_and_vehicle_history",),
+    "maintenance_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "maintenance_history_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "vehicles_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "vehicle_history_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "budget_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "budget_range_report": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "budget_export": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "devotional_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "emergency_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "document_targets_read": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "documents_read": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "document_preview": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "document_download": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "photos_read": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photos_display_read": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photo_thumbnail": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photo_image": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "announcements_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "habits_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "allowance_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+}
 
 
 class DomainWriteAuthorizationTest(unittest.TestCase):
@@ -140,6 +202,35 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             self.assertIn("require_permission", names, f"GET {path} ({route.name}) has no explicit role gate")
             direct_reads.append(("GET", path))
         self.assertGreater(len(direct_reads), 35)
+
+    def test_every_direct_api_read_route_has_runtime_scope_test_inventory(self):
+        direct_read_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and route.endpoint is not server.read_api
+            and "GET" in (getattr(route, "methods", ()) or ())
+            and ("GET", route.path) not in {
+                ("GET", "/api/health"), ("GET", "/api/setup-state"), ("GET", "/api/me"),
+            }
+        }
+        self.assertEqual(direct_read_names, set(DIRECT_READ_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_READ_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_READ_SCOPE_TESTS.values()))
+        self.assertTrue(assigned_tests)
+        self.assertLessEqual(assigned_tests, runtime_test_names)
 
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):
         shared_writers = {
