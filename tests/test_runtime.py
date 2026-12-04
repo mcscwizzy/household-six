@@ -3238,6 +3238,27 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(event_status, 201)
 
+        def foreign_write(path, fields):
+            return self.request(foreign, path, {
+                **fields, "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+
+        status, foreign_event = foreign_write("/api/calendar", {
+            "title": "Foreign household event", "start": "2035-04-06T15:00",
+            "end": "2035-04-06T16:00",
+        })
+        self.assertEqual(status, 201)
+        status, foreign_maintenance = foreign_write("/api/maintenance", {
+            "title": "Foreign household maintenance", "category": "hvac",
+            "dueOn": "2035-04-06", "frequency": "once",
+        })
+        self.assertEqual(status, 201)
+        status, foreign_vehicle = foreign_write("/api/vehicles", {
+            "make": "Foreign", "model": "Vehicle", "year": 2022,
+            "fuel": "gasoline", "odometer": 10000,
+        })
+        self.assertEqual(status, 201)
+
         def upload(client, auth, *, title, scope, name, category="school", content=image,
                    content_type="image/png", target=None, extra_metadata=None):
             metadata = {"title": title, "description": "Household file", "category": category,
@@ -3265,6 +3286,17 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201, f"document upload failed: {family}")
         self.assertEqual((status, family["originalName"], family["attachments"]),
                          (201, "school.png", [{"type": "event", "targetId": event["id"], "targetTitle": "School visit"}]))
+        for target_type, record in (
+            ("event", foreign_event),
+            ("maintenance", foreign_maintenance),
+            ("vehicle", foreign_vehicle),
+        ):
+            with self.subTest(foreign_attachment_target=target_type):
+                status, _ = upload(owner, owner_auth, title="Foreign target attachment", scope="household",
+                                   name="foreign-target.png", target=(target_type, record["id"]))
+                self.assertEqual(status, 404)
+                owner_documents = self.request(owner, "/api/documents")[1]["documents"]
+                self.assertFalse(any(doc["title"] == "Foreign target attachment" for doc in owner_documents))
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/download")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/preview")[0], 404)
         for method, fields in (
