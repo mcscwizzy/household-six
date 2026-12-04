@@ -1,6 +1,6 @@
 # AI evaluation
 
-The December 4, 2026 planned-meal leftovers continuation does not change Six routing, prompts, model configuration or proposal execution. No new live-model evaluation was run for that change. The latest actual local Qwen 3.5 0.8B evaluation and its measured fixture accuracy, latency and limitations are recorded below; those results belong to an earlier tested code head and must not be represented as a schema-48 evaluation.
+The December 4, 2026 planned-meal leftovers continuation does not change Six routing, prompts, model configuration or proposal execution. No new live-model evaluation was run for that change. GitHub Actions push #342 and PR #343 passed all five CI jobs, but their standard jobs do not run the live Qwen evaluation. The latest actual local Qwen 3.5 0.8B evaluation and its measured fixture accuracy, latency and limitations are recorded below; those results belong to an earlier tested code head and must not be represented as a schema-48 evaluation.
 
 ## Candidate live rerun — December 3, 2026 local time
 
