@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 from app import assistant, calendar_service, database, inventory, meals, property_care
 from app.mutations import DomainError, statement
@@ -67,6 +68,19 @@ class AssistantProposalEditTest(unittest.TestCase):
             assistant.write(self.engine, self.child, "six.proposal.update", self.proposal_id,
                             self.mutation(expectedVersion=1, proposal={"kind": "calendar", "data": {"events": []}}))
         self.assertEqual(denied.exception.status, 403)
+
+    def test_six_enqueue_rejects_untrusted_household_fields_without_creating_a_job(self):
+        for field_name in ("householdId", "household_id"):
+            with self.subTest(field=field_name):
+                data = self.mutation(kind="question", text="How many grocery items?", **{field_name: "foreign-home"})
+                with patch.object(assistant, "enabled", return_value=True):
+                    with self.assertRaises(DomainError) as rejected:
+                        assistant.write(self.engine, self.owner, "six.enqueue", None, data)
+                self.assertEqual(rejected.exception.status, 422)
+                self.assertEqual(
+                    {job["id"] for job in assistant.list_jobs(self.engine, self.owner)["jobs"]},
+                    {self.proposal_id},
+                )
 
     def test_invalid_edit_does_not_change_the_pending_version(self):
         invalid = {"kind": "calendar", "data": {"events": [{

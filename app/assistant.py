@@ -1242,6 +1242,9 @@ def write(database, user, operation, target, data):
     allowed(user)
     household, actor = user["household_id"], user["id"]
     if operation == "six.enqueue":
+        allowed_fields = {"csrf", "mutationId", "kind", "text", "attachment", "fileType"}
+        if not isinstance(data, dict) or set(data) - allowed_fields:
+            raise DomainError(422, "Check the assistant request and try again.")
         if not enabled():
             raise DomainError(404, "Local model inference is disabled.")
         kind = data.get("kind")
