@@ -2252,6 +2252,58 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn(record_id, json.dumps(payload, sort_keys=True))
 
+    def test_foreign_household_cannot_toggle_or_complete_chore_checklist_occurrence(self):
+        owner, child, foreign = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        password = "A disposable checklist child password"
+        status, member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Checklist Child", "username": "checklist-child",
+            "role": "child", "password": password,
+        })
+        self.assertEqual(status, 201)
+        child_auth = self.request(child, "/api/login", {
+            "username": "checklist-child", "password": password,
+        })[1]
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        today = datetime.now(ZoneInfo(owner_auth["user"]["timezone"])).date().isoformat()
+        status, chore = self.request(owner, "/api/chores", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Private checklist sentinel", "start": today, "repeat": "daily",
+            "routine": "anytime", "assignees": [member["id"]], "points": 1,
+            "checklist": ["Private step sentinel"],
+        })
+        self.assertEqual(status, 201)
+        status, board = self.request(child, f"/api/chores?date={today}")
+        self.assertEqual(status, 200)
+        occurrence = next(item for item in board["scheduled"] if item["choreId"] == chore["id"])
+        step = occurrence["checklist"][0]
+
+        foreign_toggle = {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "date": today,
+            "assignedTo": member["id"], "stepId": step["id"], "checked": True,
+            "expectedVersion": step["version"], "expectedScheduleVersion": chore["version"],
+        }
+        self.assertEqual(self.request(foreign, f"/api/chores/{chore['id']}/steps/toggle",
+                                      foreign_toggle)[0], 404)
+        self.assertEqual(self.request(foreign, f"/api/chores/{chore['id']}/complete", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "date": today,
+            "assignedTo": member["id"], "expectedVersion": chore["version"],
+        })[0], 404)
+        foreign_board = self.request(foreign, f"/api/chores?date={today}")[1]
+        self.assertNotIn("Private checklist sentinel", json.dumps(foreign_board))
+        self.assertNotIn("Private step sentinel", json.dumps(foreign_board))
+
+        owner_toggle = {**foreign_toggle, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4())}
+        status, updated_step = self.request(child, f"/api/chores/{chore['id']}/steps/toggle", owner_toggle)
+        self.assertEqual((status, updated_step["checked"]), (200, True))
+        with sqlite3.connect(self.database_path) as connection:
+            stored = connection.execute("""SELECT household_id,checked FROM chore_checklist_progress
+                WHERE occurrence_id=? AND step_id=?""", (occurrence["id"], step["id"])).fetchone()
+        self.assertEqual(stored, (owner_auth["user"]["householdId"], 1))
+
     def test_untrusted_household_fields_never_choose_insert_scope(self):
         owner, foreign = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
