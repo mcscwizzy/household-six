@@ -296,7 +296,9 @@ def job_value(record):
     except (TypeError, ValueError):
         source = {}
     value["result"] = json.loads(value["result"]) if value["result"] else None
-    value["hasImage"] = bool(source.get("image")) if isinstance(source, dict) else False
+    result = value["result"]
+    stored_image_marker = bool(result.pop("_householdSixImagePresent", False)) if isinstance(result, dict) else False
+    value["hasImage"] = stored_image_marker or (bool(source.get("image")) if isinstance(source, dict) else False)
     return value
 
 
@@ -1371,6 +1373,8 @@ def run_once(database, client=None):
     except Exception:
         state, result = "failed", {"message": "Six could not interpret the request. Check the local model or provide more specific details.",
                                     "processingMode": processing_mode}
+    if isinstance(result, dict) and payload.get("image"):
+        result["_householdSixImagePresent"] = True
     with database.begin() as connection:
         statement(connection, """UPDATE assistant_jobs SET state=:state,result=:result,payload=NULL,version=version+1
             WHERE id=:id AND household_id=:h AND actor_id=:actor AND state='running'""",

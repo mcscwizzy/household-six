@@ -168,6 +168,8 @@ export function sixView(data, members = [], saving = false) {
       ${preview(job.result)}
       ${job.kind === 'calendar' && job.state === 'proposal' && job.hasImage
         ? '<p class="notice">Calendar dates read from an image may be wrong. Check each date against the original before applying.</p>' : ''}
+      ${job.kind === 'recipe' && job.state === 'proposal' && job.hasImage
+        ? '<p class="notice">Recipe details read from an image may be wrong. Check ingredients and instructions against the original before applying.</p>' : ''}
       ${job.state === 'proposal' ? `<div class="actions">
         ${proposalEditor(job, members, saving)}
         <button type="button" class="primary" data-six-decision="${h(job.id)}" data-six-confirm="true">Apply proposal</button>

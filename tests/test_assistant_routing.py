@@ -120,6 +120,38 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
             with engine.connect() as connection:
                 self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM inventory_stock").scalar_one(), 0)
 
+    def test_completed_image_proposal_keeps_only_a_boolean_image_marker(self):
+        class RecipeModel:
+            def generate(self, *_args, **_kwargs):
+                return json.dumps({
+                    "title": "Synthetic recipe", "servings": 2,
+                    "ingredients": [{"name": "Oats", "quantity": "1", "unit": "cup", "category": ""}],
+                    "instructions": "Stir and cook.",
+                })
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "household.sqlite3")
+            database.migrate(path)
+            engine = database.engine(path)
+            with engine.begin() as connection:
+                statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
+                    VALUES('recipe-image-job','home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                          payload=json.dumps({"text": "Extract the attached recipe.", "image": "dGVzdA=="}))
+
+            self.assertTrue(assistant.run_once(engine, RecipeModel()))
+            job = assistant.list_jobs(engine, {**USER, "id": "owner", "household_id": "home"})["jobs"][0]
+
+            self.assertEqual(job["state"], "proposal")
+            self.assertTrue(job["hasImage"])
+            self.assertNotIn("image", job["result"])
+            self.assertNotIn("dGVzdA==", json.dumps(job))
+            with engine.connect() as connection:
+                self.assertIsNone(connection.exec_driver_sql(
+                    "SELECT payload FROM assistant_jobs WHERE id='recipe-image-job'").scalar_one())
+
     def test_malformed_model_output_fails_closed_without_creating_a_proposal(self):
         class MalformedModel:
             def __init__(self):

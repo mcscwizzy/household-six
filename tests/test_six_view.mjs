@@ -35,6 +35,23 @@ const textCalendar = sixView({ modelEnabled: true, jobs: [{
 assert.doesNotMatch(textCalendar, /Calendar dates read from an image may be wrong/,
   'plain-text calendar proposals do not show the image OCR warning');
 
+const imageRecipe = sixView({ modelEnabled: true, jobs: [{
+  id: 'image-recipe', kind: 'recipe', state: 'proposal', version: 1, hasImage: true,
+  result: { kind: 'recipe', data: { title: 'Skillet Chickpeas', servings: 3,
+    ingredients: [{ name: 'Chickpeas', quantity: '1', unit: 'can', category: '' }], instructions: 'Cook in a skillet.' } },
+}] });
+assert.match(imageRecipe,
+  /Recipe details read from an image may be wrong\. Check ingredients and instructions against the original before applying\./,
+  'image-derived recipe proposals ask the adult to verify fields against the source');
+
+const textRecipe = sixView({ modelEnabled: true, jobs: [{
+  id: 'text-recipe', kind: 'recipe', state: 'proposal', version: 1, hasImage: false,
+  result: { kind: 'recipe', data: { title: 'Skillet Chickpeas', servings: 3,
+    ingredients: [{ name: 'Chickpeas', quantity: '1', unit: 'can', category: '' }], instructions: 'Cook in a skillet.' } },
+}] });
+assert.doesNotMatch(textRecipe, /Recipe details read from an image may be wrong/,
+  'plain-text recipe proposals do not show the image warning');
+
 const editable = sixView({ modelEnabled: false, jobs: [
   { id: 'grocery-1', kind: 'grocery', state: 'proposal', version: 3,
     result: { kind: 'grocery', data: { items: [{ title: 'Oats', quantity: '2 bags', category: '' }] } } },
