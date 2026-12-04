@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Tenant-insert isolation regression coverage
+
+- Extended the authenticated two-household spoofing regression to cover nested shopping-item creation and recurring-calendar occurrence overrides.
+- The live test now inspects persisted records and asserts that each created tenant record retains the authenticated household ID, in addition to checking owner and foreign-household API visibility.
+- December 4 verification on test head `aad8100e1886b51bb77d3a3cca4cacc36152d8e3`: local Python suite 475 tests (417 passed, 58 skipped); focused live HTTP test 1/1; push #438 and PR #439 passed all four CI jobs with 475 tests each (471 passed, 4 skipped) and 64 Chromium/WebKit screenshots each. This narrows specific coverage gaps but does not complete the broader runtime query/object-isolation audit.
+
 ### Current live Six evaluation
 
 - Re-ran all 112 checked fixtures on current schema-50 code against the actual local `qwen3.5:0.8b` service: 112/112 passed, with 105 deterministic paths, 7 real model calls and no confirmed proposals. Two authenticated live-model HTTP tests also passed, including approval-bound proposals and synthetic image/PDF extraction. Measured overall median/p95 latency was 1.149/5.340 seconds; actual model-path median/p95 was 5.582/18.313 seconds. See [AI evaluation](docs/AI_EVALUATION.md).
