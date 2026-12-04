@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Cross-household profile and parent PIN coverage
+
+- Added live HTTP coverage for foreign profile edits and parent-PIN household scope. The full live suite passed 472 tests (468 passed, 4 skipped); push #418 and PR #419 passed all four CI jobs. Browser artifacts ([push 15879042729](https://github.com/mcscwizzy/household-six/actions/runs/47405393907/artifacts/15879042729), [PR 15878298819](https://github.com/mcscwizzy/household-six/actions/runs/47405404621/artifacts/15878298819)) each contain 66 screenshots. The separate Advanced Security check still reports the two provider hash findings and photo DOM annotation.
+
 ### Tenant-scope regression coverage
 
 - Extended the live household-ID spoofing regression to cover member Today preferences plus household wall-display and photo-slideshow settings. The full live Python suite passed 471 tests (467 passed, 4 skipped); push #414 and PR #415 passed all four CI jobs, with 66 Chromium/WebKit screenshots in each browser artifact ([push](https://github.com/mcscwizzy/household-six/actions/runs/47400064084/artifacts/15874109400), [PR](https://github.com/mcscwizzy/household-six/actions/runs/47400081230/artifacts/15877670519)). The broader runtime isolation audit remains open.
