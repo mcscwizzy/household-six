@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a live HTTP regression that supplies foreign `householdId` and `household_id` request fields to 18 representative account, planner, inventory, property, vehicle, budget, devotional, emergency, invitation and reminder create paths. It verifies accepted records stay with the authenticated household; strict validators may reject unknown fields before insertion. This strengthens evidence but does not complete the broader runtime query/object-isolation audit.
+- Added a detailed, unchecked Synology/iPhone/iPad household acceptance checklist covering install, HTTPS, roles, privacy, restart, backup/restore, rollback, offline behavior, browser capabilities and optional integrations.
 - Expanded private MCP shopping access with a separately scoped `household_shopping_lists` reader that returns all household lists and active items in one tenant-scoped read. Preserved the existing default-list response and added cross-household, missing-scope, HTTP and SDK-backed stdio registration tests.
 - Added scoped `propose_groceries` batch support for one to ten items, while keeping the existing single-item tool. Every batch remains pending until an adult confirms the editable Six proposal; invalid lists and grants without the proposal capability are rejected.
 - Added an opt-in, scoped MCP maintenance proposal for stdio and Streamable HTTP. It validates through the existing maintenance domain service, resolves assignments only within the credential's household, and remains pending until an adult confirms it in Six.

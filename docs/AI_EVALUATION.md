@@ -2,6 +2,8 @@
 
 ## Latest live evaluation and attachment checks — December 3, 2026
 
+The actual-model results below remain the last live evaluation. Commit `c931f8d` changes the HTTP regression tests and acceptance documentation only; no assistant code changed and no fresh Ollama run was performed for this continuation. Treat these values as the latest recorded evaluation, not as a new run on the candidate commit.
+
 The checked-in 112-fixture evaluation ran against the actual local Ollama `qwen3.5:0.8b` service using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-recipe-ocr-reviewfix-20261203/`. Ollama used two CPU equivalents, a 4 GiB memory limit, one concurrent inference, a 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal. This run did not collect resource samples.
 
 | Measure | Result |

@@ -2,6 +2,8 @@
 
 MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 
+The v1.0-rc.2 candidate's push run [#47259354650](https://github.com/mcscwizzy/household-six/actions/runs/47259354650) and PR run [#47259363170](https://github.com/mcscwizzy/household-six/actions/runs/47259363170) passed the MCP-containing unit/static job within 444 tests (440 passed, 4 skipped). The local SDK-backed stdio and real-Uvicorn HTTP scope regression remain the compatibility evidence; no third-party client or physical reverse-proxy setup has been acceptance-tested. See the unchecked [physical acceptance checklist](TESTING.md#physical-household-acceptance-checklist).
+
 ## Credentials and scopes
 
 Install the optional locked SDK and issue credentials for an enabled adult from a trusted local shell. Read scopes are `calendar`, `chores`, `shopping`, `meals`, `rewards`, `recipes`, `inventory`, `maintenance` and `vehicles`. `household_summary` returns counts only for the sections on that credential.
