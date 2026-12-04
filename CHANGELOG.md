@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Chore checklist isolation coverage
+
+- Added a live two-household regression for foreign checklist-step toggles and occurrence completion. Foreign operations return 404, the foreign board stays empty, and the assigned child can still check off the step under the owner household.
+- Verified with the focused live test, the full 479-test standard Python suite (419 passed, 60 skipped), 12 JavaScript view checks, `compileall`, and `git diff --check`. CI, browser E2E, and Compose have not yet run for this test-only commit.
+
 ### Six enqueue request validation
 
 - Reject unknown enqueue fields, including client-supplied `householdId` and `household_id`, before Six creates a job. The authenticated member remains the source of household scope.
