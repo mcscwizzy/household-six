@@ -1436,15 +1436,38 @@ class RuntimeTest(unittest.TestCase):
         _, second_login = self.request(second, "/api/login", {"username": "second", "password": password})
         fields = {"csrf": auth["csrf"], "mutationId": str(uuid.uuid4()), "name": "Private list"}
         _, first_list = self.request(first, "/api/shopping/lists", fields)
+        item_status, first_item = self.request(first, f"/api/shopping/lists/{first_list['id']}/items", {
+            "csrf": auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private oats",
+            "quantity": "2 bags", "category": "Dry goods",
+        })
+        self.assertEqual(item_status, 201)
         status, _ = self.request(second, "/api/shopping?list=" + first_list["id"])
         self.assertEqual(status, 404)
         foreign_default_list = self.request(second, "/api/shopping")[1]
         self.assertNotIn(first_list["id"], json.dumps(foreign_default_list))
         self.assertNotIn("Private list", json.dumps(foreign_default_list))
+        self.assertNotIn(first_item["id"], json.dumps(foreign_default_list))
         status, _ = self.request(second, f"/api/shopping/lists/{first_list['id']}/items", {
             "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "title": "Foreign change",
         })
         self.assertEqual(status, 404)
+        item_path = f"/api/shopping/items/{first_item['id']}"
+        for method, fields in (
+            ("PUT", {"title": "Foreign overwrite", "quantity": "99 bags", "category": "Changed",
+                     "expectedVersion": 1}),
+            ("DELETE", {"expectedVersion": 1}),
+        ):
+            status, _ = self.request(second, item_path, {
+                **fields, "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()),
+            }, method=method)
+            self.assertEqual(status, 404, f"foreign shopping item {method} was not hidden")
+        self.assertEqual(self.request(second, f"/api/items/{first_item['id']}/complete", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        })[0], 404)
+        owner_list = self.request(first, "/api/shopping?list=" + first_list["id"])[1]
+        self.assertEqual([(item["id"], item["title"], item["quantity"], item["completed"])
+                          for item in owner_list["items"]],
+                         [(first_item["id"], "Private oats", "2 bags", 0)])
         replay = {"csrf": auth["csrf"], "mutationId": str(uuid.uuid4()), "kind": "task", "title": "Private task"}
         status, original = self.request(first, "/api/items", replay)
         self.assertEqual(status, 201)
