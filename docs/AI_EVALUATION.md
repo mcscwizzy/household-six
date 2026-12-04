@@ -15,11 +15,15 @@ The checked-in 112-fixture evaluation ran against the actual local Ollama `qwen3
 
 All 22 fixture groups passed. The seven local-model requests were one invalid-date request and six question-topic routes. This measures the checked fixture set and runtime only; the fixtures do not measure image recognition or general model accuracy.
 
+## Malformed structured-output failure path
+
+The regression `test_malformed_model_output_fails_closed_without_creating_a_proposal` injects invalid JSON through the assistant's model-client boundary and runs the normal job worker. Six marks the job failed with a generic message and creates no recipe row. This is an injected parser/failure-path test, not an Ollama inference and not part of the 112-fixture accuracy or latency score. No claim is made that `qwen3.5:0.8b` emitted malformed output during the live evaluation.
+
 The authenticated live attachment regression passed 1/1 in 83.756 seconds against the actual local model. It used disposable data and covered a scanned note image, a printed synthetic school schedule, a synthetic recipe-card image and a text-bearing PDF. Actual Tesseract runs measured 90.57 mean word confidence for the schedule JPEG and deterministic parsing proposed its three expected dates. A lower-quality schedule PNG measured 77.13, below the 85 calendar threshold, and returns a clarification without event proposals. The recipe-card OCR measured 59.06, below the 72 threshold, so its image falls through to local vision inference; the proposal passed checked title, servings, ingredient and instruction fields. The note image used local inference and the PDF used deterministic local extraction. No attachment proposal was confirmed.
 
 The separate authenticated live proposal/confirmation regression passed 1/1 in 50.256 seconds. It used the actual local model and a disposable database to exercise editable pending proposals, stale-version rejection, idempotent confirmation and application of the confirmed grocery and calendar proposals. The test app was limited to one CPU and 512 MiB; Ollama retained its two-CPU and 4-GiB limits. No resource utilization was measured during these two HTTP tests.
 
-Confidence gates reduce unsafe guesses but do not prove OCR correctness: a high-confidence row may still contain a wrong date, so adults must compare every image-derived date with its source. These checks cover one synthetic schedule and one synthetic recipe card, not real household documents or a real food photograph. General vision/OCR accuracy, malformed live-model output and physical NAS resource behavior remain unevaluated.
+Confidence gates reduce unsafe guesses but do not prove OCR correctness: a high-confidence row may still contain a wrong date, so adults must compare every image-derived date with its source. These checks cover one synthetic schedule and one synthetic recipe card, not real household documents or a real food photograph. General vision/OCR accuracy, actual malformed output from the live model and physical NAS resource behavior remain unevaluated. The injected malformed-output failure-path regression above exercises parser handling through the normal job worker; it is not live-model evidence.
 
 ## Earlier current-tree live rerun — December 2, 2026
 
