@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added an explicit leftovers flag to planned meals. Leftover meals remain visible in the meal plan but are excluded from recipe ingredient generation; existing meal rows receive a false default in additive migration 048. The standard suite passed 450 tests, the full live HTTP/MCP suite passed 450, Chromium/WebKit passed with 64 populated screenshots, and a schema-48 Compose restart plus separate-volume archive restore passed locally. Current-head CI is pending; see the [README](README.md) for test counts, evidence and remaining acceptance limits.
+
 - Added a live two-household document-link regression: uploads linked to another household's event, maintenance schedule or vehicle return 404, and no document appears in the owner's list. The focused HTTP test and full live HTTP/MCP suite passed; the live suite ran 447 tests (443 passed, 4 skipped). Push #338 and PR #339 passed all five CI jobs, including Chromium/WebKit, Compose persistence, dependency audits and both CodeQL analyses.
 
 - Updated the current acceptance record after push #334 and PR #335 passed all CI jobs on application/test head `9874781c7c5bddf7d2393f9057a37fb9a9ccf839`; both ran 447 tests (443 passed, 4 skipped), and both browser jobs and Compose restart/persistence passed. Added the current artifacts and retained the earlier PR #333 timeout in the verification history. Corrected troubleshooting guidance that still described the requested modules as largely unimplemented.

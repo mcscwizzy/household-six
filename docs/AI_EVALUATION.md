@@ -1,5 +1,7 @@
 # AI evaluation
 
+The December 4, 2026 planned-meal leftovers continuation does not change Six routing, prompts, model configuration or proposal execution. No new live-model evaluation was run for that change. The latest actual local Qwen 3.5 0.8B evaluation and its measured fixture accuracy, latency and limitations are recorded below; those results belong to an earlier tested code head and must not be represented as a schema-48 evaluation.
+
 ## Candidate live rerun — December 3, 2026 local time
 
 The checked-in 112-fixture evaluation was run through the isolated Docker Compose app at code baseline `bc0b62981ced8a1adc2e690bfbcbaabbd9b0a96a` against the actual default local `qwen3.5:0.8b` model. Three fresh synthetic households covered fixture batches of 50, 50 and 12. The app and Ollama used temporary project-specific volumes; the app was bound to loopback only; Ollama remained private on the Compose network, capped at two CPU equivalents and 4 GiB, with one concurrent inference, one loaded model, 4096-token context, thinking disabled and cloud fallback disabled. Those temporary containers and volumes were removed after the run. The later application commits `8bfcabc` and `b5a58b8` preserve the boolean image-presence marker through completion and proposal edits, and show a recipe-photo review warning; they do not change inference routing or model schemas.

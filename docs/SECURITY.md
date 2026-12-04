@@ -1,5 +1,7 @@
 # Security
 
+Current RC.4 security scope (December 4, 2026; schema 48): the planned-meal leftovers change uses the existing authenticated, household-scoped, versioned meal write path and adds no new identity, file or external-service surface. Migration 048 constrains the stored flag to 0/1 and preserves existing records. The HTTP regression verifies the meal setting and grocery-generation behavior. Current-head CI is pending. PR #2 still has three unresolved provider-related CodeQL review threads (PKCE S256, the one-use OAuth state lookup digest, and its test assertion); these are protocol hash uses rather than password verifiers, but remain for maintainer triage. The broader runtime query/object-isolation audit remains incomplete.
+
 December 4 calendar-isolation follow-up (`9874781c7c5bddf7d2393f9057a37fb9a9ccf839`): live two-household HTTP checks reject foreign event update and delete requests and confirm the owner's event remains unchanged. Push #330 and PR #331 passed all five jobs, including both CodeQL analyses. This adds one object-level check and does not complete the broad runtime isolation audit.
 
 December 4 inventory-isolation follow-up (`92af3f072e3c137511c43eb60ecd2f040419b26c`): live two-household HTTP tests deny foreign inventory-item edit/archive and confirm owner state is unchanged. Push #328 and PR #329 passed all five CI jobs, including both CodeQL analyses; dependency audits reported no known advisories. The broader runtime query/object-isolation audit remains open.
