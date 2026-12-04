@@ -2368,6 +2368,11 @@ class RuntimeTest(unittest.TestCase):
         status, grocery_list = write("/api/shopping/lists", {"name": "Scope list"})
         self.assertEqual(status, 201)
         checks.append(("/api/shopping", grocery_list["id"]))
+        status, grocery_item = write(f"/api/shopping/lists/{grocery_list['id']}/items", {
+            "title": "Scope grocery", "quantity": "1 box", "category": "Pantry",
+        })
+        self.assertEqual(status, 201)
+        checks.append((f"/api/shopping?list={grocery_list['id']}", grocery_item["id"]))
 
         status, calendar = write("/api/calendars", {"name": "Scope calendar", "color": "#54768C"})
         self.assertEqual(status, 201)
@@ -2380,6 +2385,27 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         checks.append((f"/api/calendar?from={future_date}&to={event_end}", event["id"]))
+
+        status, series = write("/api/calendar", {
+            "title": "Scope series", "start": f"{future_date}T09:00", "end": f"{future_date}T10:00",
+            "timezone": "America/Chicago", "rule": "FREQ=WEEKLY;COUNT=2", "exceptions": [],
+        })
+        self.assertEqual(status, 201)
+        occurrence = "2035-04-13"
+        status, override = write(f"/api/calendar/{series['id']}", {
+            "expectedVersion": series["version"], "scope": "occurrence", "occurrenceDate": occurrence,
+            "title": "Scope moved occurrence", "start": f"{occurrence}T10:00",
+            "end": f"{occurrence}T11:00", "timezone": "America/Chicago", "allDay": False,
+            "repeat": "", "exceptions": [],
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        checks.append((f"/api/calendar?from={occurrence}&to=2035-04-14", override["id"]))
+        with sqlite3.connect(self.database_path) as connection:
+            override_scope = connection.execute(
+                "SELECT household_id FROM calendar_occurrence_overrides WHERE override_item_id=?",
+                (override["id"],),
+            ).fetchone()
+        self.assertEqual(override_scope, (owner_auth["user"]["householdId"],))
 
         status, bill = write("/api/budget/bills", {
             "title": "Scope bill", "category": "Utilities", "amount": "42.10",
@@ -2456,14 +2482,34 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(foreign_photo_preferences,
                          {"intervalSeconds": 10, "playbackOrder": "sequential", "version": 0})
 
+        recorded_scopes = {}
+        record_ids = tuple({record_id for _, record_id in checks})
+        placeholders = ",".join("?" for _ in record_ids)
+        with sqlite3.connect(self.database_path) as connection:
+            tables = [name for (name,) in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            for table in tables:
+                columns = {column[1] for column in connection.execute(f'PRAGMA table_info("{table}")')}
+                if not {"id", "household_id"}.issubset(columns):
+                    continue
+                rows = connection.execute(
+                    f'SELECT id,household_id FROM "{table}" WHERE id IN ({placeholders})',
+                    record_ids,
+                )
+                for record_id, household_id in rows:
+                    recorded_scopes.setdefault(record_id, []).append(household_id)
+
         for path, record_id in checks:
             with self.subTest(path=path, record_id=record_id):
                 owner_status, owner_payload = self.request(owner, path)
-                foreign_status, foreign_payload = self.request(foreign, path)
+                foreign_path = "/api/shopping" if path.startswith("/api/shopping?list=") else path
+                foreign_status, foreign_payload = self.request(foreign, foreign_path)
                 self.assertEqual(owner_status, 200)
                 self.assertEqual(foreign_status, 200)
                 self.assertIn(record_id, json.dumps(owner_payload, sort_keys=True))
                 self.assertNotIn(record_id, json.dumps(foreign_payload, sort_keys=True))
+                self.assertTrue(recorded_scopes.get(record_id), "created record must be persisted in a tenant table")
+                self.assertEqual(set(recorded_scopes[record_id]), {owner_auth["user"]["householdId"]})
 
     def test_announcements_expire_and_acknowledge_per_member(self):
         owner, child = self.client(), self.client()
