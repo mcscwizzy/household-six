@@ -2972,7 +2972,7 @@ class RuntimeTest(unittest.TestCase):
         }, method="PUT")
         self.assertEqual((status, changed["version"]), (200, 2))
 
-    def test_document_upload_visibility_preview_download_and_attachment_routes(self):
+    def test_document_record_and_file_access_are_household_and_role_scoped(self):
         owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
         foreign_auth = self.setup_foreign_owner(foreign)
@@ -3019,6 +3019,17 @@ class RuntimeTest(unittest.TestCase):
                          (201, "school.png", [{"type": "event", "targetId": event["id"], "targetTitle": "School visit"}]))
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/download")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/preview")[0], 404)
+        for method, fields in (
+            ("PUT", {"title": "Foreign edit", "description": "", "category": "school", "accessScope": "household"}),
+            ("DELETE", {}),
+        ):
+            status, _ = self.request(foreign, f"/api/documents/{family['id']}", {
+                **fields, "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            }, method=method)
+            self.assertEqual(status, 404, f"foreign document {method} was not hidden")
+            owner_record = next(doc for doc in self.request(owner, "/api/documents")[1]["documents"]
+                                if doc["id"] == family["id"])
+            self.assertEqual((owner_record["title"], owner_record["version"]), ("School letter", 1))
         pdf_status, school_pdf = upload(owner, owner_auth, title="School PDF", scope="household",
                                         name="school-record.pdf", content=pdf, content_type="application/pdf")
         self.assertEqual(pdf_status, 201)
@@ -3079,10 +3090,10 @@ class RuntimeTest(unittest.TestCase):
                      content=b"not a PNG", content_type="image/png")
         self.assertEqual(bad[0], 422)
 
-    def test_photo_upload_album_visibility_display_approval_and_slideshow_settings(self):
+    def test_photo_record_and_file_access_are_household_and_role_scoped(self):
         owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
-        self.setup_foreign_owner(foreign)
+        foreign_auth = self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         for name, role in (("child", "child"), ("display", "display")):
             self.assertEqual(self.request(owner, "/api/members", {
@@ -3124,6 +3135,20 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(foreign, "/api/photos/display")[1]["photos"], [])
         self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/image")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/thumbnail")[0], 404)
+        for method, fields in (
+            ("PUT", {"album": "Foreign edit", "caption": "", "accessScope": "household",
+                     "displayAllowed": True, "favorite": False}),
+            ("DELETE", {}),
+        ):
+            status, _ = self.request(foreign, f"/api/photos/{family['id']}", {
+                **fields, "csrf": foreign_auth["csrf"],
+                "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            }, method=method)
+            self.assertEqual(status, 404, f"foreign photo {method} was not hidden")
+            owner_record = next(photo for photo in self.request(owner, "/api/photos")[1]["photos"]
+                                if photo["id"] == family["id"])
+            self.assertEqual((owner_record["album"], owner_record["caption"], owner_record["version"]),
+                             ("Family", "Park day", 1))
         self.assertEqual(self.request(display, "/api/photos")[0], 403)
         self.assertEqual([photo["id"] for photo in self.request(display, "/api/photos/display")[1]["photos"]], [family["id"]])
         self.assertEqual(self.request(child, f"/api/photos/{private['id']}/image")[0], 404)
