@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added a live two-household calendar-event deletion check. A foreign event update and delete both return 404, and the owner's event retains its title/version. The full local suite passed 447 tests (396 passed, 51 skipped); push #330 and PR #331 passed all five jobs. See the [README](README.md) for artifacts and the remaining audit limits.
+
+- Added live cross-household inventory-object coverage. Another household's direct inventory edit and archive requests return 404, and the owner still sees the original item. On test head `92af3f072e3c137511c43eb60ecd2f040419b26c`, the local suite passed 447 tests (396 passed, 51 skipped), the focused live HTTP regression passed, and all five push/PR CI jobs passed; artifacts and details are in the [README](README.md).
+
 - Added two-household live HTTP coverage for shopping item edit, delete and completion routes. Foreign operations return 404 and leave the owner record unchanged. Push run #324 and PR run #325 passed all five jobs; see the [README](README.md) for test counts and screenshots.
 
 - Added live HTTP regression coverage for forged `householdId` and `household_id` values in document and photo upload metadata. Both upload routes reject the metadata before creating records. Full local and push/PR CI results are recorded in the [README](README.md).

@@ -2,6 +2,10 @@
 
 ## Current continuation candidate
 
+December 4 calendar-isolation follow-up: commit `9874781c7c5bddf7d2393f9057a37fb9a9ccf839` adds a live cross-household event-delete check, preserving the owner's event after foreign update and delete attempts. The full local suite passed 447 tests (396 passed, 51 skipped), and push #330/PR #331 passed all five jobs. See the README for artifacts and the current acceptance limits.
+
+December 4 inventory-isolation follow-up: commit `92af3f072e3c137511c43eb60ecd2f040419b26c` adds direct cross-household inventory edit and archive checks with owner-state preservation. Local full-suite and focused HTTP checks passed; push run #328 and PR run #329 passed all five jobs. See the [README](README.md) for artifact links and current test counts. The broader query/object-isolation audit remains open.
+
 December 4 shopping-isolation follow-up: commit `57378b23d3a645b4e68493f7be60268a82b7f11d` adds a live cross-household check for direct shopping-item mutation routes. Local and CI suites pass; the broad runtime query/object-isolation audit remains incomplete. See the [README](README.md) for the evidence.
 
 December 4 test-head follow-up: commit `9df55afd1a06d6f53e2de8d3f2052a9ad2ad3137` adds document/photo upload scope regressions. Local and push/PR CI passed; see the [README](README.md) for test counts, browser artifacts and audit limits. This does not change the release candidate's outstanding physical, provider or broad isolation acceptance requirements.
