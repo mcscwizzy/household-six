@@ -54,6 +54,7 @@ class McpHttpTransportTest(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self.engine.dispose()
+        self.directory.cleanup()
 
     async def test_streamable_http_requires_bearer_and_rejects_untrusted_origin(self):
         import httpx2 as httpx
@@ -96,6 +97,12 @@ class McpHttpTransportTest(unittest.IsolatedAsyncioTestCase):
         shopping_tool = server._tool_manager.get_tool("household_shopping")
         with self.assertRaises(ToolError):
             shopping_tool.fn(ctx=context)
+        shopping_lists_tool = server._tool_manager.get_tool("household_shopping_lists")
+        with self.assertRaises(ToolError):
+            shopping_lists_tool.fn(ctx=context)
+        _, shopping_token = private_mcp.issue(self.engine, "owner", {"shopping"})
+        context.headers = {"authorization": f"Bearer {shopping_token}"}
+        self.assertEqual(shopping_lists_tool.fn(ctx=context)["lists"][0]["name"], "Groceries")
 
     async def test_revoked_token_is_rejected_on_subsequent_http_request(self):
         import httpx2 as httpx

@@ -1,4 +1,5 @@
 """Optional integration test for the real MCP stdio protocol and scoped grants."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -75,6 +76,41 @@ class McpProposalServiceTest(unittest.TestCase):
         data = private_mcp.read_section(self.engine, token, "meals")
 
         self.assertEqual(set(data), {"weekStart", "weekEnd", "date", "meals"})
+
+    def test_shopping_lists_reader_returns_every_household_list_and_scopes_items(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"shopping"})
+        list_status, custom_list, _ = shopping.write(self.engine, self.owner, "shopping.list.create", None, {
+            "mutationId": str(uuid.uuid4()), "name": "Hardware store",
+        })
+        self.assertEqual(list_status, 201)
+        shopping.write(self.engine, self.owner, "shopping.item.create", "default", {
+            "mutationId": str(uuid.uuid4()), "title": "Apples", "quantity": "3", "category": "Produce",
+        })
+        shopping.write(self.engine, self.owner, "shopping.item.create", custom_list["id"], {
+            "mutationId": str(uuid.uuid4()), "title": "Light bulbs", "quantity": "2", "category": "",
+        })
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO items
+                (id,household_id,kind,title,shopping_list_id,created_by)
+                VALUES('private-item','foreign','shopping','Private item',NULL,'outsider')""")
+
+        result = private_mcp.read_shopping_lists(self.engine, token)
+
+        self.assertEqual([entry["name"] for entry in result["lists"]], ["Groceries", "Hardware store"])
+        self.assertEqual([item["title"] for item in result["lists"][0]["items"]], ["Apples"])
+        self.assertEqual([item["title"] for item in result["lists"][1]["items"]], ["Light bulbs"])
+        with self.assertRaises(private_mcp.DomainError):
+            private_mcp.read_shopping_lists(self.engine, private_mcp.issue(self.engine, "owner", {"calendar"})[1])
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp"), "requires the optional MCP SDK")
+    def test_stdio_server_registers_all_lists_tool_only_for_shopping_scope(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"shopping"})
+        server = private_mcp.create_server(self.engine, token)
+
+        tool = server._tool_manager.get_tool("household_shopping_lists")
+        result = tool.fn()
+
+        self.assertEqual([entry["name"] for entry in result["lists"]], ["Groceries"])
 
     def test_meal_proposal_stays_pending_until_adult_confirmation(self):
         _, token = private_mcp.issue(self.engine, "owner", {"meals"}, {"meal"})
@@ -173,11 +209,15 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
 
             async with Client(settings(raw)) as client:
                 actual = {tool.name for tool in (await client.list_tools()).tools}
-                self.assertEqual(actual, {"household_shopping", "household_summary"})
+                self.assertEqual(actual, {"household_shopping", "household_shopping_lists", "household_summary"})
                 response = await client.call_tool("household_shopping")
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
                 self.assertEqual(data["items"], [])
+                response = await client.call_tool("household_shopping_lists")
+                self.assertFalse(response.is_error, response.content)
+                data = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual([entry["name"] for entry in data["lists"]], ["Groceries"])
                 response = await client.call_tool("household_summary")
                 self.assertFalse(response.is_error, response.content)
                 summary = response.structured_content or json.loads(response.content[0].text)
@@ -188,7 +228,8 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
 
             async with Client(settings(with_proposals)) as client:
                 actual = {tool.name for tool in (await client.list_tools()).tools}
-                self.assertEqual(actual, {"household_shopping", "household_summary", "propose_grocery"})
+                self.assertEqual(actual, {"household_shopping", "household_shopping_lists", "household_summary",
+                                          "propose_grocery"})
                 response = await client.call_tool("propose_grocery", {"title": "Pears", "quantity": "4"})
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)

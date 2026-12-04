@@ -264,6 +264,13 @@ def read_section(engine, raw, section):
     raise DomainError(403, "This MCP credential does not allow that action.")
 
 
+def read_shopping_lists(engine, raw):
+    with engine.begin() as connection:
+        actor = grant(connection, raw, "shopping")
+        audit(connection, actor, "mcp.read.shopping_lists", actor["grant_id"])
+    return shopping.load_all(engine, actor)
+
+
 def scoped_summary(engine, raw):
     with engine.begin() as connection:
         actor = grant(connection, raw)
@@ -323,6 +330,17 @@ def create_server(engine, raw):
             return reader
 
         server.tool(name=f"household_{topic}")(make_reader(topic))
+
+    if "shopping" in actor["authorized"]:
+        @server.tool(name="household_shopping_lists")
+        def household_shopping_lists_tool() -> dict:
+            """Read all household shopping lists and their active items."""
+            try:
+                return read_shopping_lists(engine, raw)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household shopping lists could not be read.") from None
 
     if actor["authorized"] & READ_SCOPES:
         @server.tool(name="household_summary")
@@ -453,6 +471,16 @@ def create_http_server(engine):
             return reader
 
         server.tool(name=f"household_{topic}")(make_reader(topic))
+
+    @server.tool(name="household_shopping_lists")
+    def household_shopping_lists_tool(ctx: Context) -> dict:
+        """Read all household shopping lists and their active items."""
+        try:
+            return read_shopping_lists(engine, request_token(ctx))
+        except DomainError as error:
+            raise ToolError(str(error)) from None
+        except Exception:
+            raise ToolError("The household shopping lists could not be read.") from None
 
     if read_scopes:
         @server.tool(name="household_summary")

@@ -21,7 +21,7 @@ MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp revoke <adult-usernam
 
 Configure a compatible local MCP client to launch `python -m app.private_mcp serve` with `MCP_ENABLED=true`, the same `DATA_DIR`, and the issued `MCP_TOKEN` in the client's secret configuration. stdio tools are limited to the granted read scopes and proposal flags.
 
-Calendar returns events for the next 31 days and calendar metadata; chores returns schedules and history; shopping returns the default grocery list; meals returns this week's planned meals; recipes returns the recipe library; maintenance returns schedules, history and inert templates; vehicles returns profiles and service records; inventory returns stock and history. Meal scope does not include the recipe library or shopping lists.
+Calendar returns events for the next 31 days and calendar metadata; chores returns schedules and history; `household_shopping` returns the default grocery list, while `household_shopping_lists` returns each household list with its active items; meals returns this week's planned meals; recipes returns the recipe library; maintenance returns schedules, history and inert templates; vehicles returns profiles and service records; inventory returns stock and history. Both shopping tools require the `shopping` read scope. Meal scope does not include the recipe library or shopping lists.
 
 ## Compatible local clients
 
