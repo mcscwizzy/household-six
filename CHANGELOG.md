@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Household-isolation verification
+
+- A live two-household regression now creates a 725-cent allowance credit and confirms the foreign household sees only its own wallet and no ledger entries, while the original household retains the exact transaction. The focused live test and full local suite passed on test head `4feb5f9` (468 tests: 415 passed, 53 skipped; 231.455 seconds). All 12 JavaScript view tests, `compileall` and `git diff --check` passed.
+- Push run [#378](https://github.com/mcscwizzy/household-six/actions/runs/47358944903) and PR run [#379](https://github.com/mcscwizzy/household-six/actions/runs/47358956535) passed all five jobs on `4feb5f9`, including live Python authorization tests, Compose restart/persistence, Chromium/WebKit, dependency audits and both CodeQL jobs. Browser artifacts: [push 15854152241](https://github.com/mcscwizzy/household-six/actions/runs/47358944903/artifacts/15854152241) and [PR 15854720087](https://github.com/mcscwizzy/household-six/actions/runs/47358956535/artifacts/15854720087).
+
 ### Calendar synchronization
 
 - Migration 050 adds opt-in bidirectional CalDAV mode with a household-scoped durable outbox, conditional writes, bounded retries, restart recovery, remote conflict detection and adult conflict resolution. Existing subscriptions remain read-only by default; writes require both CalDAV enable flags and a single writable source per calendar. Migration preservation/default-read-only tests and synthetic transport/service/UI regressions pass. No real provider account has been tested.
