@@ -75,4 +75,4 @@
 - [x] Update calendar requirements to describe current opt-in bidirectional CalDAV, iCloud via CalDAV app-specific password (without iCloud OAuth), and the maintenance due-date overlay.
 - [x] Record that maintenance entries are derived/read-only, source reminders remain separate, and vehicles are not included by this feature.
 - [x] Run the live-enabled unittest suite, `compileall`, `npm run test:views`, `git diff --check` and `docker-compose config -q`; Chromium/WebKit E2E also passed.
-- [ ] Commit the documentation and test evidence, then push the authorized continuation branch and wait for its CI results.
+- [x] Commit implementation and documentation, push the authorized continuation branch, and verify successful push/PR CI (#430/#431; 475 tests each, 64 browser screenshots each). The follow-up WebKit retry-queue wait fix is committed as `dfbe265` and passes locally and in both CI browser jobs.
