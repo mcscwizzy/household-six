@@ -147,6 +147,17 @@ class McpProposalServiceTest(unittest.TestCase):
         self.assertEqual(proposal["status"], "awaiting_confirmation")
         self.assertEqual(shopping.load(self.engine, self.owner, "default")["items"], [])
 
+    @unittest.skipUnless(importlib.util.find_spec("mcp"), "requires the optional MCP SDK")
+    def test_stdio_server_registers_confirmation_only_maintenance_proposal(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"maintenance"}, {"maintenance"})
+        server = private_mcp.create_server(self.engine, token)
+
+        tool = server._tool_manager.get_tool("propose_maintenance")
+        result = tool.fn(title="Check smoke alarms", due_on="2035-04-05", category="safety")
+
+        self.assertEqual(result["status"], "awaiting_confirmation")
+        self.assertEqual(property_care.load(self.engine, self.owner)["schedules"], [])
+
     def test_meal_proposal_stays_pending_until_adult_confirmation(self):
         _, token = private_mcp.issue(self.engine, "owner", {"meals"}, {"meal"})
 
@@ -187,6 +198,37 @@ class McpProposalServiceTest(unittest.TestCase):
         self.assertEqual(inventory.load(self.engine, self.owner, "")["items"], [])
         self.confirm(proposal["proposal"])
         self.assertEqual([item["title"] for item in inventory.load(self.engine, self.owner, "")["items"]], ["Rice"])
+
+    def test_maintenance_proposal_stays_pending_until_adult_confirmation(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"maintenance"}, {"maintenance"})
+
+        proposal = private_mcp.proposed_maintenance(
+            self.engine, token, "Replace HVAC filter", "2035-04-05", category="hvac",
+            frequency="quarterly", assigned_to="Kid", estimated_cost_cents=1800,
+        )
+
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(property_care.load(self.engine, self.owner)["schedules"], [])
+        self.confirm(proposal["proposal"])
+        schedules = property_care.load(self.engine, self.owner)["schedules"]
+        self.assertEqual((schedules[0]["title"], schedules[0]["frequency"], schedules[0]["assignedTo"]),
+                         ("Replace HVAC filter", "quarterly", "kid"))
+
+    def test_maintenance_proposal_requires_capability_and_household_member_assignment(self):
+        _, read_only_token = private_mcp.issue(self.engine, "owner", {"maintenance"})
+        _, proposal_token = private_mcp.issue(self.engine, "owner", {"maintenance"}, {"maintenance"})
+
+        with self.assertRaises(private_mcp.DomainError):
+            private_mcp.proposed_maintenance(self.engine, read_only_token, "Filter", "2035-04-05")
+        for changes in ({"due_on": "2035-02-30"}, {"assigned_to": "Outsider"},
+                        {"frequency": "whenever"}, {"estimated_cost_cents": True}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(private_mcp.DomainError):
+                    due_on = changes.pop("due_on", "2035-04-05")
+                    private_mcp.proposed_maintenance(
+                        self.engine, proposal_token, "Filter", due_on, **changes,
+                    )
+        self.assertEqual(assistant.list_jobs(self.engine, self.owner)["jobs"], [])
 
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_MCP_LIVE") == "1", "requires the optional MCP SDK")

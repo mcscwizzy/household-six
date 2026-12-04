@@ -67,12 +67,13 @@ To allow proposals, issue only the scopes needed and add the matching flags:
 
 ```sh
 MCP_ENABLED=true DATA_DIR=./data python -m app.private_mcp issue <adult-username> \
-  --scopes calendar,chores,shopping,meals,recipes,inventory \
+  --scopes calendar,chores,shopping,meals,recipes,inventory,maintenance \
   --allow-calendar-proposals --allow-chore-proposals --allow-grocery-proposals \
-  --allow-meal-proposals --allow-recipe-proposals --allow-inventory-proposals
+  --allow-meal-proposals --allow-recipe-proposals --allow-inventory-proposals \
+  --allow-maintenance-proposals
 ```
 
-Flags expose `propose_event`, `propose_chore`, `propose_grocery`, `propose_groceries`, `propose_meal`, `propose_recipe` and `propose_inventory`. `propose_grocery` keeps the single-item call; `propose_groceries` accepts a JSON array of 1–10 items for one editable review. Event calendars and recipe links must belong to the credential's household; chore assignees resolve to one active member by exact display name. Recipe tools accept JSON ingredient and tag arrays; unknown ingredient amounts can stay blank. Inventory proposals validate pantry, refrigerator or freezer location, decimal stock, thresholds and optional expiry dates. Meal proposals validate date, slot and an optional household recipe. Every write creates a one-day, versioned Six proposal. Adults can edit supported fields and must confirm the current proposal in **More → Six** before any household record changes. Proposal actions still require application-level adult authorization when confirmed, including when local inference is disabled.
+Flags expose `propose_event`, `propose_chore`, `propose_grocery`, `propose_groceries`, `propose_meal`, `propose_recipe`, `propose_inventory` and `propose_maintenance`. `propose_grocery` keeps the single-item call; `propose_groceries` accepts a JSON array of 1–10 items for one editable review. Event calendars and recipe links must belong to the credential's household; chore and maintenance assignees resolve to one active member by exact display name. Recipe tools accept JSON ingredient and tag arrays; unknown ingredient amounts can stay blank. Inventory proposals validate pantry, refrigerator or freezer location, decimal stock, thresholds and optional expiry dates. Meal proposals validate date, slot and an optional household recipe. Maintenance proposals validate the due date, supported recurrence, category, season, optional assigned member, and exact-cent estimated cost with the maintenance service. Every write creates a one-day, versioned Six proposal. Adults can edit supported fields and must confirm the current proposal in **More → Six** before any household record changes. Proposal actions still require application-level adult authorization when confirmed, including when local inference is disabled.
 
 ## Client and network limits
 

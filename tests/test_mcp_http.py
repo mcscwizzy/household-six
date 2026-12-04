@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from app import database, mcp_rate_limits, private_mcp, shopping
+from app import assistant, database, mcp_rate_limits, private_mcp, property_care, shopping
 from app.mutations import statement
 
 
@@ -111,6 +111,29 @@ class McpHttpTransportTest(unittest.IsolatedAsyncioTestCase):
         proposal = groceries_tool.fn(items_json='[{"title":"Apples"},{"title":"Oats"}]', ctx=context)
         self.assertEqual(proposal["status"], "awaiting_confirmation")
         self.assertEqual(shopping.load(self.engine, {"household_id": "home"}, "default")["items"], [])
+
+    def test_http_maintenance_proposal_requires_capability_and_explicit_confirmation(self):
+        from types import SimpleNamespace
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        actor = {"id": "owner", "household_id": "home", "role": "owner", "timezone": "America/Chicago"}
+        server = private_mcp.create_http_server(self.engine)
+        tool = server._tool_manager.get_tool("propose_maintenance")
+        _, read_only = private_mcp.issue(self.engine, "owner", {"maintenance"})
+        context = SimpleNamespace(headers={"authorization": f"Bearer {read_only}"})
+        with self.assertRaises(ToolError):
+            tool.fn(title="Replace filter", due_on="2035-04-05", ctx=context)
+
+        _, proposal_token = private_mcp.issue(self.engine, "owner", {"maintenance"}, {"maintenance"})
+        context.headers = {"authorization": f"Bearer {proposal_token}"}
+        proposal = tool.fn(title="Replace filter", due_on="2035-04-05", category="hvac", ctx=context)
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(property_care.load(self.engine, actor)["schedules"], [])
+
+        assistant.write(self.engine, actor, "six.decision", proposal["proposal"], {
+            "mutationId": "00000000-0000-4000-8000-000000000001", "expectedVersion": 1, "confirm": True,
+        })
+        self.assertEqual(property_care.load(self.engine, actor)["schedules"][0]["title"], "Replace filter")
 
     async def test_revoked_token_is_rejected_on_subsequent_http_request(self):
         import httpx2 as httpx

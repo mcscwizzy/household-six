@@ -17,7 +17,7 @@ READ_SCOPES = {"calendar", "chores", "shopping", "meals", "rewards", "recipes", 
                "maintenance", "vehicles"}
 PROPOSAL_SCOPES = {
     "grocery": "shopping", "calendar": "calendar", "chore": "chores",
-    "meal": "meals", "recipe": "recipes", "inventory": "inventory",
+    "meal": "meals", "recipe": "recipes", "inventory": "inventory", "maintenance": "maintenance",
 }
 
 
@@ -259,6 +259,47 @@ def proposed_inventory(engine, raw, title, location, stock, *, unit="", threshol
     return _submit_proposal(engine, raw, "inventory", "propose_inventory", data)
 
 
+def proposed_maintenance(engine, raw, title, due_on, *, category="general", asset_title="", location="",
+                         instructions="", asset_notes="", frequency="once", interval_count=1, season="",
+                         assigned_to="", estimated_cost_cents=0):
+    title = clean(title, 120, required=True)
+    assigned_name = clean(assigned_to, 120)
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        actor = grant(connection, raw, "propose_maintenance")
+        assigned_id = ""
+        if assigned_name:
+            matches = list(statement(connection, """SELECT id FROM users WHERE household_id=:h
+                AND disabled_at IS NULL AND role<>'display' AND display_name=:name COLLATE NOCASE
+                ORDER BY id LIMIT 2""", h=actor["household_id"], name=assigned_name).mappings())
+            if len(matches) != 1:
+                raise DomainError(422, "Choose one active member of this household by display name.")
+            assigned_id = matches[0]["id"]
+        data = property_care.validate_maintenance_proposal(connection, actor, {
+            "title": title,
+            "category": category,
+            "assetTitle": asset_title or title,
+            "location": location,
+            "instructions": instructions,
+            "assetNotes": asset_notes,
+            "frequency": frequency,
+            "intervalCount": interval_count,
+            "dueOn": due_on,
+            "season": season,
+            "assignedTo": assigned_id,
+            "estimatedCostCents": estimated_cost_cents,
+        })
+        assistant.admit(connection, actor["household_id"], False)
+        proposal_id = str(uuid.uuid4())
+        statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,result,expires_at)
+            VALUES(:id,:h,:actor,'maintenance','proposal',:result,datetime('now','+1 day'))""",
+                  id=proposal_id, h=actor["household_id"], actor=actor["id"],
+                  result=json.dumps({"kind": "maintenance", "data": data}))
+        audit(connection, actor, "mcp.proposal.create", proposal_id)
+        connection.commit()
+    return {"status": "awaiting_confirmation", "proposal": proposal_id}
+
+
 def read_section(engine, raw, section):
     with engine.begin() as connection:
         actor = grant(connection, raw, section)
@@ -479,6 +520,25 @@ def create_server(engine, raw):
             except Exception:
                 raise ToolError("The household proposal could not be submitted.") from None
 
+    if "propose_maintenance" in actor["authorized"]:
+        @server.tool(name="propose_maintenance")
+        def propose_maintenance_tool(title: str, due_on: str, category: str = "general", asset_title: str = "",
+                                     location: str = "", instructions: str = "", asset_notes: str = "",
+                                     frequency: str = "once", interval_count: int = 1, season: str = "",
+                                     assigned_to: str = "", estimated_cost_cents: int = 0) -> dict:
+            """Submit a household maintenance schedule for an adult to review in Six."""
+            try:
+                return proposed_maintenance(
+                    engine, raw, title, due_on, category=category, asset_title=asset_title, location=location,
+                    instructions=instructions, asset_notes=asset_notes, frequency=frequency,
+                    interval_count=interval_count, season=season, assigned_to=assigned_to,
+                    estimated_cost_cents=estimated_cost_cents,
+                )
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
     return server
 
 
@@ -634,6 +694,26 @@ def create_http_server(engine):
             except Exception:
                 raise ToolError("The household proposal could not be submitted.") from None
 
+    if "propose_maintenance" in proposal_scopes:
+        @server.tool(name="propose_maintenance")
+        def propose_maintenance_tool(title: str, due_on: str, category: str = "general", asset_title: str = "",
+                                     location: str = "", instructions: str = "", asset_notes: str = "",
+                                     frequency: str = "once", interval_count: int = 1, season: str = "",
+                                     assigned_to: str = "", estimated_cost_cents: int = 0,
+                                     ctx: Context = None) -> dict:
+            """Submit a household maintenance schedule for an adult to review in Six."""
+            try:
+                return proposed_maintenance(
+                    engine, request_token(ctx), title, due_on, category=category, asset_title=asset_title,
+                    location=location, instructions=instructions, asset_notes=asset_notes,
+                    frequency=frequency, interval_count=interval_count, season=season,
+                    assigned_to=assigned_to, estimated_cost_cents=estimated_cost_cents,
+                )
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
     return server
 
 
@@ -744,6 +824,7 @@ def main():
     add.add_argument("--allow-meal-proposals", action="store_true")
     add.add_argument("--allow-recipe-proposals", action="store_true")
     add.add_argument("--allow-inventory-proposals", action="store_true")
+    add.add_argument("--allow-maintenance-proposals", action="store_true")
     add.add_argument("--days", type=int, default=30)
     remove = sub.add_parser("revoke")
     remove.add_argument("username")
@@ -761,6 +842,7 @@ def main():
                 ("grocery", args.allow_grocery_proposals), ("calendar", args.allow_calendar_proposals),
                 ("chore", args.allow_chore_proposals), ("meal", args.allow_meal_proposals),
                 ("recipe", args.allow_recipe_proposals), ("inventory", args.allow_inventory_proposals),
+                ("maintenance", args.allow_maintenance_proposals),
             ) if enabled}
             grant_id, raw = issue(engine, args.username, set(args.scopes.split(",")), proposals, args.days)
             print(f"Credential ID {grant_id}")
