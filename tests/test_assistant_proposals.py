@@ -99,6 +99,29 @@ class AssistantProposalEditTest(unittest.TestCase):
         self.assertEqual(saved["state"], "applied")
         self.assertEqual(recipes[0]["ingredients"][0]["quantity"], "")
 
+    def test_editing_image_recipe_proposal_preserves_private_image_provenance(self):
+        proposal_id = str(uuid.uuid4())
+        original = {"kind": "recipe", "data": {
+            "title": "Oat bowl", "details": "", "servings": 2, "instructions": "Stir.",
+            "ingredients": [{"name": "Oats", "quantity": "1", "unit": "cup", "category": ""}],
+        }, "_householdSixImagePresent": True}
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,result,expires_at)
+                VALUES(:id,'home','owner','recipe','proposal',:result,datetime('now','+1 day'))""",
+                      id=proposal_id, result=json.dumps(original))
+
+        edited = {"kind": "recipe", "data": {**original["data"], "title": "Edited oat bowl"}}
+        _, pending, _ = assistant.write(self.engine, self.owner, "six.proposal.update", proposal_id,
+                                        self.mutation(expectedVersion=1, proposal=edited))
+
+        self.assertTrue(pending["hasImage"])
+        self.assertNotIn("_householdSixImagePresent", json.dumps(pending))
+        with self.engine.connect() as connection:
+            stored = json.loads(connection.exec_driver_sql(
+                "SELECT result FROM assistant_jobs WHERE id=?", (proposal_id,)).scalar_one())
+        self.assertTrue(stored["_householdSixImagePresent"])
+
     def test_recipe_import_parses_labeled_pasted_recipe_card(self):
         source = """Title: Overnight oats
 Servings: 2

@@ -1276,6 +1276,8 @@ def write(database, user, operation, target, data):
             proposal = data.get("proposal")
             edited = validate_proposal_edit(connection, user, current["result"], proposal)
             result = {**current["result"], "data": edited}
+            if current["hasImage"]:
+                result["_householdSixImagePresent"] = True
             statement(connection, """UPDATE assistant_jobs SET result=:result,version=version+1
                 WHERE household_id=:h AND actor_id=:actor AND id=:id AND state='proposal' AND version=:version""",
                       result=json.dumps(result), h=household, actor=actor, id=entity, version=current["version"])
