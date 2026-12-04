@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import unittest
 from urllib.parse import parse_qs, urlsplit
 import tempfile
@@ -437,7 +438,12 @@ class CalendarProviderMigrationTest(unittest.TestCase):
                 with engine.connect() as connection:
                     stored = connection.exec_driver_sql(
                         "SELECT state_hash,verifier_ciphertext FROM calendar_oauth_states").mappings().one()
-                self.assertEqual(stored["state_hash"], hashlib.sha256(state.encode("ascii")).hexdigest())
+                lookup_key = bytes.fromhex("62" * 32)
+                state_key = hmac.new(
+                    lookup_key, b"household-six:calendar-oauth-state-lookup:v1", hashlib.sha256).digest()
+                expected_state_hash = hmac.new(
+                    state_key, state.encode("ascii"), hashlib.sha256).hexdigest()
+                self.assertEqual(stored["state_hash"], expected_state_hash)
                 self.assertNotIn(state.encode(), stored["state_hash"].encode())
                 self.assertNotIn(verifier.encode(), stored["verifier_ciphertext"])
                 self.assertIsNone(consume_state(

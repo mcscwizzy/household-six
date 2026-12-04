@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 import base64
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -573,6 +574,14 @@ def _state_aad(state_hash, household_id, provider):
     return f"household-six:calendar-oauth-state:v1:{household_id}:{provider}:{state_hash}".encode()
 
 
+def _oauth_state_lookup_hash(state):
+    # OAuth state is already high-entropy, but a keyed, domain-separated digest
+    # prevents a database-only reader from checking candidate state values.
+    state_key = hmac.new(
+        _provider_key(), b"household-six:calendar-oauth-state-lookup:v1", hashlib.sha256).digest()
+    return hmac.new(state_key, state.encode("ascii"), hashlib.sha256).hexdigest()
+
+
 def _moment_iso(moment):
     if moment is None:
         moment = datetime.now(timezone.utc)
@@ -589,8 +598,8 @@ def create_oauth_state(database, user, session_id_hash, provider, *, now=None):
     moment = _moment_iso(now)
     instant = datetime.fromisoformat(moment)
     state = secrets.token_urlsafe(32)
-    # Keep only a lookup digest of the 256-bit, one-use OAuth state in SQLite.
-    state_hash = hashlib.sha256(state.encode("ascii")).hexdigest()
+    # Keep only a keyed lookup digest of the 256-bit, one-use OAuth state in SQLite.
+    state_hash = _oauth_state_lookup_hash(state)
     verifier = secrets.token_urlsafe(32)
     verifier_ciphertext = _encrypt_secret(
         verifier.encode("ascii"), _state_aad(state_hash, user["household_id"], provider))
@@ -622,8 +631,11 @@ def consume_oauth_state(database, state, provider, user, session_id_hash, *, now
             or provider not in {"google", "microsoft"}):
         return None
     now_iso = _moment_iso(now)
-    # Recompute the lookup digest for the session-bound, one-use state token.
-    state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
+    # Recompute the keyed lookup digest for the session-bound, one-use token.
+    try:
+        state_hash = _oauth_state_lookup_hash(state)
+    except DomainError:
+        return None
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         record = connection.exec_driver_sql("""SELECT verifier_ciphertext FROM calendar_oauth_states
