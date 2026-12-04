@@ -4,8 +4,8 @@
 
 ### SSE session revocation
 
-- Household SSE streams now revalidate the session before sending replay or change events, and every two seconds while idle. A live regression first reproduced that a logged-out stream still received the next family update; the fixed stream now closes. A second two-household test verifies that changes and durable revisions stay within their owning household.
-- The local Python suite passed 470 tests (415 passed, 55 skipped); both focused live-Uvicorn checks, 12 view tests, compileall, `git diff --check`, Compose configuration and Chromium/WebKit passed with 66 screenshots. Push #392 passed all five CI jobs (470 tests, 466 passed, 4 skipped), including Compose, browser E2E, audits and CodeQL; screenshots: [15860641609](https://github.com/mcscwizzy/household-six/actions/runs/47373161919/artifacts/15860641609). PR #393 has passed unit/static (470 tests, 4 skipped), Compose and CodeQL; the browser job is still installing Playwright.
+- Household SSE streams now revalidate the bound session before replay and every fanout/revision event, with a two-second idle recheck. A live regression first reproduced a logged-out stream receiving the next household event; the corrected stream closes.
+- Three live SSE regressions cover cross-household fanout/revision isolation and stream closure after logout or member disable. The new disabled-member case passed live Uvicorn 1/1 in 2.801 seconds. The standard local Python suite passed 471 tests (415 passed, 56 skipped) in 232.718 seconds; 12 view checks, compileall, git diff --check and Compose configuration passed. Push #396 passed all five jobs (471 tests, 467 passed, 4 skipped), including Compose restart/persistence, Chromium/WebKit, audits and both CodeQL jobs; screenshots: [15863654393](https://github.com/mcscwizzy/household-six/actions/runs/47380118888/artifacts/15863654393). PR #397 has four jobs green with its 471-test live suite, Compose and CodeQL; its browser job is still installing Playwright.
 
 ### Household isolation follow-up
 
