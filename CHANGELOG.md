@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Read-only maintenance calendar entries
+
+- Active maintenance schedules now appear as all-day entries on their due dates in the household's default Family calendar. Entries follow the selected date range and assigned-member filter, omit maintenance cost and private instructions/notes, and cannot be edited or deleted in Calendar. Schedule changes remain in Property Care; generated entries are not persisted as calendar events or included in ICS/provider sync. Dashboard-internal calendar reads are unchanged. Focused service, live HTTP, and calendar view regressions cover role access, household isolation, filtering, and data minimization.
+- Corrected calendar integration requirements and provider limitations for the current opt-in bidirectional CalDAV path and generic iCloud CalDAV setup; iCloud OAuth remains unavailable.
+
 ### CalDAV outbox recovery coverage
 
 - Added a regression that simulates a worker restart after a durable outbound CalDAV claim, confirms the lease prevents an early duplicate, then verifies recovery and ETag persistence. This is test coverage for existing behavior; application code and schema are unchanged. The full live-enabled suite passed 473 tests (469 passed, 4 skipped); push #422 and PR #423 passed all four jobs.
