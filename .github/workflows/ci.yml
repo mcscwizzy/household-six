@@ -33,8 +33,6 @@ jobs:
         with:
           languages: python
       - uses: github/codeql-action/analyze@v4
-        with:
-          category: /language:python
 
   compose-integration:
     runs-on: ubuntu-latest
