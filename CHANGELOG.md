@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Household isolation follow-up
+
+- Added live HTTP coverage for the authenticated inventory movement-history route. The test creates a stock movement and verifies that the owner can read it while a second household receives no entries. A temporary mutation removing the household predicate reproduced the leak; the restored query passed. The local 468-test suite passed (415 passed, 53 skipped); push #382 and PR #383 passed all five jobs, including live tests, Compose, Chromium/WebKit, audits and CodeQL. Screenshot artifacts: [push 15856267402](https://github.com/mcscwizzy/household-six/actions/runs/47363096340/artifacts/15856267402), [PR 15856430686](https://github.com/mcscwizzy/household-six/actions/runs/47363111687/artifacts/15856430686).
+
 ### Household-isolation verification
 
 - A live two-household regression now creates a 725-cent allowance credit and confirms the foreign household sees only its own wallet and no ledger entries, while the original household retains the exact transaction. The focused live test and full local suite passed on test head `4feb5f9` (468 tests: 415 passed, 53 skipped; 231.455 seconds). All 12 JavaScript view tests, `compileall` and `git diff --check` passed.
