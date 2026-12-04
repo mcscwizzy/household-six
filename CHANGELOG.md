@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a live two-household document-link regression: uploads linked to another household's event, maintenance schedule or vehicle return 404, and no document appears in the owner's list. The focused HTTP test and full live HTTP/MCP suite passed; the live suite ran 447 tests (443 passed, 4 skipped). Push #338 and PR #339 passed all five CI jobs, including Chromium/WebKit, Compose persistence, dependency audits and both CodeQL analyses.
+
 - Updated the current acceptance record after push #334 and PR #335 passed all CI jobs on application/test head `9874781c7c5bddf7d2393f9057a37fb9a9ccf839`; both ran 447 tests (443 passed, 4 skipped), and both browser jobs and Compose restart/persistence passed. Added the current artifacts and retained the earlier PR #333 timeout in the verification history. Corrected troubleshooting guidance that still described the requested modules as largely unimplemented.
 
 - Added a live two-household calendar-event deletion check. A foreign event update and delete both return 404, and the owner's event retains its title/version. The full local suite passed 447 tests (396 passed, 51 skipped); push #330 and PR #331 passed all five jobs. See the [README](README.md) for artifacts and the remaining audit limits.
