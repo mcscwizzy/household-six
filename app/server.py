@@ -363,6 +363,8 @@ class RequestContext:
             channel = EVENTS.subscribe(household_id)
             try:
                 yield "retry: 3000\n\n"
+                if not await run_in_threadpool(still_signed_in):
+                    return
                 current_revision = await run_in_threadpool(household_revision, household_id)
                 last_sent_revision = current_revision
                 if resume_header is not None and resume_revision != current_revision:
@@ -370,11 +372,14 @@ class RequestContext:
                     yield f"id: {current_revision}\nevent: household-change\ndata: {payload}\n\n"
                 heartbeat = time.monotonic() + 15
                 revision_check = time.monotonic() + 2
+                session_check = time.monotonic() + 2
                 while True:
                     now = time.monotonic()
-                    if now >= heartbeat:
+                    if now >= session_check:
                         if not await run_in_threadpool(still_signed_in):
                             return
+                        session_check = time.monotonic() + 2
+                    if now >= heartbeat:
                         yield ": heartbeat\n\n"
                         heartbeat = time.monotonic() + 15
                     try:
@@ -384,11 +389,15 @@ class RequestContext:
                         if time.monotonic() >= revision_check:
                             current_revision = await run_in_threadpool(household_revision, household_id)
                             if current_revision > last_sent_revision:
+                                if not await run_in_threadpool(still_signed_in):
+                                    return
                                 data = json.dumps({"kind": "sync", "revision": current_revision}, separators=(",", ":"))
                                 yield f"id: {current_revision}\nevent: household-change\ndata: {data}\n\n"
                                 last_sent_revision = current_revision
                             revision_check = time.monotonic() + 2
                         continue
+                    if not await run_in_threadpool(still_signed_in):
+                        return
                     current_revision = await run_in_threadpool(household_revision, household_id)
                     data = payload if current_revision > last_sent_revision else json.dumps(
                         {"kind": "sync", "revision": current_revision}, separators=(",", ":"))

@@ -571,6 +571,61 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(child, "/api/logout", {"csrf": login["csrf"]})[0], 204)
         self.assertEqual(self.request(child, "/api/items?kind=task")[0], 401)
 
+    def test_household_sse_fanout_and_revision_replay_are_isolated(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        owner_stream = owner.open(self.base + "/api/events", timeout=5)
+        self.addCleanup(owner_stream.close)
+        foreign_stream = foreign.open(self.base + "/api/events", timeout=2.5)
+        self.addCleanup(foreign_stream.close)
+        for stream in (owner_stream, foreign_stream):
+            self.assertEqual(stream.readline(), b"retry: 3000\n")
+            self.assertEqual(stream.readline(), b"\n")
+
+        status, event = self.request(owner, "/api/calendar", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Owner-only stream event", "start": "2035-04-06T15:00",
+            "end": "2035-04-06T16:00",
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(owner_stream.readline().startswith(b"id: "))
+        self.assertEqual(owner_stream.readline(), b"event: household-change\n")
+        owner_notice = json.loads(owner_stream.readline()[6:])
+        self.assertEqual((owner_notice["kind"], owner_notice["id"], owner_notice["action"]),
+                         ("event", event["id"], "calendar.create"))
+        self.assertEqual(owner_stream.readline(), b"\n")
+
+        self.assertNotEqual(foreign_auth["user"]["householdId"], owner_auth["user"]["householdId"])
+        # The foreign stream started before the owner write; it must not receive the
+        # owner fanout or observe the owner's durable revision as a reconnect event.
+        with self.assertRaises(socket.timeout):
+            foreign_stream.readline()
+
+    def test_open_sse_stream_closes_when_its_session_is_revoked(self):
+        owner, adult = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A separate synthetic password"
+        status, member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Adult", "username": "adult",
+            "role": "adult", "password": password,
+        })
+        self.assertEqual(status, 201)
+        adult_auth = self.request(adult, "/api/login", {"username": "adult", "password": password})[1]
+        stream = owner.open(self.base + "/api/events", timeout=4)
+        self.addCleanup(stream.close)
+        self.assertEqual(stream.readline(), b"retry: 3000\n")
+        self.assertEqual(stream.readline(), b"\n")
+
+        self.assertEqual(self.request(owner, "/api/logout", {"csrf": owner_auth["csrf"]})[0], 204)
+        status, _ = self.request(adult, "/api/calendar", {
+            "csrf": adult_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "After parent sign-out", "start": "2035-04-06T15:00",
+            "end": "2035-04-06T16:00",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(stream.readline(), b"", "revoked SSE sessions must close without another update")
+
     def test_shopping_workflow(self):
         owner, child = self.client(), self.client()
         password = "A disposable passphrase"
