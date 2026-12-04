@@ -1,8 +1,8 @@
 # AI evaluation
 
-Current schema-48 live evaluation and attachment checks were run on December 4, 2026 against the actual local Ollama `qwen3.5:0.8b` service. The feature/test code was `5fe466324ec9565822c2e1f6d5f911dd99b2ebf9`; the repository head was `98a778ba5fd5e0eb9d0286c57c0637059fbdcc27`. The meal-leftover change does not alter Six routing, prompts, model settings or proposal execution, but the evaluation was rerun on this code head. CI does not run live-model evaluation. The recorded scores apply only to these fixtures and synthetic attachment cases.
+Latest live evaluation evidence (December 4, 2026; prior schema-48 code): no new model evaluation was run for the schema-50 calendar change. The measurements below remain the latest actual local Ollama results, and do not apply as a fresh run on this candidate.
 
-## Current schema-48 live rerun — December 4, 2026
+## Latest measured schema-48 live rerun
 
 The checked-in 112-fixture evaluation ran against actual local Ollama `qwen3.5:0.8b`, with three fresh disposable household databases (50, 50 and 12 fixtures). The FastAPI instances used fresh temporary data directories and loopback-only HTTP ports. The existing Ollama container was limited to two CPU equivalents and 4 GiB memory; inference used one concurrent job, one loaded model, 4096-token context, disabled thinking and no cloud fallback. No proposal was confirmed or applied. The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-six-live-schema48-98a778b-{complete,part1,part2,part3}.json`.
 

@@ -1,6 +1,6 @@
 # Backup and restore
 
-Current schema-48 recovery evidence (December 4, 2026): the local Compose v1.29.2 app preserved a synthetic planned meal with `leftover=1` across restart. A backup restored into a separate empty named volume; SQLite integrity passed, Alembic reported `048_meal_leftovers`, and authenticated app checks verified the meal, one document, photo originals and thumbnail. This feature adds no backup-format change; the value resides in SQLite. The temporary data, archive, projects and volumes were removed. Physical NAS recovery has not been performed and GitHub Actions push #342 and PR #343 passed all five jobs; the full run links are in the [README](../README.md).
+Schema-50 local recovery evidence (December 4, 2026): the disposable Docker Compose v1.29.2 app migrated synthetic household data to revision 050, preserved authenticated planner records across restart, and created a backup that restored into a separate named volume. The restored app served authenticated household records, documents, photos and thumbnails. Temporary resources were removed. No physical Synology recovery was performed. See the [README](../README.md) for exact test counts and candidate status.
 
 For target-NAS recovery rehearsal, migration rollback and device sign-off, use the unchecked [physical household acceptance checklist](TESTING.md#physical-household-acceptance-checklist) together with the [Synology deployment guide](SYNOLOGY_DEPLOYMENT.md). The local restore evidence below does not substitute for that device test.
 
