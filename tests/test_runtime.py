@@ -1511,6 +1511,19 @@ class RuntimeTest(unittest.TestCase):
             "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "direction": "use",
             "amount": "1", "expectedVersion": 1,
         })[0], 404)
+        for method, fields in (
+            ("PUT", {"title": "Foreign overwrite", "details": "Changed", "location": "freezer",
+                     "quantity": "99", "unit": "cans", "threshold": "0", "expectedVersion": 1}),
+            ("DELETE", {"expectedVersion": 1}),
+        ):
+            status, _ = self.request(second, f"/api/inventory/{inventory['id']}", {
+                **fields, "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()),
+            }, method=method)
+            self.assertEqual(status, 404, f"foreign inventory {method} was not hidden")
+        owner_items = self.request(first, "/api/inventory")[1]["items"]
+        unchanged = next(item for item in owner_items if item["id"] == inventory["id"])
+        self.assertEqual((unchanged["title"], unchanged["quantity"], unchanged["location"], unchanged["version"]),
+                         ("Private pantry item", "2", "pantry", 1))
 
         maintenance_status, schedule = self.request(first, "/api/maintenance", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private HVAC filter",
