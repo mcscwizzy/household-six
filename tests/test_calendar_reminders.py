@@ -381,6 +381,50 @@ class CalendarEventRemindersTest(unittest.TestCase):
         self.assertEqual(tuple(job), ("conflict", "precondition_failed", '"server-v1"'))
         self.assertEqual(saved_title, "Local edit")
 
+    def test_restarted_caldav_worker_recovers_an_expired_durable_claim(self):
+        import importlib
+        from unittest.mock import patch
+
+        subscriptions = importlib.import_module("app.calendar_subscriptions")
+        calendar_id = self.enable_bidirectional_caldav()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=6)
+        local_start, local_end = self.event_times(start)
+        _, event, _ = self.calendar.write(self.engine, self.actor(), "calendar.create", None,
+            self.mutation(102, title="Recover after restart", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=calendar_id))
+        job = self.outbound_job(event["id"])
+        moment = datetime.now(timezone.utc).replace(microsecond=0)
+        lease = moment + timedelta(minutes=2)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""UPDATE calendar_outbound_jobs SET status='retrying',
+                attempt_count=1,next_attempt_at=?,safe_error_code=NULL WHERE id=? AND household_id='home'""",
+                (lease.isoformat(), job["id"]))
+
+        # A replacement worker uses only the durable job row; no in-memory claim is needed.
+        self.engine.dispose()
+        database.engine.cache_clear()
+        restarted_engine = database.engine(self.path)
+        writes = []
+
+        def accepted(base, href, username, password, *, method, body, etag):
+            writes.append((method, etag, bytes(body)))
+            return subscriptions.FeedResponse(201, b"", '"recovered-v1"', None)
+
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            early = subscriptions.process_outbound_due(restarted_engine, now=lease - timedelta(seconds=1),
+                                                        writer=accepted)
+            recovered = subscriptions.process_outbound_due(restarted_engine, now=lease, writer=accepted)
+
+        self.assertEqual(early, [])
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][:2], ("PUT", None))
+        self.assertIn(b"SUMMARY:Recover after restart", writes[0][2])
+        self.assertEqual(recovered, [{"id": job["id"], "status": "complete"}])
+        with restarted_engine.connect() as connection:
+            persisted = connection.exec_driver_sql("""SELECT status,attempt_count,last_remote_etag
+                FROM calendar_outbound_jobs WHERE id=? AND household_id='home'""", (job["id"],)).one()
+        self.assertEqual(tuple(persisted), ("complete", 2, '"recovered-v1"'))
+
     def test_bidirectional_caldav_reconcile_preserves_local_edits_as_resolvable_conflicts(self):
         import importlib
         from unittest.mock import patch
