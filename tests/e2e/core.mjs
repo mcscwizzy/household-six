@@ -2195,7 +2195,9 @@ for (const engine of engines) {
   await adultReplayRequest;
 
   await page.locator('button[data-nav=more]:visible').click();
+  await page.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await page.locator('button[data-nav=members]:visible').click();
+  await page.getByRole('heading', { name: 'Members', exact: true }).waitFor();
   const raceManagedCard = page.locator('article.card.domain-row').filter({ hasText: managedName });
   await raceManagedCard.locator('input[name=pin]').fill('539182');
   const childReplayResponse = page.waitForResponse(response =>
@@ -2229,7 +2231,9 @@ for (const engine of engines) {
     return !(await offline.queuedFor(householdId, memberId)).some(operation => operation.itemId === itemId);
   }, { householdId: raceIdentity.user.householdId, memberId: raceChild.id, itemId: childRaceTask.id });
   await page.locator('button[data-nav=more]:visible').click();
+  await page.getByRole('heading', { name: 'More', exact: true }).waitFor();
   await page.locator('button[data-nav=members]:visible').click();
+  await page.getByRole('heading', { name: 'Members', exact: true }).waitFor();
   const raceReturnForm = page.locator('form[data-switch-profile="return"]');
   await raceReturnForm.locator('input[name=pin]').fill('539182');
   const raceParentSwitch = page.waitForResponse(response => response.url().endsWith('/api/profiles/switch'));
