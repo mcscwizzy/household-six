@@ -2074,6 +2074,62 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201)
         checks.append(("/api/notifications", reminder["id"]))
 
+        status, grocery_list = write("/api/shopping/lists", {"name": "Scope list"})
+        self.assertEqual(status, 201)
+        checks.append(("/api/shopping", grocery_list["id"]))
+
+        status, calendar = write("/api/calendars", {"name": "Scope calendar", "color": "#54768C"})
+        self.assertEqual(status, 201)
+        checks.append(("/api/calendars", calendar["id"]))
+
+        event_end = (date.fromisoformat(future_date) + timedelta(days=1)).isoformat()
+        status, event = write("/api/calendar", {
+            "title": "Scope event", "start": future_date, "end": event_end,
+            "allDay": True, "calendarId": calendar["id"],
+        })
+        self.assertEqual(status, 201)
+        checks.append((f"/api/calendar?from={future_date}&to={event_end}", event["id"]))
+
+        status, bill = write("/api/budget/bills", {
+            "title": "Scope bill", "category": "Utilities", "amount": "42.10",
+            "dueOn": future_date, "frequency": "monthly",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/budget?month=2035-04", bill["id"]))
+
+        status, target = write("/api/budget/targets", {
+            "month": "2035-04", "category": "Utilities", "amount": "100.00",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/budget?month=2035-04", target["id"]))
+
+        status, goal = write("/api/budget/goals", {
+            "title": "Scope savings", "targetAmount": "500.00", "savedAmount": "10.00",
+            "targetDate": "2035-12-31", "notes": "Synthetic goal.",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/budget?month=2035-04", goal["id"]))
+
+        status, plan = write("/api/devotional/plans", {
+            "title": "Scope reading plan", "startOn": future_date, "visibility": "family",
+            "days": [{"scriptureReference": "Psalm 1", "content": "Household text."}],
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/devotional", plan["id"]))
+
+        status, prayer = write("/api/devotional/prayers", {
+            "title": "Scope prayer", "details": "Household-provided request.", "visibility": "family",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/devotional", prayer["id"]))
+
+        status, allowance_schedule = write("/api/allowance/schedules", {
+            "memberId": member["id"], "amount": "5.00", "note": "Scope allowance",
+            "recurrence": "weekly", "startDate": future_date,
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/allowance", allowance_schedule["id"]))
+
         for path, record_id in checks:
             with self.subTest(path=path, record_id=record_id):
                 owner_status, owner_payload = self.request(owner, path)
