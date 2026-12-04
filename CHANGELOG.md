@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### CalDAV outbox recovery coverage
+
+- Added a regression that simulates a worker restart after a durable outbound CalDAV claim, confirms the lease prevents an early duplicate, then verifies recovery and ETag persistence. This is test coverage for existing behavior; application code and schema are unchanged. The full live-enabled suite passed 473 tests (469 passed, 4 skipped); push #422 and PR #423 passed all four jobs.
+
 ### Cross-household profile and parent PIN coverage
 
 - Added live HTTP coverage for foreign profile edits and parent-PIN household scope. The full live suite passed 472 tests (468 passed, 4 skipped); push #418 and PR #419 passed all four CI jobs. Browser artifacts ([push 15879042729](https://github.com/mcscwizzy/household-six/actions/runs/47405393907/artifacts/15879042729), [PR 15878298819](https://github.com/mcscwizzy/household-six/actions/runs/47405404621/artifacts/15878298819)) each contain 66 screenshots. The separate Advanced Security check still reports the two provider hash findings and photo DOM annotation.
