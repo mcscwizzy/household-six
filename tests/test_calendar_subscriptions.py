@@ -611,6 +611,57 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 "preserved-feed", "ics", "https://calendar.example/feed.ics?private=secret"))
             database.engine.cache_clear()
 
+    def test_migration_049_preserves_existing_caldav_event_mappings(self):
+        from alembic import command, config
+
+        with tempfile.TemporaryDirectory(prefix="household-six-calendar-migration-049-") as temp:
+            path = Path(temp) / "household.sqlite3"
+            database.migrate(path)
+            engine = database.engine(path)
+            settings = config.Config()
+            settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.downgrade(settings, "048_meal_leftovers")
+                connection.commit()
+            with engine.begin() as connection:
+                connection.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('home-49','Home','UTC')")
+                connection.exec_driver_sql("""INSERT INTO users
+                    (id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner-49','home-49','owner-49','hash','Owner','owner')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_subscriptions
+                    (id,household_id,calendar_id,name,source_url,next_sync_at,created_by)
+                    VALUES('feed-49','home-49','home-49:family','Calendar','https://calendar.example/dav/',
+                           '2026-12-05T00:00:00Z','owner-49')""")
+                connection.exec_driver_sql("""INSERT INTO items
+                    (id,household_id,kind,title,created_by)
+                    VALUES('event-49','home-49','event','School','owner-49')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_events
+                    (item_id,household_id,starts_at,ends_at,all_day,exceptions,ics_uid,event_timezone,category,calendar_id)
+                    VALUES('event-49','home-49','2026-12-05','2026-12-06',1,'[]','school-49',
+                           'UTC','school','home-49:family')""")
+                connection.exec_driver_sql("""INSERT INTO calendar_subscription_events
+                    (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at)
+                    VALUES('feed-49','home-49','school-49','','event-49','2026-12-04T00:00:00Z')""")
+            with engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                settings.attributes["connection"] = connection
+                command.upgrade(settings, "head")
+                connection.commit()
+            with engine.connect() as connection:
+                mapped = connection.exec_driver_sql("""SELECT m.subscription_id,m.household_id,m.external_uid,
+                    m.recurrence_id,m.event_id,m.last_seen_at,m.remote_href,m.remote_etag,i.title,e.ics_uid
+                    FROM calendar_subscription_events m JOIN items i ON i.id=m.event_id
+                    JOIN calendar_events e ON e.item_id=m.event_id WHERE m.event_id='event-49'""").one()
+                version = connection.exec_driver_sql("SELECT max(version) FROM schema_migrations").scalar_one()
+            self.assertEqual(tuple(mapped), (
+                "feed-49", "home-49", "school-49", "", "event-49", "2026-12-04T00:00:00Z",
+                None, None, "School", "school-49",
+            ))
+            self.assertEqual(version, 49)
+            database.engine.cache_clear()
+
 
 class CalendarSubscriptionServiceTest(unittest.TestCase):
     @classmethod
