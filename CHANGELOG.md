@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Six enqueue request validation
+
+- Reject unknown enqueue fields, including client-supplied `householdId` and `household_id`, before Six creates a job. The authenticated member remains the source of household scope.
+- A focused live two-household HTTP regression passed 1/1 and verified both forged field spellings return 422 without creating jobs or mutation receipts.
+- Push #448 and PR #449 passed all four CI jobs on test head `1cc18c9`; each ran 478 tests (474 passed, 4 skipped), Compose restart/persistence, dependency audits, CodeQL and Chromium/WebKit. Browser artifacts contain 66 screenshots each: [push 15899404175](https://github.com/mcscwizzy/household-six/actions/runs/47445625706/artifacts/15899404175) and [PR 15899422661](https://github.com/mcscwizzy/household-six/actions/runs/47445633823/artifacts/15899422661).
+
 ### Tenant-insert isolation regression coverage
 
 - Extended the authenticated two-household spoofing regression to cover nested shopping-item creation and recurring-calendar occurrence overrides.
