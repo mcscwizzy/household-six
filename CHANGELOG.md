@@ -5,7 +5,7 @@
 ### Calendar synchronization
 
 - Migration 049 adds nullable CalDAV resource paths and entity tags to household-scoped event mappings. Sync now validates and stores those values from bounded same-collection DAV responses; the downgrade refuses to discard metadata while any mapping uses it. Conditional CalDAV transport remains a tested internal foundation; user-facing bidirectional sync and conflict resolution are still incomplete.
-- The schema-49 local regression suite passed 457 tests (405 passed, 52 skipped). CI for this unpushed change has not run yet.
+- The local schema-49 suite passed 457 tests (405 passed, 52 skipped), the browser suite passed Chromium/WebKit with 64 populated screenshots, and a disposable Compose schema-49 restart/persistence rehearsal passed. Push #360 and PR #361 passed all five jobs; each unit/static job ran 457 tests (453 passed, 4 skipped). Browser artifact links and remaining acceptance limits are in the README.
 
 ### Security and verification follow-up
 
