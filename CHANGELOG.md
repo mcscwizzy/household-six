@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Tenant-scope regression coverage
+
+- Extended the live household-ID spoofing regression to cover member Today preferences plus household wall-display and photo-slideshow settings. The full live Python suite passed 471 tests (467 passed, 4 skipped); push #414 and PR #415 passed all four CI jobs, with 66 Chromium/WebKit screenshots in each browser artifact ([push](https://github.com/mcscwizzy/household-six/actions/runs/47400064084/artifacts/15874109400), [PR](https://github.com/mcscwizzy/household-six/actions/runs/47400081230/artifacts/15877670519)). The broader runtime isolation audit remains open.
+
 ### Browser regression coverage
 
 - Stabilized the offline profile-replay browser regression by waiting for the rendered More and Members views at both profile-switch navigation points. Local Chromium and WebKit passed 33 screenshots each. Push #410 and PR #411 passed the four Actions jobs, including 471 live-enabled Python tests (467 passed, 4 skipped), Compose restart/persistence, Chromium/WebKit and workflow CodeQL jobs. The separate Advanced Security check still fails on two open high-severity OAuth token-hashing alerts; the older photo DOM alert remains open. Artifacts: [push 15872506195](https://github.com/mcscwizzy/household-six/actions/runs/47392862070/artifacts/15872506195) and [PR 15870992393](https://github.com/mcscwizzy/household-six/actions/runs/47392872389/artifacts/15870992393).
