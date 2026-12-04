@@ -1992,6 +1992,12 @@ class RuntimeTest(unittest.TestCase):
             "csrf": owner_auth["csrf"], "displayName": "Planner Child", "username": "planner-child",
             "role": "child", "password": "A disposable child password",
         })
+        ledger_status, ledger_balance = owner_write("/api/allowance", {
+            "memberId": child["id"], "amount": "7.25", "direction": "credit",
+            "note": "FirstHomeAllowanceLedgerSentinel", "expectedVersion": 1,
+        })
+        self.assertEqual(ledger_status, 201)
+        self.assertEqual(ledger_balance["balance"], 725)
         status, chore = owner_write("/api/chores", {
             "title": "FirstHomeChoreSentinel", "start": date_value, "repeat": "once",
             "routine": "anytime", "assignees": [child["id"]], "points": 1,
@@ -2024,6 +2030,7 @@ class RuntimeTest(unittest.TestCase):
         sentinels = {
             "FirstHomeChoreSentinel", "FirstHomeRewardSentinel", "FirstHomeRecipeSentinel",
             "FirstHomeHabitSentinel", "FirstHomeAnnouncementSentinel", "FirstHomeAllowanceSentinel",
+            "FirstHomeAllowanceLedgerSentinel",
         }
         planner_reads = (
             f"/api/chores?date={date_value}",
@@ -2048,6 +2055,14 @@ class RuntimeTest(unittest.TestCase):
                 self.assertNotIn(habit["id"], serialized)
                 self.assertNotIn(announcement["id"], serialized)
                 self.assertNotIn(schedule["id"], serialized)
+
+        foreign_allowance = self.request(foreign, "/api/allowance")[1]
+        self.assertEqual(foreign_allowance["entries"], [])
+        self.assertEqual([wallet["id"] for wallet in foreign_allowance["wallets"]],
+                         [foreign_auth["user"]["id"]])
+        owner_allowance = self.request(owner, "/api/allowance")[1]
+        self.assertEqual([(entry["note"], entry["amount_cents"]) for entry in owner_allowance["entries"]],
+                         [("FirstHomeAllowanceLedgerSentinel", 725)])
 
         foreign_updates = (
             (f"/api/chores/{chore['id']}", chore["version"]),
