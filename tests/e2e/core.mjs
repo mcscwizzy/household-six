@@ -2417,7 +2417,10 @@ for (const engine of engines) {
   const retryItemId = await addShoppingItem(queuePage, retryTitle, engine);
   await queueContext.setOffline(true);
   await queuePage.getByRole('button', { name: `Complete ${retryTitle}` }).click();
-  await queuePage.getByText(/Completion is queued/).waitFor();
+  await queuePage.waitForFunction(async ({ householdId, memberId, itemId }) => {
+    const offline = await import('/offline.js');
+    return (await offline.queuedFor(householdId, memberId)).some(operation => operation.itemId === itemId);
+  }, { householdId: queueIdentity.user.householdId, memberId: queueIdentity.user.id, itemId: retryItemId });
   const retryOperation = await queuePage.evaluate(async ({ householdId, memberId, itemId }) => {
     const offline = await import('/offline.js');
     return (await offline.queuedFor(householdId, memberId)).find(operation => operation.itemId === itemId);
