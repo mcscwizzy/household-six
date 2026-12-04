@@ -155,7 +155,7 @@ class RecipeLibraryTest(unittest.TestCase):
                 self.assertEqual(connection.exec_driver_sql(
                     "SELECT leftover FROM meal_slots WHERE id='legacy-meal'").scalar_one(), 1)
                 self.assertEqual(connection.exec_driver_sql(
-                    "SELECT max(version) FROM schema_migrations").scalar_one(), 48)
+                    "SELECT max(version) FROM schema_migrations").scalar_one(), 49)
             with engine.begin() as connection:
                 connection.exec_driver_sql("UPDATE meal_slots SET leftover=0 WHERE id='legacy-meal'")
             with engine.connect() as connection:

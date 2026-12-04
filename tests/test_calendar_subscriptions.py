@@ -301,9 +301,10 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                "UID:one@example.test\r\nDTSTART;VALUE=DATE:20270309\r\n"
                "SUMMARY:School concert\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
         xml = ("<?xml version='1.0'?><d:multistatus xmlns:d='DAV:' "
-               "xmlns:c='urn:ietf:params:xml:ns:caldav'><d:response><d:propstat><d:prop>"
+               "xmlns:c='urn:ietf:params:xml:ns:caldav'><d:response><d:href>/dav/family/event.ics</d:href>"
+               "<d:propstat><d:prop><d:getetag>&quot;event-v1&quot;</d:getetag>"
                f"<c:calendar-data>{ics}</c:calendar-data>"
-               "</d:prop></d:propstat></d:response></d:multistatus>").encode()
+               "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>").encode()
         connection = FakeCalDAVConnection(FakeResponse(status=207, body=xml))
 
         fetcher = getattr(calendar_subscriptions, "fetch_caldav_feed", None)
@@ -318,6 +319,9 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertIn(b"UID:one@example.test", result.body)
         self.assertIn(b"DTSTART;VALUE=DATE:20270309", result.body)
         self.assertIn(b"SUMMARY:School concert", result.body)
+        self.assertEqual(result.resource_metadata, {
+            "one@example.test": {"href": "/dav/family/event.ics", "etag": '"event-v1"'},
+        })
         method, target, body, headers = connection.request_args
         self.assertEqual((method, target), ("REPORT", "/dav/family/"))
         self.assertEqual(headers["Authorization"], "Basic " + base64.b64encode(
@@ -325,6 +329,22 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(headers["Depth"], "1")
         self.assertIn(b"calendar-query", body)
         self.assertTrue(connection.closed)
+
+    def test_caldav_resource_metadata_rejects_foreign_and_escaped_collection_paths(self):
+        ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+               "UID:event@example.test\r\nDTSTART;VALUE=DATE:20270309\r\n"
+               "SUMMARY:School concert\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        for href in ("https://other.example/dav/family/event.ics",
+                     "/dav/family/%2e%2e/private.ics"):
+            with self.subTest(href=href), self.assertRaises(FeedFetchError) as rejected:
+                xml = ("<d:multistatus xmlns:d='DAV:' xmlns:c='urn:ietf:params:xml:ns:caldav'>"
+                       f"<d:response><d:href>{href}</d:href><d:propstat><d:prop>"
+                       f"<d:getetag>&quot;v1&quot;</d:getetag><c:calendar-data>{ics}</c:calendar-data>"
+                       "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+                       "</d:response></d:multistatus>").encode()
+                calendar_subscriptions._caldav_resource_metadata(
+                    xml, "https://calendar.example/dav/family/")
+            self.assertEqual(rejected.exception.code, "invalid_response")
 
     def test_caldav_rejects_redirects_and_xml_entity_declarations(self):
         redirect = FakeCalDAVConnection(FakeResponse(status=302, headers={
@@ -528,6 +548,7 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
             self.assertTrue({"source_type", "credentials_ciphertext"} <= subscription_columns)
             self.assertTrue({"provider_account_id", "external_calendar_id"} <= subscription_columns)
             self.assertTrue({"subscription_id", "external_uid", "recurrence_id", "event_id"} <= mapping_columns)
+            self.assertTrue({"remote_href", "remote_etag"} <= mapping_columns)
             with engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 settings.attributes["connection"] = connection
@@ -565,7 +586,7 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 "2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", 2, "preserved-owner",
                 "2026-12-01T10:00:00Z", "2026-12-02T12:00:00Z", "ics", None,
             ))
-            self.assertEqual(version, 48)
+            self.assertEqual(version, 49)
             self.assertIn("calendar_subscriptions", event_trigger)
             with engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -770,6 +791,39 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
         events = self.calendar.load(self.engine, self.actor(), "2026-12-03", "2026-12-04")["events"]
         event = next(item for item in events if item["title"] == "Family dinner")
         self.assertTrue(event["readOnly"])
+
+    def test_caldav_sync_persists_remote_resource_href_and_etag_with_event_mapping(self):
+        from alembic import command, config
+
+        data = {"name": "iCloud Family", "sourceType": "caldav",
+                "url": "https://caldav.example/dav/family/", "username": "family@example.test",
+                "appPassword": "secret-app-password", "calendarId": self.feed_calendar(),
+                "mutationId": str(uuid.uuid4())}
+        raw = self.ics(self.event("icloud-resource-1", "Family dinner"))
+        metadata = {"icloud-resource-1": {"href": "/dav/family/dinner.ics", "etag": '"v2"'}}
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            _status, saved, _entity = create_subscription(
+                self.engine, self.actor(), data, resolver=lambda _host: ["8.8.8.8"])
+            with patch.object(calendar_subscriptions, "fetch_caldav_feed",
+                              return_value=FeedResponse(200, raw.encode(), None, None, metadata)):
+                sync_subscription(self.engine, saved["id"], household_id="home",
+                                  now=datetime(2026, 12, 3, 15, tzinfo=timezone.utc))
+        with self.engine.connect() as connection:
+            mapping = connection.exec_driver_sql("""SELECT external_uid,remote_href,remote_etag
+                FROM calendar_subscription_events WHERE subscription_id=?""", (saved["id"],)).mappings().one()
+        self.assertEqual(tuple(mapping.values()), ("icloud-resource-1", "/dav/family/dinner.ics", '"v2"'))
+        settings = config.Config()
+        settings.set_main_option("script_location", str(database.ROOT / "app" / "db_migrations"))
+        with self.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            settings.attributes["connection"] = connection
+            with self.assertRaisesRegex(RuntimeError, "resource metadata while it is in use"):
+                command.downgrade(settings, "048_meal_leftovers")
+            connection.rollback()
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT remote_etag FROM calendar_subscription_events WHERE subscription_id=?",
+                (saved["id"],)).scalar_one(), '"v2"')
 
     def test_scheduler_respects_enabled_provider_sources(self):
         if "allowed_sources" not in inspect.signature(sync_due).parameters:

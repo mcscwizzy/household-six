@@ -57,6 +57,7 @@ class FeedResponse:
     body: bytes
     etag: str | None
     last_modified: str | None
+    resource_metadata: dict | None = None
 
 
 def _resolved_addresses(host, resolver):
@@ -333,6 +334,28 @@ def _dav_href(base_url, value, origin_host):
         raise FeedFetchError("invalid_response") from None
 
 
+def _caldav_collection_resource_target(base_url, href, origin_host):
+    parsed = urlsplit(base_url)
+    if parsed.query or parsed.fragment:
+        raise FeedFetchError("invalid_url")
+    base_path = (parsed.path or "/").rstrip("/") + "/"
+    authority = f"[{origin_host}]" if ":" in origin_host else origin_host
+    collection_url = f"https://{authority}{base_path}"
+    _resource_url, target = _dav_href(collection_url, href, origin_host)
+    prefix = base_path
+    try:
+        decoded_path = unquote(target, errors="strict")
+        decoded_prefix = unquote(prefix, errors="strict")
+    except (UnicodeDecodeError, ValueError):
+        raise FeedFetchError("invalid_response") from None
+    if (not target.startswith(prefix) or not decoded_path.startswith(decoded_prefix)
+            or "%" in decoded_path or "\\" in decoded_path
+            or any(segment in {".", ".."} for segment in decoded_path.split("/"))
+            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in decoded_path)):
+        raise FeedFetchError("invalid_response")
+    return target
+
+
 def _successful_dav_properties(response):
     for propstat in response.findall(f"{{{DAV_NAMESPACE}}}propstat"):
         status = (propstat.findtext(f"{{{DAV_NAMESPACE}}}status") or "").split()
@@ -341,6 +364,57 @@ def _successful_dav_properties(response):
         prop = propstat.find(f"{{{DAV_NAMESPACE}}}prop")
         if prop is not None:
             yield prop
+
+
+def _caldav_resource_metadata(body, base_url):
+    """Map a CalDAV UID to its bounded same-collection href and entity tag."""
+    from icalendar import Calendar
+    root = _dav_multistatus(body)
+    host, _address, _target = validate_feed_url(base_url, resolver=None)
+    resources = {}
+    component_count = 0
+    try:
+        for response in root.findall(f"{{{DAV_NAMESPACE}}}response"):
+            successful = list(_successful_dav_properties(response))
+            resource_prop = next((prop for prop in successful
+                                  if (prop.find(f"{{{CALDAV_NAMESPACE}}}calendar-data") is not None
+                                      and prop.find(f"{{{CALDAV_NAMESPACE}}}calendar-data").text
+                                      and prop.find(f"{{{CALDAV_NAMESPACE}}}calendar-data").text.strip())), None)
+            if resource_prop is None:
+                continue
+            calendar_data = resource_prop.find(f"{{{CALDAV_NAMESPACE}}}calendar-data")
+            href = response.findtext(f"{{{DAV_NAMESPACE}}}href")
+            if not href:
+                raise ValueError
+            target = _caldav_collection_resource_target(base_url, href, host)
+            etag = next((prop.findtext(f"{{{DAV_NAMESPACE}}}getetag") for prop in successful
+                         if prop.find(f"{{{DAV_NAMESPACE}}}getetag") is not None), None)
+            if etag is not None:
+                etag = _safe_validator(etag)
+            parsed = Calendar.from_ical(calendar_data.text)
+            if not isinstance(parsed, Calendar):
+                raise ValueError
+            for component in parsed.subcomponents:
+                if component.name != "VEVENT":
+                    continue
+                component_count += 1
+                if component_count > MAX_FEED_EVENTS:
+                    raise FeedFetchError("too_large")
+                uid = " ".join(str(component.get("UID", "")).split())
+                if not 1 <= len(uid) <= 255:
+                    raise ValueError
+                metadata = {"href": target, "etag": etag}
+                existing = resources.get(uid)
+                if existing is not None and existing != metadata:
+                    # A UID split across DAV resources cannot be updated safely
+                    # as one iCalendar object, so reject the ambiguous snapshot.
+                    raise ValueError
+                resources[uid] = metadata
+        return resources
+    except FeedFetchError:
+        raise
+    except Exception:
+        raise FeedFetchError("invalid_response") from None
 
 
 def _dav_property_hrefs(root, property_name):
@@ -565,7 +639,10 @@ def _fetch_caldav(url, username, password, *, resolver, connection_factory, time
         body = response.read(MAX_FEED_BYTES + 1)
         if not isinstance(body, bytes) or len(body) > MAX_FEED_BYTES:
             raise FeedFetchError("too_large" if isinstance(body, bytes) else "invalid_response")
-        return FeedResponse(200, _caldav_ics(body), None, None)
+        normalized = _caldav_ics(body)
+        resources = (_caldav_resource_metadata(body, url)
+                     if not urlsplit(url).query else {})
+        return FeedResponse(200, normalized, None, None, resources)
     except FeedFetchError:
         raise
     except (OSError, TimeoutError, ssl.SSLError, http.client.HTTPException, ValueError):
@@ -641,18 +718,7 @@ def _write_caldav_once(base_url, href, username, password, method, body, etag, *
     parsed_base = urlsplit(base_url)
     if parsed_base.query or parsed_base.fragment:
         raise FeedFetchError("invalid_url")
-    _resource_url, target = _dav_href(base_url, href, host)
-    collection_prefix = (parsed_base.path or "/").rstrip("/") + "/"
-    try:
-        decoded_path = unquote(target, errors="strict")
-        decoded_prefix = unquote(collection_prefix, errors="strict")
-    except (UnicodeDecodeError, ValueError):
-        raise FeedFetchError("invalid_response") from None
-    if (not target.startswith(collection_prefix) or not decoded_path.startswith(decoded_prefix)
-            or "%" in decoded_path or "\\" in decoded_path
-            or any(segment in {".", ".."} for segment in decoded_path.split("/"))
-            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in decoded_path)):
-        raise FeedFetchError("invalid_response")
+    target = _caldav_collection_resource_target(base_url, href, host)
     if cancelled.is_set():
         raise FeedFetchError("network_error")
     token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
@@ -1082,7 +1148,8 @@ def _same_event(record, fields, uid):
     )
 
 
-def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, raw_fields, now):
+def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, raw_fields, now,
+                         remote_metadata=None):
     from app import calendar_service
     household = subscription["household_id"]
     mapping = row(connection, """SELECT event_id FROM calendar_subscription_events
@@ -1106,12 +1173,25 @@ def _upsert_source_event(connection, actor, subscription, uid, recurrence_id, ra
         version = 1
     if not _same_event(current, fields, uid):
         calendar_service.save_event(connection, actor, entity, fields, version, uid)
-    if not mapping:
+    if not mapping and remote_metadata is None:
         statement(connection, """INSERT INTO calendar_subscription_events
             (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at)
             VALUES(:subscription,:household,:uid,:recurrence,:event,:seen)""",
             subscription=subscription["id"], household=household, uid=uid, recurrence=recurrence_id,
             event=entity, seen=_iso(now))
+    elif not mapping:
+        statement(connection, """INSERT INTO calendar_subscription_events
+            (subscription_id,household_id,external_uid,recurrence_id,event_id,last_seen_at,remote_href,remote_etag)
+            VALUES(:subscription,:household,:uid,:recurrence,:event,:seen,:href,:etag)""",
+            subscription=subscription["id"], household=household, uid=uid, recurrence=recurrence_id,
+            event=entity, seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"))
+    elif remote_metadata is not None:
+        statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen,
+            remote_href=:href,remote_etag=:etag
+            WHERE household_id=:household AND subscription_id=:subscription
+            AND external_uid=:uid AND recurrence_id=:recurrence""",
+            seen=_iso(now), href=remote_metadata.get("href"), etag=remote_metadata.get("etag"),
+            household=household, subscription=subscription["id"], uid=uid, recurrence=recurrence_id)
     else:
         statement(connection, """UPDATE calendar_subscription_events SET last_seen_at=:seen
             WHERE household_id=:household AND subscription_id=:subscription
@@ -1134,13 +1214,16 @@ def _reconcile(database, subscription_id, household_id, records, response, now):
             raise DomainError(404, "That calendar subscription was not found.")
         actor = {"id": subscription["actor_id"], "household_id": subscription["household_id"],
                  "role": subscription["actor_role"], "timezone": subscription["timezone"]}
+        resource_metadata = (response.resource_metadata
+                             if subscription["source_type"] == "caldav" else None)
         seen = set()
         for uid, master_fields, overrides in records:
             override_dates = {item["occurrenceDate"] for item in overrides}
             source_exceptions = set(master_fields["exceptions"])
             stored_master = {**master_fields, "exceptions": sorted(source_exceptions | override_dates)}
             master_id, master_normalized = _upsert_source_event(
-                connection, actor, subscription, uid, "", stored_master, now)
+                connection, actor, subscription, uid, "", stored_master, now,
+                remote_metadata=resource_metadata.get(uid) if resource_metadata is not None else None)
             seen.add((uid, ""))
             master_row = _current_source_event(connection, subscription["household_id"], master_id)
             if not master_row:
@@ -1160,7 +1243,9 @@ def _reconcile(database, subscription_id, household_id, records, response, now):
                     raise DomainError(422, "The subscribed event has an unsupported modified occurrence.")
                 override_fields = {**override["fields"], "repeat": "", "rule": None, "exceptions": []}
                 override_id, _ = _upsert_source_event(connection, actor, subscription, uid, recurrence,
-                                                       override_fields, now)
+                                                       override_fields, now,
+                                                       remote_metadata=resource_metadata.get(uid)
+                                                       if resource_metadata is not None else None)
                 seen.add((uid, recurrence))
                 existing_override = row(connection, """SELECT override_item_id FROM calendar_occurrence_overrides
                     WHERE household_id=:household AND override_item_id=:id""",
@@ -1243,7 +1328,8 @@ def _sync_subscription(database, subscription_id, *, household_id, fetcher, cald
         if not isinstance(response, FeedResponse) or type(response.status) is not int:
             raise FeedFetchError("invalid_response")
         response = FeedResponse(response.status, response.body,
-                                _safe_validator(response.etag), _safe_validator(response.last_modified))
+                                _safe_validator(response.etag), _safe_validator(response.last_modified),
+                                response.resource_metadata)
         if response.status == 304:
             with database.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
