@@ -93,12 +93,34 @@ def grant(connection, raw, scope=None):
 
 
 def proposed_grocery(engine, raw, title, quantity, category):
-    fields = {
-        "title": clean(title, 120, required=True),
-        "quantity": clean(quantity, 40),
-        "category": clean(category, 60),
-    }
-    return _submit_proposal(engine, raw, "grocery", "propose_grocery", {"items": [fields]})
+    return proposed_groceries(engine, raw, [{"title": title, "quantity": quantity, "category": category}])
+
+
+def proposed_groceries(engine, raw, items):
+    if not isinstance(items, list) or not 1 <= len(items) <= 10:
+        raise DomainError(422, "Choose between one and ten grocery items.")
+    fields = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"title", "quantity", "category"}:
+            raise DomainError(422, "Check the grocery items and try again.")
+        fields.append({
+            "title": clean(item.get("title"), 120, required=True),
+            "quantity": clean(item.get("quantity", ""), 40),
+            "category": clean(item.get("category", ""), 60),
+        })
+    return _submit_proposal(engine, raw, "grocery", "propose_grocery", {"items": fields})
+
+
+def grocery_items_json(raw):
+    if not isinstance(raw, str) or len(raw) > 12000:
+        raise DomainError(422, "Check the grocery items and try again.")
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError:
+        raise DomainError(422, "Check the grocery items and try again.") from None
+    if not isinstance(items, list):
+        raise DomainError(422, "Check the grocery items and try again.")
+    return items
 
 
 def _submit_proposal(engine, raw, kind, scope, data):
@@ -364,6 +386,20 @@ def create_server(engine, raw):
             except Exception:
                 raise ToolError("The household proposal could not be submitted.") from None
 
+        @server.tool(name="propose_groceries")
+        def propose_groceries_tool(items_json: str) -> dict:
+            """Submit one to ten grocery items together for an adult to review in Six.
+
+            Pass items_json as an array of objects with title, quantity and category fields.
+            Quantity and category may be omitted when unknown.
+            """
+            try:
+                return proposed_groceries(engine, raw, grocery_items_json(items_json))
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
     if "propose_calendar" in actor["authorized"]:
         @server.tool()
         def propose_event(title: str, start: str, end: str, all_day: bool = False, details: str = "",
@@ -499,6 +535,20 @@ def create_http_server(engine):
             """Submit one grocery item for the associated household member to review in Six."""
             try:
                 return proposed_grocery(engine, request_token(ctx), title, quantity, category)
+            except DomainError as error:
+                raise ToolError(str(error)) from None
+            except Exception:
+                raise ToolError("The household proposal could not be submitted.") from None
+
+        @server.tool(name="propose_groceries")
+        def propose_groceries_tool(items_json: str, ctx: Context = None) -> dict:
+            """Submit one to ten grocery items together for an adult to review in Six.
+
+            Pass items_json as an array of objects with title, quantity and category fields.
+            Quantity and category may be omitted when unknown.
+            """
+            try:
+                return proposed_groceries(engine, request_token(ctx), grocery_items_json(items_json))
             except DomainError as error:
                 raise ToolError(str(error)) from None
             except Exception:

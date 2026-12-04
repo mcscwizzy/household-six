@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from app import database, mcp_rate_limits, private_mcp
+from app import database, mcp_rate_limits, private_mcp, shopping
 from app.mutations import statement
 
 
@@ -103,6 +103,14 @@ class McpHttpTransportTest(unittest.IsolatedAsyncioTestCase):
         _, shopping_token = private_mcp.issue(self.engine, "owner", {"shopping"})
         context.headers = {"authorization": f"Bearer {shopping_token}"}
         self.assertEqual(shopping_lists_tool.fn(ctx=context)["lists"][0]["name"], "Groceries")
+        groceries_tool = server._tool_manager.get_tool("propose_groceries")
+        with self.assertRaises(ToolError):
+            groceries_tool.fn(items_json='[{"title":"Apples"}]', ctx=context)
+        _, proposal_token = private_mcp.issue(self.engine, "owner", {"shopping"}, {"grocery"})
+        context.headers = {"authorization": f"Bearer {proposal_token}"}
+        proposal = groceries_tool.fn(items_json='[{"title":"Apples"},{"title":"Oats"}]', ctx=context)
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(shopping.load(self.engine, {"household_id": "home"}, "default")["items"], [])
 
     async def test_revoked_token_is_rejected_on_subsequent_http_request(self):
         import httpx2 as httpx

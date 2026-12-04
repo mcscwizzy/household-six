@@ -102,15 +102,50 @@ class McpProposalServiceTest(unittest.TestCase):
         with self.assertRaises(private_mcp.DomainError):
             private_mcp.read_shopping_lists(self.engine, private_mcp.issue(self.engine, "owner", {"calendar"})[1])
 
+    def test_grocery_batch_proposal_stays_pending_until_confirmation(self):
+        _, token = private_mcp.issue(self.engine, "owner", {"shopping"}, {"grocery"})
+
+        proposal = private_mcp.proposed_groceries(self.engine, token, [
+            {"title": "Apples", "quantity": "4", "category": "Produce"},
+            {"title": "Oats", "quantity": "1 bag", "category": "Pantry"},
+        ])
+
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(shopping.load(self.engine, self.owner, "default")["items"], [])
+        self.confirm(proposal["proposal"])
+        items = shopping.load(self.engine, self.owner, "default")["items"]
+        self.assertEqual([(item["title"], item["quantity"], item["category"]) for item in items], [
+            ("Oats", "1 bag", "Pantry"), ("Apples", "4", "Produce"),
+        ])
+
+    def test_grocery_batch_proposal_rejects_invalid_lists_and_missing_capability(self):
+        _, shopping_token = private_mcp.issue(self.engine, "owner", {"shopping"})
+        _, proposal_token = private_mcp.issue(self.engine, "owner", {"shopping"}, {"grocery"})
+
+        with self.assertRaises(private_mcp.DomainError):
+            private_mcp.proposed_groceries(self.engine, shopping_token, [{"title": "Apples"}])
+        for items in ([], [{"title": "   "}], [{"title": "Apples", "household_id": "foreign"}],
+                      [{"title": f"Item {index}"} for index in range(11)]):
+            with self.assertRaises(private_mcp.DomainError):
+                private_mcp.proposed_groceries(self.engine, proposal_token, items)
+        self.assertEqual(assistant.list_jobs(self.engine, self.owner)["jobs"], [])
+
     @unittest.skipUnless(importlib.util.find_spec("mcp"), "requires the optional MCP SDK")
     def test_stdio_server_registers_all_lists_tool_only_for_shopping_scope(self):
-        _, token = private_mcp.issue(self.engine, "owner", {"shopping"})
+        _, token = private_mcp.issue(self.engine, "owner", {"shopping"}, {"grocery"})
         server = private_mcp.create_server(self.engine, token)
 
         tool = server._tool_manager.get_tool("household_shopping_lists")
         result = tool.fn()
 
         self.assertEqual([entry["name"] for entry in result["lists"]], ["Groceries"])
+        single_tool = server._tool_manager.get_tool("propose_grocery")
+        single = single_tool.fn(title="Pears", quantity="4")
+        self.assertEqual(single["status"], "awaiting_confirmation")
+        grocery_tool = server._tool_manager.get_tool("propose_groceries")
+        proposal = grocery_tool.fn(items_json='[{"title":"Apples"},{"title":"Oats","quantity":"1 bag"}]')
+        self.assertEqual(proposal["status"], "awaiting_confirmation")
+        self.assertEqual(shopping.load(self.engine, self.owner, "default")["items"], [])
 
     def test_meal_proposal_stays_pending_until_adult_confirmation(self):
         _, token = private_mcp.issue(self.engine, "owner", {"meals"}, {"meal"})
@@ -229,8 +264,14 @@ class PrivateMcpTest(unittest.IsolatedAsyncioTestCase):
             async with Client(settings(with_proposals)) as client:
                 actual = {tool.name for tool in (await client.list_tools()).tools}
                 self.assertEqual(actual, {"household_shopping", "household_shopping_lists", "household_summary",
-                                          "propose_grocery"})
+                                          "propose_grocery", "propose_groceries"})
                 response = await client.call_tool("propose_grocery", {"title": "Pears", "quantity": "4"})
+                self.assertFalse(response.is_error, response.content)
+                data = response.structured_content or json.loads(response.content[0].text)
+                self.assertEqual(data["status"], "awaiting_confirmation")
+                response = await client.call_tool("propose_groceries", {
+                    "items_json": json.dumps([{"title": "Apples"}, {"title": "Oats", "quantity": "1 bag"}]),
+                })
                 self.assertFalse(response.is_error, response.content)
                 data = response.structured_content or json.loads(response.content[0].text)
                 self.assertEqual(data["status"], "awaiting_confirmation")
