@@ -398,8 +398,11 @@ class CalendarProviderMigrationTest(unittest.TestCase):
             engine = database.engine(path)
             with engine.begin() as connection:
                 connection.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('home','Home','UTC')")
+                connection.exec_driver_sql("INSERT INTO households(id,name,timezone) VALUES('other','Other','UTC')")
                 connection.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,
                     display_name,role) VALUES('owner','home','owner','hash','Owner','owner')""")
+                connection.exec_driver_sql("""INSERT INTO users(id,household_id,username,password_hash,
+                    display_name,role) VALUES('other-owner','other','other-owner','hash','Other Owner','owner')""")
             owner = {"id": "owner", "household_id": "home", "role": "owner"}
             moment = datetime(2026, 12, 3, tzinfo=timezone.utc)
             tokens = {"access_token": "private-access-token", "refresh_token": "private-refresh-token",
@@ -453,6 +456,16 @@ class CalendarProviderMigrationTest(unittest.TestCase):
                     save_account(engine, child, "microsoft", tokens)
                 other = {"id": "other-owner", "household_id": "other", "role": "owner"}
                 self.assertEqual(load_accounts(engine, other)["providers"], [])
+                with self.assertRaises(calendar_providers.DomainError):
+                    load_tokens(engine, "other", account["id"], "google")
+                with self.assertRaises(calendar_providers.DomainError):
+                    calendar_providers.disconnect_provider_account(engine, other, account["id"])
+                self.assertEqual(load_tokens(engine, "home", account["id"], "google"), {
+                    "access_token": "replacement-access-token",
+                    "refresh_token": "private-refresh-token",
+                    "expires_at": "2026-12-03T02:00:00Z",
+                    "token_type": "Bearer",
+                })
                 create_state(engine, owner, "c" * 64, "google", now=moment)
                 calendar_providers.disconnect_provider_account(engine, {**owner, "role": "owner"}, account["id"])
                 with engine.connect() as connection:

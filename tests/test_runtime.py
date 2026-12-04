@@ -337,6 +337,43 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(owner,
             f"/api/calendar/providers/google/callback?error=access_denied&state={state}")[0], 400)
 
+    def test_provider_accounts_and_disconnects_are_scoped_to_the_request_household(self):
+        from unittest.mock import patch
+
+        from app import calendar_providers
+
+        self.start_subscription_server(google_enabled=True)
+        owner, foreign = self.client(), self.client()
+        self.setup_owner(owner)
+        owner_user = self.request(owner, "/api/me")[1]["user"]
+        with sqlite3.connect(self.database_path) as connection:
+            owner_household_id = connection.execute(
+                "SELECT household_id FROM users WHERE id=?", (owner_user["id"],)).fetchone()[0]
+        foreign_auth = self.setup_foreign_owner(foreign)
+        account_id = "private-provider-account"
+        tokens = {"access_token": "private-access-token", "refresh_token": "private-refresh-token",
+                  "expires_at": "2035-04-06T00:00:00Z", "token_type": "Bearer"}
+        with patch.dict(os.environ, {"CALENDAR_PROVIDER_CREDENTIALS_KEY": "62" * 32}):
+            ciphertext = calendar_providers.encrypt_provider_tokens(
+                account_id, owner_household_id, "google", tokens)
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("""INSERT INTO calendar_provider_accounts
+                (id,household_id,provider,display_name,token_ciphertext,expires_at,created_by)
+                VALUES(?,?,'google','Google Calendar',?,?,?)""",
+                (account_id, owner_household_id, ciphertext, tokens["expires_at"], owner_user["id"]))
+
+        owner_accounts = self.request(owner, "/api/calendar/subscriptions")[1]["providers"]
+        foreign_accounts = self.request(foreign, "/api/calendar/subscriptions")[1]["providers"]
+        self.assertEqual([record["id"] for record in owner_accounts], [account_id])
+        self.assertEqual(foreign_accounts, [])
+        self.assertNotIn("private-access-token", repr(owner_accounts))
+        self.assertEqual(self.request(foreign, "/api/calendar/providers/google/calendars")[0], 404)
+        self.assertEqual(self.request(foreign, f"/api/calendar/providers/accounts/{account_id}", {
+            "csrf": foreign_auth["csrf"],
+        }, method="DELETE")[0], 404)
+        self.assertEqual([record["id"] for record in
+                          self.request(owner, "/api/calendar/subscriptions")[1]["providers"]], [account_id])
+
     def test_caldav_routes_require_explicit_enablement_and_hide_credentials(self):
         self.start_subscription_server(caldav_enabled=True)
         owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
