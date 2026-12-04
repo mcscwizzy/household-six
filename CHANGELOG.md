@@ -5,7 +5,7 @@
 ### Calendar synchronization
 
 - Migration 049 adds nullable CalDAV resource paths and entity tags to household-scoped event mappings. Sync now validates and stores those values from bounded same-collection DAV responses; the downgrade refuses to discard metadata while any mapping uses it. Conditional CalDAV transport remains a tested internal foundation; user-facing bidirectional sync and conflict resolution are still incomplete.
-- The local schema-49 suite passed 457 tests (405 passed, 52 skipped), the browser suite passed Chromium/WebKit with 64 populated screenshots, and a disposable Compose schema-49 restart/persistence rehearsal passed. Push #360 and PR #361 passed all five jobs; each unit/static job ran 457 tests (453 passed, 4 skipped). Browser artifact links and remaining acceptance limits are in the README.
+- A schema-48-to-49 migration regression preserves the existing CalDAV event, household, subscription and UID mapping while initializing href/ETag metadata as null. The local full suite passed 458 tests (406 passed, 52 skipped); compileall, all JavaScript view checks and diff validation passed. A disposable schema-49 backup restored into a separate named volume and the fresh app verified the prior authenticated session and records including documents, photos and thumbnails over HTTP. All disposable Docker resources were removed. Push #360 and PR #361 passed all five jobs; each unit/static job ran 457 tests (453 passed, 4 skipped). Browser artifact links and remaining acceptance limits are in the README.
 
 ### Security and verification follow-up
 
