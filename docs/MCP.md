@@ -1,8 +1,10 @@
 # Private MCP
 
+Current candidate verification (December 3, 2026; application/test commit `8bfcabca8cd44425c531aeb49345d9629a4ad743`): the full Python suite passed 446 tests (395 passed, 51 skipped), view tests, compileall, diff check and populated Chromium/WebKit run. This continuation does not change MCP code or protocol behavior; CI is pending. Existing MCP access remains disabled by default and third-party client acceptance remains outstanding.
+
 MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 
-The v1.0-rc.2 candidate's push run [#47259354650](https://github.com/mcscwizzy/household-six/actions/runs/47259354650) and PR run [#47259363170](https://github.com/mcscwizzy/household-six/actions/runs/47259363170) passed the MCP-containing unit/static job within 444 tests (440 passed, 4 skipped). The local SDK-backed stdio and real-Uvicorn HTTP scope regression remain the compatibility evidence; no third-party client or physical reverse-proxy setup has been acceptance-tested. See the unchecked [physical acceptance checklist](TESTING.md#physical-household-acceptance-checklist).
+The v1.0-rc.3 candidate's push run [#47259354650](https://github.com/mcscwizzy/household-six/actions/runs/47259354650) and PR run [#47259363170](https://github.com/mcscwizzy/household-six/actions/runs/47259363170) passed the MCP-containing unit/static job within 444 tests (440 passed, 4 skipped). The local SDK-backed stdio and real-Uvicorn HTTP scope regression remain the compatibility evidence; no third-party client or physical reverse-proxy setup has been acceptance-tested. See the unchecked [physical acceptance checklist](TESTING.md#physical-household-acceptance-checklist).
 
 ## Credentials and scopes
 

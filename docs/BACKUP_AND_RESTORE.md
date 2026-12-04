@@ -1,5 +1,7 @@
 # Backup and restore
 
+Current candidate note (December 3, 2026): the Six image-provenance/UI continuation adds no schema or backup-format change. Prior schema-47 Compose restart and separate-volume restore checks remain the latest backup evidence; they restored SQLite, documents, photos, thumbnails and allowlisted configuration and verified file hashes. CI for application/test commit `8bfcabca8cd44425c531aeb49345d9629a4ad743` is pending. Physical NAS recovery has not been performed.
+
 For target-NAS recovery rehearsal, migration rollback and device sign-off, use the unchecked [physical household acceptance checklist](TESTING.md#physical-household-acceptance-checklist) together with the [Synology deployment guide](SYNOLOGY_DEPLOYMENT.md). The local restore evidence below does not substitute for that device test.
 
 Create timestamped archives in the persistent backup volume with `docker compose run --rm household-six python3 /app/scripts/backup.py` (or `docker-compose` on a host using Compose v1). Schedule it with DSM Task Scheduler. Copy those archives to a second protected NAS share or other independent backup target. A Docker volume survives app-container replacement, but a second copy is still needed for NAS failure.
