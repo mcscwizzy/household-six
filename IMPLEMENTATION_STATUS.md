@@ -2,6 +2,8 @@
 
 ## Current continuation candidate
 
+Latest docs-head CI: on `77d6da562a94e61f365faebd42c262dcacdb0a01`, push #332 passed all five jobs. PR #333 passed unit/static, Compose and both CodeQL jobs but browser E2E timed out once at the profile-return wait in `tests/e2e/core.mjs:2185`; no app or test code changed in the docs commit. A fresh local Chromium/WebKit run passed with 66 screenshots. The GitHub integration denied a single-job retry with 403. This failure and the local reproduction are documented in the README.
+
 December 4 calendar-isolation follow-up: commit `9874781c7c5bddf7d2393f9057a37fb9a9ccf839` adds a live cross-household event-delete check, preserving the owner's event after foreign update and delete attempts. The full local suite passed 447 tests (396 passed, 51 skipped), and push #330/PR #331 passed all five jobs. See the README for artifacts and the current acceptance limits.
 
 December 4 inventory-isolation follow-up: commit `92af3f072e3c137511c43eb60ecd2f040419b26c` adds direct cross-household inventory edit and archive checks with owner-state preservation. Local full-suite and focused HTTP checks passed; push run #328 and PR run #329 passed all five jobs. See the [README](README.md) for artifact links and current test counts. The broader query/object-isolation audit remains open.
