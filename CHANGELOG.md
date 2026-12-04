@@ -5,7 +5,7 @@
 ### Chore checklist isolation coverage
 
 - Added a live two-household regression for foreign checklist-step toggles and occurrence completion. Foreign operations return 404, the foreign board stays empty, and the assigned child can still check off the step under the owner household.
-- Verified with the focused live test, the full 479-test standard Python suite (419 passed, 60 skipped), 12 JavaScript view checks, `compileall`, and `git diff --check`. CI, browser E2E, and Compose have not yet run for this test-only commit.
+- Verified with the focused live test, the full 479-test standard Python suite (419 passed, 60 skipped), 12 JavaScript view checks, `compileall`, and `git diff --check`. Push #452 and PR #453 passed all four CI jobs, including 479 live-enabled tests (475 passed, 4 skipped), Compose persistence, dependency audits, CodeQL, Chromium, and WebKit. Each CI browser artifact contains 66 screenshots.
 
 ### Six enqueue request validation
 
