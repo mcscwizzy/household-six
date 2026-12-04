@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Refreshed live Six evidence on candidate head `9f764350e322804ddd042b8c77b674073a981f18`: the actual local `qwen3.5:0.8b` evaluation passed all 112 fixtures (105 deterministic, 7 local-model requests; zero evaluator-confirmed mutations; 1.14 s median/5.275 s p95). Two authenticated model/attachment HTTP tests also passed in 132.542 seconds. The host lacked Tesseract, so the school schedule safely returned a clarification without events. One post-run Ollama sample was idle-only, not a peak measurement; details and limits are in `docs/AI_EVALUATION.md`.
 - Added a live HTTP regression that supplies foreign `householdId` and `household_id` request fields to 18 representative account, planner, inventory, property, vehicle, budget, devotional, emergency, invitation and reminder create paths. It verifies accepted records stay with the authenticated household; strict validators may reject unknown fields before insertion. This strengthens evidence but does not complete the broader runtime query/object-isolation audit.
 - Added a detailed, unchecked Synology/iPhone/iPad household acceptance checklist covering install, HTTPS, roles, privacy, restart, backup/restore, rollback, offline behavior, browser capabilities and optional integrations.
 - Expanded private MCP shopping access with a separately scoped `household_shopping_lists` reader that returns all household lists and active items in one tenant-scoped read. Preserved the existing default-list response and added cross-household, missing-scope, HTTP and SDK-backed stdio registration tests.

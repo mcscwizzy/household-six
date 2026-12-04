@@ -2,20 +2,22 @@
 
 ## Latest live evaluation and attachment checks — December 3, 2026
 
-The actual-model results below remain the last live evaluation. Commit `c931f8d` changes the HTTP regression tests and acceptance documentation only; no assistant code changed and no fresh Ollama run was performed for this continuation. Treat these values as the latest recorded evaluation, not as a new run on the candidate commit.
-
-The checked-in 112-fixture evaluation ran against the actual local Ollama `qwen3.5:0.8b` service using three fresh disposable household databases (50, 50 and 12 fixtures). The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-recipe-ocr-reviewfix-20261203/`. Ollama used two CPU equivalents, a 4 GiB memory limit, one concurrent inference, a 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal. This run did not collect resource samples.
+The candidate branch head `9f764350e322804ddd042b8c77b674073a981f18` was evaluated against the actual local Ollama `qwen3.5:0.8b` service. Three fresh disposable households handled batches of 50, 50 and 12 fixtures. Reports are in ignored local output at `artifacts/ai-evaluation/homefront-six-live-9f76435-{part1,part2,part3,complete}.json`. Ollama retained the configured two CPU equivalents, 4 GiB memory limit, one concurrent inference, 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal.
 
 | Measure | Result |
 |---|---:|
 | End-to-end fixture accuracy | 112 / 112 (100%) |
 | Processing path | 105 deterministic, 7 local-model |
 | Requests confirmed or applied by the evaluator | 0 |
-| All-request latency | 1.145 s median, 5.301 s p95 |
-| Deterministic-path latency | 0.964 s median, 1.184 s p95 |
-| Local-model-path latency | 5.583 s median, 17.196 s p95 |
+| All-request latency | 1.14 s median, 5.275 s p95 |
+| Deterministic-path latency | 1.138 s median, 1.169 s p95 |
+| Local-model-path latency | 5.558 s median, 20.297 s p95 |
 
-All 22 fixture groups passed. The seven local-model requests were one invalid-date request and six question-topic routes. This measures the checked fixture set and runtime only; the fixtures do not measure image recognition or general model accuracy.
+All 22 fixture groups passed. The seven local-model requests were one invalid-date request and six question-topic routes. The invalid-date request took 20.297 seconds and ended in the expected failed state. This measures the checked fixture set and runtime only; the fixtures do not measure image recognition or general model accuracy.
+
+Immediately after the evaluator, one `docker stats --no-stream` sample showed 0.00% CPU and 2.018 GiB / 4 GiB memory with Ollama idle and the model loaded. This is a point-in-time observation, not a peak or workload benchmark.
+
+Two authenticated live HTTP tests then passed against the actual local model in 132.542 seconds total, each using disposable test data. The proposal/confirmation test covered three actual-model proposal paths, edit-before-confirmation, stale-version rejection, idempotent confirmation, and exact writes only after confirmation. The attachment test covered a scanned note image, printed synthetic school schedule, synthetic recipe-card image, and text PDF. The note and recipe card used local vision inference; the recipe proposal passed checks for title, servings, ingredients and instructions. The PDF returned expected extracted text through deterministic local processing. Tesseract was unavailable in this host environment, so the school schedule produced a deterministic clarification with no proposed events. The attachment test therefore does not claim live OCR schedule recognition. No image-derived proposal was confirmed.
 
 ## Malformed structured-output failure path
 
@@ -173,4 +175,4 @@ python3 -m scripts.merge_six_evaluations artifacts/ai-evaluation/part1.json \
   --output artifacts/ai-evaluation/complete.json
 ```
 
-Each batch needs `AI_ENABLED=true`, loopback access to local Ollama, and a fresh synthetic household. The merge command verifies fixture order, contiguous coverage, model consistency and that no proposal was confirmed.
+Each batch needs `AI_ENABLED=true`, loopback access to local Ollama, and a fresh synthetic household. For the disposable HTTP app instances, set `APP_URL` to the same `http://127.0.0.1:<port>` origin used by `HOUSEHOLD_SIX_URL`; the app otherwise sets a Secure session cookie for its default HTTPS origin, which an HTTP-only local evaluation client will not send. Keep production `APP_URL` on trusted HTTPS. The merge command verifies fixture order, contiguous coverage, model consistency and that no proposal was confirmed.
