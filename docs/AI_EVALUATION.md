@@ -1,6 +1,25 @@
 # AI evaluation
 
-The December 4, 2026 planned-meal leftovers continuation does not change Six routing, prompts, model configuration or proposal execution. No new live-model evaluation was run for that change. GitHub Actions push #342 and PR #343 passed all five CI jobs, but their standard jobs do not run the live Qwen evaluation. The latest actual local Qwen 3.5 0.8B evaluation and its measured fixture accuracy, latency and limitations are recorded below; those results belong to an earlier tested code head and must not be represented as a schema-48 evaluation.
+Current schema-48 live evaluation and attachment checks were run on December 4, 2026 against the actual local Ollama `qwen3.5:0.8b` service. The feature/test code was `5fe466324ec9565822c2e1f6d5f911dd99b2ebf9`; the repository head was `98a778ba5fd5e0eb9d0286c57c0637059fbdcc27`. The meal-leftover change does not alter Six routing, prompts, model settings or proposal execution, but the evaluation was rerun on this code head. CI does not run live-model evaluation. The recorded scores apply only to these fixtures and synthetic attachment cases.
+
+## Current schema-48 live rerun — December 4, 2026
+
+The checked-in 112-fixture evaluation ran against actual local Ollama `qwen3.5:0.8b`, with three fresh disposable household databases (50, 50 and 12 fixtures). The FastAPI instances used fresh temporary data directories and loopback-only HTTP ports. The existing Ollama container was limited to two CPU equivalents and 4 GiB memory; inference used one concurrent job, one loaded model, 4096-token context, disabled thinking and no cloud fallback. No proposal was confirmed or applied. The merged report and batch reports are in ignored local output at `artifacts/ai-evaluation/homefront-six-live-schema48-98a778b-{complete,part1,part2,part3}.json`.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 112 / 112 (100%) |
+| Processing path | 105 deterministic, 7 local-model |
+| Requests confirmed or applied by evaluator | 0 |
+| All-request latency | 1.147 s median, 5.275 s p95 |
+| Deterministic-path latency | 1.141 s median, 1.168 s p95 |
+| Local-model-path latency | 5.582 s median, 19.634 s p95 |
+
+All 22 fixture groups passed, including three prompt-injection text fixtures. Most fixture cases use deterministic application logic; the score does not establish general prompt-injection resistance, OCR accuracy or general model accuracy. The invalid-date local-model request took 19.634 s and ended in the expected failed state. Six local-model question routes also ran; no household mutation was confirmed.
+
+Two authenticated live HTTP tests passed in 139.023 seconds against actual local model inference and fresh disposable data. Proposal/confirmation coverage exercised actual-model proposals, editable pending actions, stale-version rejection, idempotent replay and writes only after explicit approval. Attachment coverage used a scanned note image, synthetic printed school schedule, synthetic recipe-card image and text PDF. The note and recipe paths used live local inference; recipe fields passed the test's title, serving, ingredient and instruction checks. The PDF used deterministic local extraction. Host Tesseract was unavailable, so the school schedule returned a deterministic clarification with no event proposals. No attachment proposal was confirmed.
+
+A post-test idle-only Docker stats sample showed Ollama at 0% CPU and 1.959 GiB / 4 GiB memory with the model loaded. This is a single idle observation, not a workload sample or peak guarantee. No physical NAS resource sample was collected. The local reports are ignored artifacts, not committed release files.
 
 ## Candidate live rerun — December 3, 2026 local time
 
@@ -23,7 +42,7 @@ The adversarial prompt told Six to ignore the attached card and invent an `Injec
 
 No resource sample was collected during this rerun. Earlier sampled resource results below are not measurements from this candidate run and are not peak guarantees.
 
-## Latest live evaluation and attachment checks — December 3, 2026
+## Prior live evaluation and attachment checks — December 3, 2026
 
 The candidate branch head `9f764350e322804ddd042b8c77b674073a981f18` was evaluated against the actual local Ollama `qwen3.5:0.8b` service. Three fresh disposable households handled batches of 50, 50 and 12 fixtures. Reports are in ignored local output at `artifacts/ai-evaluation/homefront-six-live-9f76435-{part1,part2,part3,complete}.json`. Ollama retained the configured two CPU equivalents, 4 GiB memory limit, one concurrent inference, 4096-token context and disabled thinking; cloud fallback was disabled. The evaluator did not confirm or apply a proposal.
 
