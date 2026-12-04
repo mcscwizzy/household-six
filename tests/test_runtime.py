@@ -1500,6 +1500,12 @@ class RuntimeTest(unittest.TestCase):
             "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
             "title": "Cross-household edit", "start": "2035-04-06T15:00", "end": "2035-04-06T16:00",
         }, method="PUT")[0], 404)
+        self.assertEqual(self.request(second, f"/api/calendar/{event['id']}", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        }, method="DELETE")[0], 404)
+        owner_events = self.request(first, event_range)[1]["events"]
+        self.assertEqual([(item["id"], item["title"], item["version"]) for item in owner_events],
+                         [(event["id"], "Private calendar entry", 1)])
 
         inventory_status, inventory = self.request(first, "/api/inventory", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private pantry item",
