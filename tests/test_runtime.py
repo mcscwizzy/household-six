@@ -990,6 +990,31 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return login
 
+    def test_six_enqueue_rejects_forged_household_fields_over_http(self):
+        owner, other = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        other_auth = self.setup_foreign_owner(other)
+        with sqlite3.connect(self.database_path) as connection:
+            foreign_household = connection.execute(
+                "SELECT household_id FROM users WHERE id=?", (other_auth["user"]["id"],)
+            ).fetchone()[0]
+
+        for field_name in ("householdId", "household_id"):
+            with self.subTest(field=field_name):
+                status, _ = self.request(owner, "/api/six", {
+                    "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                    "kind": "question", "text": "How many grocery items?",
+                    field_name: foreign_household,
+                })
+                self.assertEqual(status, 422)
+
+        for client in (owner, other):
+            status, inbox = self.request(client, "/api/six")
+            self.assertEqual((status, inbox["jobs"]), (200, []))
+        with sqlite3.connect(self.database_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM assistant_jobs").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM mutation_receipts").fetchone()[0], 0)
+
     def test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version(self):
         owner, child, other = self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
