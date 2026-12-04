@@ -4,6 +4,8 @@
 
 ### Household isolation follow-up
 
+- Added live HTTP coverage for document attachment target pickers. Two households now verify that event, maintenance and vehicle names remain scoped; temporarily removing the event household predicate reproduced the exposure. The focused live test passed, the local 468-test suite passed (415 passed, 53 skipped), and CI run #387 passed all five jobs (468 live-enabled tests; 464 passed, 4 skipped). Compose restart/persistence, Chromium/WebKit, audits and CodeQL passed. Browser artifact: [15856921115](https://github.com/mcscwizzy/household-six/actions/runs/47365417956/artifacts/15856921115).
+
 - Added live HTTP coverage for the authenticated inventory movement-history route. The test creates a stock movement and verifies that the owner can read it while a second household receives no entries. A temporary mutation removing the household predicate reproduced the leak; the restored query passed. The local 468-test suite passed (415 passed, 53 skipped); push #382 and PR #383 passed all five jobs, including live tests, Compose, Chromium/WebKit, audits and CodeQL. Screenshot artifacts: [push 15856267402](https://github.com/mcscwizzy/household-six/actions/runs/47363096340/artifacts/15856267402), [PR 15856430686](https://github.com/mcscwizzy/household-six/actions/runs/47363111687/artifacts/15856430686).
 
 ### Household-isolation verification
