@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Current live Six evaluation
+
+- Re-ran all 112 checked fixtures on current schema-50 code against the actual local `qwen3.5:0.8b` service: 112/112 passed, with 105 deterministic paths, 7 real model calls and no confirmed proposals. Two authenticated live-model HTTP tests also passed, including approval-bound proposals and synthetic image/PDF extraction. Measured overall median/p95 latency was 1.149/5.340 seconds; actual model-path median/p95 was 5.582/18.313 seconds. See [AI evaluation](docs/AI_EVALUATION.md).
+
 ### Read-only maintenance calendar entries
 
 - Active maintenance schedules now appear as all-day entries on their due dates in the household's default Family calendar. Entries follow the selected date range and assigned-member filter, omit maintenance cost and private instructions/notes, and cannot be edited or deleted in Calendar. Schedule changes remain in Property Care; generated entries are not persisted as calendar events or included in ICS/provider sync. Dashboard-internal calendar reads are unchanged. Focused service, live HTTP, and calendar view regressions cover role access, household isolation, filtering, and data minimization.

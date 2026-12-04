@@ -1,23 +1,23 @@
 # AI evaluation
 
-Latest live evaluation evidence (December 4, 2026; schema-50 application/test code head `5a77acca68c4662ab96d258d135b83f4818f8637`, retained through candidate head `d1373bbb84452f2b26e9cc68e4b44f45f1162e26`): all 112 checked fixtures passed against actual local Ollama `qwen3.5:0.8b`. This is a fresh run on schema 50, not a mocked model evaluation.
+Latest live evaluation evidence (December 4, 2026; schema-50 application/test head `23d085204bc9b6f56fb6f3b034f3b5882765b1ef`): all 112 checked fixtures passed against actual local Ollama `qwen3.5:0.8b`. Two additional authenticated live-model HTTP tests passed, including explicit proposal approval and synthetic image/PDF attachment processing. This was actual inference, not a mocked model evaluation.
 
-## Latest measured schema-50 live run
+## Latest measured schema-50 live run — December 4, 2026
 
-The checked-in 112-fixture suite ran in three fresh, loopback-only Uvicorn instances backed by disposable databases (50, 50 and 12 fixtures). The Ollama service was the local Docker container `ollama/ollama:0.40.19`, with a 2-CPU and 4-GiB memory limit, `OLLAMA_NO_CLOUD=1`, one parallel request, one maximum loaded model, 4096-token context and a 2-minute keep-alive. Application model calls use two threads, temperature zero and disabled extended thinking. No fixture proposal was confirmed or applied. Per-batch and merged reports are in ignored local artifacts at `artifacts/ai-evaluation/homefront-six-live-rc5-{part1,part2,part3,complete}.json`.
+The checked-in 112-fixture suite ran in three fresh, loopback-only Uvicorn instances backed by disposable databases (50, 50 and 12 fixtures). The local Docker container `ollama/ollama:0.40.19` served the installed `qwen3.5:0.8b` model. Container limits were verified at two CPU equivalents and 4 GiB memory; inference used one parallel request, one loaded model, 4096-token context, `OLLAMA_NO_CLOUD=1` and a 2-minute keep-alive. Application model calls use two threads, temperature zero and disabled extended thinking. No fixture proposal was confirmed or applied. Batch and merged JSON reports are in ignored local artifacts at `artifacts/ai-evaluation/homefront-six-live-current-{part1,part2,part3,complete}.json`.
 
 | Measure | Result |
 |---|---:|
 | End-to-end fixture accuracy | 112 / 112 (100%) |
 | Processing path | 105 deterministic, 7 actual local-model calls |
 | Fixture proposals confirmed or applied | 0 |
-| All-request latency | 1.155 s median, 5.082 s p95 |
-| Deterministic-path latency | 1.149 s median, 1.178 s p95 |
-| Local-model-path latency | 5.605 s median, 19.245 s p95 |
+| All-request latency | 1.149 s median, 5.340 s p95 |
+| Deterministic-path latency | 1.146 s median, 1.185 s p95 |
+| Local-model-path latency | 5.582 s median, 18.313 s p95 |
 
-Two additional authenticated HTTP tests ran actual model inference against fresh temporary databases and passed in 137.032 seconds. The proposal test covered an actual-model calendar proposal, deterministic two-event extraction, editable proposals, explicit confirmation and persisted events only after confirmation. The attachment test processed a scanned note image, a printed three-date school schedule, a synthetic recipe-card photo and a text PDF. The note and recipe used local inference; the recipe proposal matched the checked title, servings, ingredients and instructions. Tesseract was unavailable on this host, so the schedule safely returned a clarification with no events; it does not provide OCR accuracy evidence. PDF extraction was deterministic. No attachment proposal was confirmed.
+Two additional authenticated HTTP tests passed in 138.723 seconds against actual local inference and fresh disposable databases. The proposal test covered an actual-model calendar proposal, deterministic two-event extraction, editable proposals, explicit confirmation and persisted events only after confirmation. The attachment test processed a synthetic note image, a printed three-date school schedule, a synthetic recipe-card photo and a text PDF. The recipe proposal matched checked title, servings, ingredients and instructions. Tesseract was unavailable on this host, so the school schedule safely returned a clarification with no events; this is not OCR accuracy evidence. PDF extraction was deterministic. No attachment proposal was confirmed.
 
-A Docker stats sampler ran from before the first fixture batch through the third batch and collected 912 approximately one-second samples; the sample window also included app startup/shutdown and intervals between batches. The sampled maxima were 204.91% CPU and 1,715.2 MiB memory, with configured limits of two CPU equivalents and 4 GiB. These are sampled observations, not a workload guarantee or physical NAS measurement. No real food photograph, general OCR accuracy or physical NAS inference performance was evaluated.
+One post-test idle `docker stats` sample read 0.01% CPU and 2.035 GiB / 4 GiB memory. The container's two-CPU-equivalent limit was verified separately. This is an idle snapshot, not a peak or workload guarantee; no resource sampler ran during inference and no physical NAS performance was measured. No real food photograph or general OCR accuracy was evaluated.
 
 ## Latest measured schema-48 live rerun
 
