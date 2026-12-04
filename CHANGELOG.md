@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the current acceptance record after push #334 and PR #335 passed all CI jobs on application/test head `9874781c7c5bddf7d2393f9057a37fb9a9ccf839`; both ran 447 tests (443 passed, 4 skipped), and both browser jobs and Compose restart/persistence passed. Added the current artifacts and retained the earlier PR #333 timeout in the verification history. Corrected troubleshooting guidance that still described the requested modules as largely unimplemented.
+
 - Added a live two-household calendar-event deletion check. A foreign event update and delete both return 404, and the owner's event retains its title/version. The full local suite passed 447 tests (396 passed, 51 skipped); push #330 and PR #331 passed all five jobs. See the [README](README.md) for artifacts and the remaining audit limits.
 
 - Added live cross-household inventory-object coverage. Another household's direct inventory edit and archive requests return 404, and the owner still sees the original item. On test head `92af3f072e3c137511c43eb60ecd2f040419b26c`, the local suite passed 447 tests (396 passed, 51 skipped), the focused live HTTP regression passed, and all five push/PR CI jobs passed; artifacts and details are in the [README](README.md).

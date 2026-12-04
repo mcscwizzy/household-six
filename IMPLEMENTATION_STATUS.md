@@ -2,7 +2,7 @@
 
 ## Current continuation candidate
 
-Latest docs-head CI: on `77d6da562a94e61f365faebd42c262dcacdb0a01`, push #332 passed all five jobs. PR #333 passed unit/static, Compose and both CodeQL jobs but browser E2E timed out once at the profile-return wait in `tests/e2e/core.mjs:2185`; no app or test code changed in the docs commit. A fresh local Chromium/WebKit run passed with 66 screenshots. The GitHub integration denied a single-job retry with 403. This failure and the local reproduction are documented in the README.
+Latest CI (December 4, 2026): push run [#334](https://github.com/mcscwizzy/household-six/actions/runs/47289407034) and PR run [#335](https://github.com/mcscwizzy/household-six/actions/runs/47289416343) passed all five jobs on application/test commit `9874781c7c5bddf7d2393f9057a37fb9a9ccf839`: 447 tests in each unit/static job (443 passed, 4 skipped), Compose restart/persistence, Chromium/WebKit, dependency audits and both CodeQL analyses. Browser artifacts are [push 15819498435](https://github.com/mcscwizzy/household-six/actions/runs/47289407034/artifacts/15819498435) and [PR 15819972789](https://github.com/mcscwizzy/household-six/actions/runs/47289416343/artifacts/15819972789). The earlier PR #333 browser timeout did not recur in #335. Local full-suite results and acceptance limits are recorded in the README.
 
 December 4 calendar-isolation follow-up: commit `9874781c7c5bddf7d2393f9057a37fb9a9ccf839` adds a live cross-household event-delete check, preserving the owner's event after foreign update and delete attempts. The full local suite passed 447 tests (396 passed, 51 skipped), and push #330/PR #331 passed all five jobs. See the README for artifacts and the current acceptance limits.
 

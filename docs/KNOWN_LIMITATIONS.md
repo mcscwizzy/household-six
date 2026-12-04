@@ -1,6 +1,6 @@
 # Known limitations
 
-Docs-only head `77d6da562a94e61f365faebd42c262dcacdb0a01` had one PR browser-job timeout at `tests/e2e/core.mjs:2185`; unit/static, Compose and both CodeQL jobs passed, and the push run passed all five jobs. The app and E2E source did not change in that commit. A local rerun of Chromium and WebKit passed with 66 screenshots, so the timeout was not reproduced. The GitHub integration denied a single-job retry with 403. Keep the failed PR run visible in the verification record.
+Latest CI (December 4, 2026; code/test head `9874781c7c5bddf7d2393f9057a37fb9a9ccf839`): push #334 and PR #335 passed all five jobs, including 447 tests each (443 passed, 4 skipped), Compose restart/persistence, Chromium/WebKit, dependency audits and both CodeQL analyses. The artifacts are linked in the [README](../README.md). Earlier PR #333 had one browser timeout at `tests/e2e/core.mjs:2185`; local Chromium/WebKit rerun passed with 66 screenshots, and subsequent CI #335 passed the browser job. The earlier failure remains recorded as historical evidence.
 
 December 4 calendar-isolation follow-up (`9874781c7c5bddf7d2393f9057a37fb9a9ccf839`): live HTTP coverage now denies a foreign household's delete of an identified calendar event after a denied update, and verifies that the owner's event is unchanged. The full local suite passed 447 tests (396 passed, 51 skipped); push #330 and PR #331 passed all five CI jobs. This remains targeted coverage; the broad query/object-isolation audit is incomplete.
 
