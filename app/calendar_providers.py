@@ -564,6 +564,7 @@ def decrypt_provider_tokens(ciphertext, account_id, household_id, provider):
 def _pkce_challenge(verifier):
     if not isinstance(verifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", verifier):
         raise FeedFetchError("invalid_response")
+    # RFC 7636's S256 method requires SHA-256; this verifier is a CSPRNG secret, not a password.
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
@@ -588,6 +589,7 @@ def create_oauth_state(database, user, session_id_hash, provider, *, now=None):
     moment = _moment_iso(now)
     instant = datetime.fromisoformat(moment)
     state = secrets.token_urlsafe(32)
+    # Keep only a lookup digest of the 256-bit, one-use OAuth state in SQLite.
     state_hash = hashlib.sha256(state.encode("ascii")).hexdigest()
     verifier = secrets.token_urlsafe(32)
     verifier_ciphertext = _encrypt_secret(
@@ -620,6 +622,7 @@ def consume_oauth_state(database, state, provider, user, session_id_hash, *, now
             or provider not in {"google", "microsoft"}):
         return None
     now_iso = _moment_iso(now)
+    # Recompute the lookup digest for the session-bound, one-use state token.
     state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
     with database.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")

@@ -1,3 +1,4 @@
+import hashlib
 import unittest
 from urllib.parse import parse_qs, urlsplit
 import tempfile
@@ -42,6 +43,13 @@ class ProviderHTTPConnection:
 
 
 class CalendarProviderAdapterTest(unittest.TestCase):
+    def test_pkce_s256_matches_rfc7636_reference_vector(self):
+        verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        self.assertEqual(
+            calendar_providers._pkce_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        )
+
     def test_provider_configuration_is_opt_in_and_redirect_origins_are_trusted(self):
         with patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(calendar_providers.provider_configuration("google"))
@@ -429,6 +437,7 @@ class CalendarProviderMigrationTest(unittest.TestCase):
                 with engine.connect() as connection:
                     stored = connection.exec_driver_sql(
                         "SELECT state_hash,verifier_ciphertext FROM calendar_oauth_states").mappings().one()
+                self.assertEqual(stored["state_hash"], hashlib.sha256(state.encode("ascii")).hexdigest())
                 self.assertNotIn(state.encode(), stored["state_hash"].encode())
                 self.assertNotIn(verifier.encode(), stored["verifier_ciphertext"])
                 self.assertIsNone(consume_state(
