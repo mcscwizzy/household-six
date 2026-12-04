@@ -1,6 +1,6 @@
 # Private MCP
 
-Current candidate verification (December 3, 2026; application/test commit `8bfcabca8cd44425c531aeb49345d9629a4ad743`): the full Python suite passed 446 tests (395 passed, 51 skipped), view tests, compileall, diff check and populated Chromium/WebKit run. This continuation does not change MCP code or protocol behavior; CI is pending. Existing MCP access remains disabled by default and third-party client acceptance remains outstanding.
+Current candidate verification (December 3, 2026; application/test commit `b5a58b8a15f3159d57adbbc6897271074db54f28`): the full Python suite passed 447 tests (396 passed, 51 skipped), view tests, compileall, diff check and populated Chromium/WebKit run. This continuation does not change MCP code or protocol behavior; CI is pending. Existing MCP access remains disabled by default and third-party client acceptance remains outstanding.
 
 MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 
