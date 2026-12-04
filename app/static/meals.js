@@ -9,6 +9,7 @@ export function mealView(data, canEdit, shoppingList) {
   const label = day => formatDay(day, { month: 'short', day: 'numeric' });
   const days = [];
   const renderMeal = item => `<div class="meal-entry"><div><strong>${h(item.title)}</strong>
+    ${item.leftover ? '<span class="badge">Leftovers</span>' : ''}
     ${item.servings ? `<div class="item-detail">${item.servings} servings</div>` : ''}
     ${item.details ? `<div class="item-detail">${h(item.details)}</div>` : ''}</div>
     ${canEdit ? `<button class="text-button" data-meal-edit="${h(item.id)}" aria-label="Edit meal ${h(item.title)}">Edit</button>` : ''}</div>`;
@@ -52,6 +53,7 @@ export function mealForm(draft, recipes, fallbackDay) {
         ${draft?.recipe_id === item.id ? 'selected' : ''}>${h(item.title)}</option>`).join('')}</select></label>
     <label class="field">Meal name<input name="title" value="${h(draft?.id ? draft.title : '')}" maxlength="120"></label>
     <label class="field">Servings<input name="servings" type="number" min="1" max="1000" value="${draft?.servings || 4}" required></label>
+    <label class="calendar-checkbox"><input name="leftover" type="checkbox" ${draft?.leftover ? 'checked' : ''}> Leftovers</label>
     <label class="field">Notes<textarea name="details" maxlength="1000">${h(draft?.details)}</textarea></label>
     <div class="actions">
       <button class="primary">Save meal</button>

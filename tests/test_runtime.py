@@ -1272,6 +1272,38 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(write("/api/meals/groceries", sync)[1]["removed"], 1)
         self.assertEqual(self.request(owner, "/api/shopping")[1]["items"], [])
 
+    def test_leftover_meals_stay_in_the_plan_without_creating_grocery_items(self):
+        owner = self.client()
+        auth = self.setup_owner(owner)
+
+        def write(path, fields, method="POST"):
+            return self.request(owner, path, {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())},
+                                method=method)
+
+        _, recipe = write("/api/recipes", {
+            "title": "Roast chicken", "servings": 4, "instructions": "Roast.",
+            "ingredients": [{"name": "Chicken", "quantity": "1", "unit": "whole", "category": "Meat"}],
+        })
+        fields = {"date": "2026-12-07", "slot": "lunch", "recipeId": recipe["id"], "servings": 2,
+                  "leftover": True}
+        status, meal = write("/api/meals", fields)
+        self.assertEqual(status, 201)
+        self.assertTrue(meal["leftover"])
+        _, plan = self.request(owner, "/api/meals?date=2026-12-07")
+        self.assertTrue(next(entry for entry in plan["meals"] if entry["id"] == meal["id"])["leftover"])
+        grocery_sync = {"date": "2026-12-07", "listId": "default"}
+        self.assertEqual(write("/api/meals/groceries", grocery_sync)[1]["created"], 0)
+        self.assertEqual(self.request(owner, "/api/shopping")[1]["items"], [])
+
+        updated = {**fields, "leftover": False, "expectedVersion": 1}
+        status, meal = write(f"/api/meals/{meal['id']}", updated, "PUT")
+        self.assertEqual((status, meal["leftover"]), (200, False))
+        self.assertEqual(write("/api/meals/groceries", grocery_sync)[1]["created"], 1)
+        updated = {**fields, "leftover": True, "expectedVersion": 2}
+        self.assertEqual(write(f"/api/meals/{meal['id']}", updated, "PUT")[0], 200)
+        self.assertEqual(write("/api/meals/groceries", grocery_sync)[1]["removed"], 1)
+        self.assertEqual(self.request(owner, "/api/shopping")[1]["items"], [])
+
     @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_AI_LIVE") == "1", "requires a configured local Ollama model")
     def test_six_real_model_and_explicit_confirmation(self):
         owner = self.client()

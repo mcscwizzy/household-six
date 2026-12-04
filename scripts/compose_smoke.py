@@ -214,7 +214,7 @@ def create_and_complete():
                 + timedelta(days=1)).isoformat()
     _, planned_meal = request("/api/meals", "POST", {
         "csrf": csrf, "mutationId": str(uuid.uuid4()), "title": MEAL_TITLE,
-        "details": "Restart check", "date": meal_day, "slot": "dinner", "servings": 4,
+        "details": "Restart check", "date": meal_day, "slot": "dinner", "servings": 4, "leftover": True,
     })
     calendar_day = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
                     + timedelta(days=2)).isoformat()
@@ -330,7 +330,7 @@ def create_and_complete():
         raise AssertionError("checklist chore did not complete")
     if not habit_checkin["checked"] or habit_checkin["frequency"] != "weekly":
         raise AssertionError("weekly habit check-in was not saved")
-    if planned_meal["title"] != MEAL_TITLE:
+    if planned_meal["title"] != MEAL_TITLE or not planned_meal["leftover"]:
         raise AssertionError("planned meal was not saved")
     if calendar_event["title"] != CALENDAR_TITLE:
         raise AssertionError("calendar event was not saved")
@@ -581,6 +581,12 @@ def verify_persisted():
         raise AssertionError("pending chore approval did not notify an adult after restart")
     if not any(item["title"] == f"Meal planned: {MEAL_TITLE}" for item in adult_inbox["reminders"]):
         raise AssertionError("planned meal reminder did not persist across restart")
+    meal_day = (datetime.now(ZoneInfo(os.environ.get("HOUSEHOLD_TIMEZONE", "America/Chicago"))).date()
+                + timedelta(days=1)).isoformat()
+    _, meal_plan = request(f"/api/meals?date={meal_day}")
+    persisted_meal = next((item for item in meal_plan["meals"] if item["title"] == MEAL_TITLE), None)
+    if not persisted_meal or not persisted_meal["leftover"]:
+        raise AssertionError("leftover meal state did not survive restart")
     if not sign_in():
         raise AssertionError("the stored password did not authenticate after restart")
     SESSION_PATH.unlink(missing_ok=True)

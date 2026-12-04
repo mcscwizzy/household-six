@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { recipesView } from '../app/static/meals.js';
+import { mealForm, mealView, recipesView } from '../app/static/meals.js';
 import { formatRecipeIngredient } from '../app/static/recipe-units.js';
 
 const html = recipesView([{
@@ -13,6 +13,18 @@ const restoredDisplayHtml = recipesView([{
   ingredients: [{ quantity: 1, unit: 'cup', name: 'broth' }],
 }], true, 'adult', '', '', { 'family-soup': { unitSystem: 'metric', servings: 8 } });
 const serviceWorker = readFileSync(new URL('../app/static/sw.js', import.meta.url), 'utf8');
+const newMealForm = mealForm(null, [], '2026-12-07');
+const leftoverMealForm = mealForm({ id: 'leftovers', leftover: true, day: '2026-12-07', slot: 'lunch' }, [], '2026-12-07');
+const leftoverPlan = mealView({ weekStart: '2026-12-07', weekEnd: '2026-12-14', meals: [
+  { id: 'leftovers', title: 'Roast chicken', day: '2026-12-07', slot: 'lunch', leftover: true },
+] }, false, 'default');
+
+assert.match(newMealForm, /name="leftover" type="checkbox"/,
+  'new meal forms should let a household mark an entry as leftovers');
+assert.match(leftoverMealForm, /name="leftover" type="checkbox" checked/,
+  'editing a leftover meal should retain its saved state');
+assert.match(leftoverPlan, /Leftovers/,
+  'the meal plan should identify an entry marked as leftovers');
 
 assert.match(html, /Ingredient units/,
   'recipe cards should let a cook choose saved, US, or metric units');
@@ -28,7 +40,7 @@ assert.match(restoredDisplayHtml, /value="8" data-recipe-scale="4"/,
   'a recipe rerender should retain the requested serving scale without changing its base servings');
 assert.equal((restoredDisplayHtml.match(/473\.18 ml/g) || []).length, 2,
   'both the recipe card and cooking mode should render retained display choices');
-assert.match(serviceWorker, /household-six-shell-v44/,
+assert.match(serviceWorker, /household-six-shell-v45/,
   'the shell cache version should change when adding a static module');
 assert.match(serviceWorker, /'\/recipe-units\.js'/,
   'the offline shell should precache the recipe units module imported by the app');

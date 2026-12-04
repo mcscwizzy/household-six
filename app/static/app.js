@@ -1748,7 +1748,8 @@ app.addEventListener('submit', event => {
     fields.ingredients = [...form.querySelectorAll('.ingredient-fields')].map(row =>
       Object.fromEntries([...row.querySelectorAll('input')].map(input => [input.name, input.value])));
   } else {
-    Object.assign(fields, { date: source.get('date'), slot: source.get('slot'), recipeId: source.get('recipeId') });
+    Object.assign(fields, { date: source.get('date'), slot: source.get('slot'), recipeId: source.get('recipeId'),
+      leftover: source.get('leftover') === 'on' });
   }
   const base = isRecipe ? '/api/recipes' : '/api/meals';
   const path = domainDraft?.id ? `${base}/${encodeURIComponent(domainDraft.id)}` : base;

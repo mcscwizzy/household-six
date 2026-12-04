@@ -17,7 +17,8 @@ SLOTS = ("breakfast", "lunch", "dinner", "snack")
 RECIPE_SQL = """SELECT i.id,i.title,i.details,i.version,r.servings,r.instructions FROM items i
     LEFT JOIN recipes r ON i.id=r.id AND i.household_id=r.household_id
     WHERE i.household_id=:h AND i.kind='recipe' AND i.deleted_at IS NULL"""
-MEAL_SQL = """SELECT i.id,i.title,i.details,i.version,i.due_at,s.day,s.slot,s.recipe_id,s.servings,recipe.title AS recipe_title
+MEAL_SQL = """SELECT i.id,i.title,i.details,i.version,i.due_at,s.day,s.slot,s.recipe_id,s.servings,
+    s.leftover,recipe.title AS recipe_title
     FROM items i LEFT JOIN meal_slots s ON i.id=s.id AND i.household_id=s.household_id
     LEFT JOIN items recipe ON recipe.id=s.recipe_id AND recipe.household_id=s.household_id AND recipe.kind='recipe'
     WHERE i.household_id=:h AND i.kind='meal' AND i.deleted_at IS NULL"""
@@ -83,7 +84,8 @@ def plan(database, user, date_value=None):
             legacy_day = local_day(item["due_at"], zone) if not item["day"] else None
             day_text = item["day"] or (legacy_day.isoformat() if legacy_day else "")
             if not day_text or start <= day_text < end:
-                meals.append(dict(item, day=day_text, slot=item["slot"] or "dinner"))
+                meals.append(dict(item, day=day_text, slot=item["slot"] or "dinner",
+                                  leftover=bool(item["leftover"])))
         lists = statement(connection, "SELECT id,name FROM shopping_lists WHERE household_id=:h ORDER BY name",
                           h=household).mappings()
         return {"weekStart": start, "weekEnd": end, "date": day.isoformat(), "meals": meals,
@@ -162,7 +164,10 @@ def current_entity(connection, household, operation, entity):
         selected = row(connection, MEAL_SQL + " AND i.id=:id", h=household, id=entity)
     if not selected:
         raise DomainError(404, "This recipe or meal was not found.")
-    return dict(selected)
+    result = dict(selected)
+    if not recipe:
+        result["leftover"] = bool(result["leftover"])
+    return result
 
 
 def sync_meal_reminder(connection, user, meal_id):
@@ -217,6 +222,9 @@ def save(connection, user, operation, target, data):
         day = None
     else:
         day = parse_date(data.get("date")).isoformat()
+        leftover = data.get("leftover", False)
+        if type(leftover) is not bool:
+            raise DomainError(422, "Choose whether this planned meal uses leftovers.")
         recipe_id = clean(data.get("recipeId", ""), 64) or None
         slot = data.get("slot")
         if slot not in SLOTS:
@@ -232,6 +240,8 @@ def save(connection, user, operation, target, data):
         if not title:
             raise DomainError(422, "Give this meal a name or choose a recipe.")
     values = {**params, "title": title, "details": details, "day": day, "v": version, "count": count}
+    if not is_recipe:
+        values["leftover"] = int(leftover)
     if target:
         statement(connection, """UPDATE items SET title=:title,details=:details,due_at=:day,version=:v,
             updated_at=CURRENT_TIMESTAMP WHERE id=:id AND household_id=:h""", **values)
@@ -251,9 +261,10 @@ def save(connection, user, operation, target, data):
             statement(connection, "INSERT INTO recipe_tags(household_id,recipe_id,tag) VALUES(:h,:id,:tag)",
                       h=household, id=entity, tag=tag)
     else:
-        statement(connection, """INSERT INTO meal_slots(id,household_id,day,slot,recipe_id,servings)
-            VALUES(:id,:h,:day,:slot,:recipe,:count) ON CONFLICT(id) DO UPDATE SET
-            day=:day,slot=:slot,recipe_id=:recipe,servings=:count WHERE household_id=:h""",
+        statement(connection, """INSERT INTO meal_slots
+            (id,household_id,day,slot,recipe_id,servings,leftover)
+            VALUES(:id,:h,:day,:slot,:recipe,:count,:leftover) ON CONFLICT(id) DO UPDATE SET
+            day=:day,slot=:slot,recipe_id=:recipe,servings=:count,leftover=:leftover WHERE household_id=:h""",
                   **values, slot=slot, recipe=recipe_id)
     return entity, version
 
@@ -263,7 +274,8 @@ def grocery_targets(connection, household, start, end):
         FROM meal_slots m JOIN items i ON i.id=m.id AND i.household_id=m.household_id
         JOIN recipes r ON r.id=m.recipe_id AND r.household_id=m.household_id
         JOIN recipe_ingredients g ON g.recipe_id=r.id AND g.household_id=r.household_id
-        WHERE m.household_id=:h AND i.deleted_at IS NULL AND m.day>=:start AND m.day<:end
+        WHERE m.household_id=:h AND i.deleted_at IS NULL AND m.leftover=0
+        AND m.day>=:start AND m.day<:end
         ORDER BY m.day,m.id,g.position""", h=household, start=start, end=end).mappings()
     totals = {}
     for ingredient in rows:

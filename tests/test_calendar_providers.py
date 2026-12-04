@@ -360,7 +360,7 @@ class CalendarProviderMigrationTest(unittest.TestCase):
                 connection.rollback()
             with engine.connect() as connection:
                 self.assertEqual(connection.exec_driver_sql(
-                    "SELECT max(version) FROM schema_migrations").scalar_one(), 47)
+                    "SELECT max(version) FROM schema_migrations").scalar_one(), 48)
                 self.assertEqual(connection.exec_driver_sql(
                     "SELECT count(*) FROM calendar_provider_accounts").scalar_one(), 2)
 

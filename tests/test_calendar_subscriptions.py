@@ -473,7 +473,7 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
                 "2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", 2, "preserved-owner",
                 "2026-12-01T10:00:00Z", "2026-12-02T12:00:00Z", "ics", None,
             ))
-            self.assertEqual(version, 47)
+            self.assertEqual(version, 48)
             self.assertIn("calendar_subscriptions", event_trigger)
             with engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")

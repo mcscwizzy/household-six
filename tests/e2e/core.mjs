@@ -940,6 +940,19 @@ for (const engine of engines) {
   await page.locator('#grocery-sync-form').getByLabel('Shopping list').selectOption({ label: listName });
   await page.getByRole('button', { name: 'Sync groceries for this week' }).click();
   await page.getByText(/Groceries synced/).waitFor();
+  await page.getByRole('button', { name: /Plan lunch on/ }).first().click();
+  await page.locator('#meal-form select[name=recipeId]').selectOption({ label: recipeName });
+  await page.getByLabel('Leftovers').check();
+  await page.getByRole('button', { name: 'Save meal' }).click();
+  await page.getByRole('heading', { name: 'Meal plan' }).waitFor();
+  await page.getByText('Leftovers', { exact: true }).first().waitFor();
+  const leftoverSync = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/meals/groceries' && response.request().method() === 'POST';
+  });
+  await page.getByRole('button', { name: 'Sync groceries for this week' }).click();
+  assert.deepEqual(await (await leftoverSync).json(), { created: 0, updated: 0, removed: 0 },
+    `${engine.name()} a separate leftover serving should not duplicate recipe groceries`);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: `${artifactDir}/${engine.name()}-meal-plan.png`, fullPage: true });
   screenshots.push(`${engine.name()}-meal-plan.png`);
@@ -2492,7 +2505,7 @@ for (const engine of engines) {
   await page.getByText(taskTitle, { exact: true }).waitFor();
   await captureOfflineScreen(page, engine, 'chores');
   await page.getByRole('button', { name: 'Meals', exact: true }).click();
-  await page.getByText(recipeName, { exact: true }).waitFor();
+  await page.getByText(recipeName, { exact: true }).first().waitFor();
   await captureOfflineScreen(page, engine, 'meals');
   await page.getByRole('button', { name: 'Shopping', exact: true }).click();
   await page.getByText('Rolled oats', { exact: true }).first().waitFor();
