@@ -2207,15 +2207,15 @@ class RuntimeTest(unittest.TestCase):
             "household_id": foreign_auth["user"]["householdId"],
         }
 
-        def write(path, values):
+        def write(path, values, method="POST"):
             request_id = str(uuid.uuid4())
             spoofed = self.request(owner, path, {
                 **values, **spoof, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
-            })
+            }, method=method)
             if spoofed[0] == 422:
                 return self.request(owner, path, {
                     **values, "csrf": owner_auth["csrf"], "mutationId": request_id,
-                })
+                }, method=method)
             return spoofed
 
         checks = []
@@ -2391,6 +2391,41 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         checks.append(("/api/allowance", allowance_schedule["id"]))
+
+        today_defaults = self.request(owner, "/api/dashboard/preferences")[1]
+        status, _ = write("/api/dashboard/preferences", {
+            "visibleSections": today_defaults["visibleSections"][:1],
+            "sectionOrder": today_defaults["sectionOrder"],
+            "expectedVersion": today_defaults["version"],
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        owner_today = self.request(owner, "/api/dashboard/preferences")[1]
+        foreign_today = self.request(foreign, "/api/dashboard/preferences")[1]
+        self.assertEqual(owner_today["visibleSections"], today_defaults["visibleSections"][:1])
+        self.assertEqual(foreign_today, today_defaults)
+
+        status, _ = write("/api/dashboard/display-preferences", {
+            "expectedVersion": 0, "enabledWidgets": ["chores"], "showClock": True,
+            "showCalendar": False, "screensaverEnabled": True, "displayStart": "06:00",
+            "displayEnd": "22:00", "quietStart": "22:00", "quietEnd": "06:00",
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        owner_display = self.request(owner, "/api/dashboard/display-preferences")[1]
+        foreign_display = self.request(foreign, "/api/dashboard/display-preferences")[1]
+        self.assertEqual(owner_display["enabledWidgets"], ["chores"])
+        self.assertEqual(foreign_display["enabledWidgets"], ["appointments", "chores", "meals", "announcements", "photos"])
+        self.assertIsNone(foreign_display["quietStart"])
+
+        status, _ = write("/api/photos/preferences", {
+            "intervalSeconds": 25, "playbackOrder": "random", "expectedVersion": 0,
+        }, method="PUT")
+        self.assertEqual(status, 200)
+        owner_photo_preferences = self.request(owner, "/api/photos")[1]["preferences"]
+        foreign_photo_preferences = self.request(foreign, "/api/photos")[1]["preferences"]
+        self.assertEqual(owner_photo_preferences,
+                         {"intervalSeconds": 25, "playbackOrder": "random", "version": 1})
+        self.assertEqual(foreign_photo_preferences,
+                         {"intervalSeconds": 10, "playbackOrder": "sequential", "version": 0})
 
         for path, record_id in checks:
             with self.subTest(path=path, record_id=record_id):
