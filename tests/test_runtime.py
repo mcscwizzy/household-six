@@ -3400,6 +3400,13 @@ class RuntimeTest(unittest.TestCase):
             "fuel": "gasoline", "odometer": 10000,
         })
         self.assertEqual(status, 201)
+        owner_targets_status, owner_targets = self.request(owner, "/api/documents/targets")
+        foreign_targets_status, foreign_targets = self.request(foreign, "/api/documents/targets")
+        self.assertEqual((owner_targets_status, foreign_targets_status), (200, 200))
+        self.assertIn({"id": event["id"], "title": "School visit", "type": "event"}, owner_targets["targets"])
+        foreign_target_ids = {target["id"] for target in foreign_targets["targets"]}
+        self.assertEqual(foreign_target_ids, {foreign_event["id"], foreign_maintenance["id"], foreign_vehicle["id"]})
+        self.assertNotIn(event["id"], foreign_target_ids)
 
         def upload(client, auth, *, title, scope, name, category="school", content=image,
                    content_type="image/png", target=None, extra_metadata=None):
