@@ -149,6 +149,98 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
             calendar_subscriptions._dav_multistatus(xml)
         self.assertEqual(rejected_xml.exception.code, "invalid_response")
 
+    def test_caldav_write_uses_same_origin_href_and_etag_preconditions(self):
+        response = FakeResponse(status=204, headers={"etag": '"revision-2"'})
+        connection = FakeCalDAVConnection(response)
+        body = b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+
+        result = calendar_subscriptions.write_caldav_resource(
+            "https://calendar.example/dav/family/", "events/event-1.ics",
+            "family@example.test", "app-password", method="PUT", body=body,
+            etag='"revision-1"', resolver=self.resolve("8.8.4.4"),
+            connection_factory=lambda *_args: connection,
+        )
+
+        self.assertEqual((result.status, result.etag), (204, '"revision-2"'))
+        method, target, sent_body, headers = connection.request_args
+        self.assertEqual((method, target, sent_body), ("PUT", "/dav/family/events/event-1.ics", body))
+        self.assertEqual(headers["If-Match"], '"revision-1"')
+        self.assertNotIn("If-None-Match", headers)
+        self.assertEqual(headers["Content-Type"], "text/calendar; charset=utf-8")
+        self.assertTrue(connection.closed)
+
+    def test_caldav_write_uses_create_guard_and_preserves_precondition_conflict(self):
+        response = FakeResponse(status=412)
+        connection = FakeCalDAVConnection(response)
+
+        result = calendar_subscriptions.write_caldav_resource(
+            "https://calendar.example/dav/family/", "/dav/family/events/new.ics",
+            "family@example.test", "app-password", method="PUT", body=b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+            etag=None, resolver=self.resolve("8.8.4.4"),
+            connection_factory=lambda *_args: connection,
+        )
+
+        self.assertEqual(result.status, 412)
+        self.assertEqual(connection.request_args[3]["If-None-Match"], "*")
+        self.assertNotIn("If-Match", connection.request_args[3])
+
+    def test_caldav_write_rejects_cross_origin_href_and_unconditional_delete(self):
+        with self.assertRaises(FeedFetchError) as outside:
+            calendar_subscriptions.write_caldav_resource(
+                "https://calendar.example/dav/family/", "https://other.example/leak.ics",
+                "family@example.test", "app-password", method="PUT", body=b"x",
+                etag=None, resolver=self.resolve("8.8.4.4"),
+                connection_factory=lambda *_args: self.fail("must not connect"),
+            )
+        self.assertEqual(outside.exception.code, "invalid_response")
+
+        with self.assertRaises(FeedFetchError) as missing_etag:
+            calendar_subscriptions.write_caldav_resource(
+                "https://calendar.example/dav/family/", "event.ics", "family@example.test",
+                "app-password", method="DELETE", body=None, etag=None,
+                resolver=self.resolve("8.8.4.4"),
+                connection_factory=lambda *_args: self.fail("must not connect"),
+            )
+        self.assertEqual(missing_etag.exception.code, "invalid_response")
+
+        for path in ("/dav/family/%2e%2e/private.ics", "/dav/family/%252e%252e/private.ics"):
+            with self.subTest(path=path), self.assertRaises(FeedFetchError) as traversal:
+                calendar_subscriptions.write_caldav_resource(
+                    "https://calendar.example/dav/family/", path, "family@example.test",
+                    "app-password", method="PUT", body=b"x", etag=None,
+                    resolver=self.resolve("8.8.4.4"),
+                    connection_factory=lambda *_args: self.fail("must not connect"),
+                )
+            self.assertEqual(traversal.exception.code, "invalid_response")
+
+    def test_caldav_delete_requires_and_sends_the_current_resource_etag(self):
+        connection = FakeCalDAVConnection(FakeResponse(status=204))
+
+        result = calendar_subscriptions.write_caldav_resource(
+            "https://calendar.example/dav/family/", "events/event-1.ics",
+            "family@example.test", "app-password", method="DELETE", etag='"revision-4"',
+            resolver=self.resolve("8.8.4.4"),
+            connection_factory=lambda *_args: connection,
+        )
+
+        self.assertEqual(result.status, 204)
+        method, target, body, headers = connection.request_args
+        self.assertEqual((method, target, body), ("DELETE", "/dav/family/events/event-1.ics", None))
+        self.assertEqual(headers["If-Match"], '"revision-4"')
+        self.assertNotIn("If-None-Match", headers)
+
+    def test_caldav_conditional_writes_reject_weak_or_malformed_etags(self):
+        for etag in ('W/"weak"', '"bad"etag"', '"line\nbreak"'):
+            with self.subTest(etag=etag), self.assertRaises(FeedFetchError) as rejected:
+                calendar_subscriptions.write_caldav_resource(
+                    "https://calendar.example/dav/family/", "events/event-1.ics",
+                    "family@example.test", "app-password", method="PUT",
+                    body=b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", etag=etag,
+                    resolver=self.resolve("8.8.4.4"),
+                    connection_factory=lambda *_args: self.fail("must not connect"),
+                )
+            self.assertEqual(rejected.exception.code, "invalid_response")
+
     def test_caldav_discovery_supports_a_public_ip_literal_without_dns(self):
         connection = FakeCalDAVConnection(FakeResponse(status=207, body=(
             b'<d:multistatus xmlns:d="DAV:"/>'

@@ -1,4 +1,4 @@
-"""Bounded, read-only HTTPS transport for household iCalendar subscriptions."""
+"""Bounded HTTPS transport for household iCalendar subscriptions."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import base64
@@ -12,7 +12,7 @@ import ssl
 import threading
 import uuid
 import xml.etree.ElementTree as ET
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from app.mutations import DomainError, Mutation, clean, row, statement
@@ -156,6 +156,18 @@ def _safe_validator(value):
         return None
     if (not isinstance(value, str) or len(value) > MAX_VALIDATOR_LENGTH
             or any(ord(character) < 0x20 or ord(character) > 0x7e for character in value)):
+        raise FeedFetchError("invalid_response")
+    return value
+
+
+def _strong_etag(value):
+    try:
+        value = _safe_validator(value)
+    except FeedFetchError:
+        raise FeedFetchError("invalid_response") from None
+    if (len(value) < 2 or not value.startswith('"') or not value.endswith('"')
+            or any(character == '"' or ord(character) < 0x21 or ord(character) > 0x7e
+                   for character in value[1:-1])):
         raise FeedFetchError("invalid_response")
     return value
 
@@ -590,6 +602,139 @@ def fetch_caldav_feed(url, username, password, *, resolver=_system_resolver, con
             _ACTIVE_FETCH.release()
 
     threading.Thread(target=run_fetch, name="caldav-feed-fetch", daemon=True).start()
+    try:
+        ok, result = completion.get(timeout=FETCH_TIMEOUT_SECONDS)
+    except queue.Empty:
+        cancelled.set()
+        with connection_lock:
+            connection = connection_state["connection"]
+        if connection is not None:
+            _abort_connection(connection)
+        raise FeedFetchError("network_error") from None
+    if not ok:
+        raise result
+    return result
+
+
+def _write_caldav_once(base_url, href, username, password, method, body, etag, *,
+                       resolver, connection_factory, timeout, cancelled,
+                       connection_state, connection_lock):
+    if method not in {"PUT", "DELETE"}:
+        raise FeedFetchError("invalid_response")
+    if (not isinstance(username, str) or not isinstance(password, str) or ":" in username
+            or not 1 <= len(username) <= 320 or not 1 <= len(password) <= 512
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in username + password)):
+        raise FeedFetchError("invalid_response")
+    if method == "PUT":
+        if not isinstance(body, bytes) or not body:
+            raise FeedFetchError("invalid_response")
+        if len(body) > MAX_FEED_BYTES:
+            raise FeedFetchError("too_large")
+    elif body is not None:
+        raise FeedFetchError("invalid_response")
+    if etag is not None:
+        etag = _strong_etag(etag)
+    if method == "DELETE" and etag is None:
+        # Never issue an unconditional remote deletion.
+        raise FeedFetchError("invalid_response")
+    host, address, _base_target = validate_feed_url(base_url, resolver=resolver)
+    parsed_base = urlsplit(base_url)
+    if parsed_base.query or parsed_base.fragment:
+        raise FeedFetchError("invalid_url")
+    _resource_url, target = _dav_href(base_url, href, host)
+    collection_prefix = (parsed_base.path or "/").rstrip("/") + "/"
+    try:
+        decoded_path = unquote(target, errors="strict")
+        decoded_prefix = unquote(collection_prefix, errors="strict")
+    except (UnicodeDecodeError, ValueError):
+        raise FeedFetchError("invalid_response") from None
+    if (not target.startswith(collection_prefix) or not decoded_path.startswith(decoded_prefix)
+            or "%" in decoded_path or "\\" in decoded_path
+            or any(segment in {".", ".."} for segment in decoded_path.split("/"))
+            or any(ord(character) < 0x20 or ord(character) == 0x7f for character in decoded_path)):
+        raise FeedFetchError("invalid_response")
+    if cancelled.is_set():
+        raise FeedFetchError("network_error")
+    token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    headers = {"Accept": "application/xml", "Accept-Encoding": "identity",
+               "Authorization": "Basic " + token,
+               "User-Agent": "HouseholdSix-Calendar/1.0"}
+    if method == "PUT":
+        headers["Content-Type"] = "text/calendar; charset=utf-8"
+    if etag is None:
+        headers["If-None-Match"] = "*"
+    else:
+        headers["If-Match"] = etag
+    connection = None
+    try:
+        factory = connection_factory or _PinnedHTTPSConnection
+        connection = factory(host, address, timeout, ssl.create_default_context())
+        with connection_lock:
+            connection_state["connection"] = connection
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
+        connection.request(method, target, body=body, headers=headers)
+        response = connection.getresponse()
+        status = int(response.status)
+        if 300 <= status < 400:
+            raise FeedFetchError("redirect")
+        if status in {408, 429} or status >= 500:
+            raise FeedFetchError("network_error")
+        if status not in {200, 201, 204, 404, 409, 412}:
+            raise FeedFetchError("invalid_status")
+        encoding = response.getheader("Content-Encoding")
+        if encoding and encoding.strip().lower() not in {"", "identity"}:
+            raise FeedFetchError("invalid_response")
+        response_etag = response.getheader("ETag")
+        if response_etag is not None:
+            response_etag = _strong_etag(response_etag)
+        return FeedResponse(status, b"", response_etag, None)
+    except FeedFetchError:
+        raise
+    except (OSError, TimeoutError, ssl.SSLError, http.client.HTTPException, ValueError):
+        raise FeedFetchError("network_error") from None
+    except Exception:
+        raise FeedFetchError("network_error") from None
+    finally:
+        if connection is not None:
+            _abort_connection(connection)
+            with connection_lock:
+                if connection_state.get("connection") is connection:
+                    connection_state["connection"] = None
+
+
+def write_caldav_resource(base_url, href, username, password, *, method, body=None, etag=None,
+                          resolver=_system_resolver, connection_factory=None):
+    """Write one same-origin resource with conditional PUT/DELETE semantics.
+
+    A missing ETag makes PUT create-only. Updates and deletions require the
+    caller's exact server ETag, so a stale local copy cannot silently overwrite
+    a newer remote event.
+    """
+    if not _ACTIVE_FETCH.acquire(blocking=False):
+        raise FeedFetchError("network_error")
+    completion = queue.Queue(maxsize=1)
+    cancelled = threading.Event()
+    connection_state = {"connection": None}
+    connection_lock = threading.Lock()
+
+    def run_write():
+        outcome = None
+        try:
+            outcome = (True, _write_caldav_once(
+                base_url, href, username, password, method, body, etag,
+                resolver=resolver, connection_factory=connection_factory,
+                timeout=FETCH_TIMEOUT_SECONDS, cancelled=cancelled,
+                connection_state=connection_state, connection_lock=connection_lock))
+        except FeedFetchError as error:
+            outcome = (False, error)
+        except Exception:
+            outcome = (False, FeedFetchError("network_error"))
+        finally:
+            completion.put_nowait(outcome or (False, FeedFetchError("network_error")))
+            _ACTIVE_FETCH.release()
+
+    threading.Thread(target=run_write, name="caldav-write", daemon=True).start()
     try:
         ok, result = completion.get(timeout=FETCH_TIMEOUT_SECONDS)
     except queue.Empty:
