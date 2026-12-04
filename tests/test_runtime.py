@@ -1936,6 +1936,153 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn(record_id, json.dumps(payload, sort_keys=True))
 
+    def test_untrusted_household_fields_never_choose_insert_scope(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        spoof = {
+            "householdId": foreign_auth["user"]["householdId"],
+            "household_id": foreign_auth["user"]["householdId"],
+        }
+
+        def write(path, values):
+            request_id = str(uuid.uuid4())
+            spoofed = self.request(owner, path, {
+                **values, **spoof, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+            if spoofed[0] == 422:
+                return self.request(owner, path, {
+                    **values, "csrf": owner_auth["csrf"], "mutationId": request_id,
+                })
+            return spoofed
+
+        checks = []
+        future_date = "2035-04-06"
+        status, member = write("/api/members", {
+            "displayName": "Scope child", "username": "scope-child", "role": "child",
+            "password": "A disposable child password",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/members", member["id"]))
+
+        status, task = write("/api/items", {"kind": "task", "title": "Scope task"})
+        self.assertEqual(status, 201)
+        checks.append(("/api/items?kind=task", task["id"]))
+
+        status, chore = write("/api/chores", {
+            "title": "Scope chore", "start": future_date, "repeat": "once", "routine": "anytime",
+            "assignees": [member["id"]], "points": 1,
+        })
+        self.assertEqual(status, 201)
+        checks.append((f"/api/chores?date={future_date}", chore["id"]))
+
+        status, reward = write("/api/rewards", {"title": "Scope reward", "points": 5})
+        self.assertEqual(status, 201)
+        checks.append(("/api/rewards", reward["id"]))
+
+        status, recipe = write("/api/recipes", {
+            "title": "Scope recipe", "servings": 2, "instructions": "Mix and bake.",
+            "ingredients": [{"name": "Flour", "quantity": "1", "unit": "cup"}],
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/recipes", recipe["id"]))
+
+        status, meal = write("/api/meals", {
+            "date": future_date, "slot": "dinner", "recipeId": recipe["id"], "servings": 2,
+        })
+        self.assertEqual(status, 201)
+        checks.append((f"/api/meals?date={future_date}", meal["id"]))
+
+        status, habit = write("/api/habits", {"title": "Scope habit"})
+        self.assertEqual(status, 201)
+        checks.append(("/api/habits", habit["id"]))
+
+        status, announcement = write("/api/announcements", {
+            "title": "Scope announcement", "details": "Synthetic", "pinned": False,
+            "expiresOn": "2100-12-01", "memberIds": [],
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/announcements", announcement["id"]))
+
+        status, inventory = write("/api/inventory", {
+            "title": "Scope inventory", "location": "pantry", "quantity": "2",
+            "unit": "cans", "threshold": "0",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/inventory", inventory["id"]))
+
+        status, schedule = write("/api/maintenance", {
+            "title": "Scope maintenance", "category": "hvac", "dueOn": future_date, "frequency": "once",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/maintenance", schedule["id"]))
+
+        status, vehicle = write("/api/vehicles", {
+            "make": "Toyota", "model": "Prius", "year": 2022, "fuel": "hybrid", "odometer": 28000,
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/vehicles", vehicle["id"]))
+
+        status, service = write("/api/vehicles/services", {
+            "vehicleId": vehicle["id"], "serviceType": "Scope service", "performedOn": future_date,
+            "odometer": 28000, "costCents": 4600,
+        })
+        self.assertEqual(status, 201)
+        checks.append((f"/api/vehicles/history?date_from={future_date}&date_to={future_date}", service["id"]))
+
+        status, income = write("/api/budget/income", {
+            "month": "2035-04", "source": "Scope income", "amount": "1200.01",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/budget?month=2035-04", income["id"]))
+
+        status, expense = write("/api/budget/expenses", {
+            "date": future_date, "category": "Utilities", "description": "Scope expense", "amount": "31.27",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/budget?month=2035-04", expense["id"]))
+
+        status, devotional = write("/api/devotional", {
+            "title": "Scope devotional", "scriptureReference": "Psalm 23:1",
+            "content": "Household-provided text.", "visibility": "family",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/devotional", devotional["id"]))
+
+        status, emergency = write("/api/emergency", {
+            "category": "emergency_contact", "title": "Scope contact", "contactName": "Synthetic contact",
+            "phone": "555-0182",
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/emergency", emergency["id"]))
+
+        invitation_body = {
+            "csrf": owner_auth["csrf"], "role": "adult", **spoof,
+        }
+        status, invitation = self.request(owner, "/api/invitations", invitation_body)
+        if status == 422:
+            status, invitation = self.request(owner, "/api/invitations", {
+                "csrf": owner_auth["csrf"], "role": "adult",
+            })
+        self.assertEqual(status, 201)
+        checks.append(("/api/invitations", invitation["id"]))
+
+        status, reminder = write("/api/reminders", {
+            "title": "Scope reminder", "category": "routine", "dueAt": "2035-04-06T09:00:00-05:00",
+            "memberIds": [owner_auth["user"]["id"]],
+        })
+        self.assertEqual(status, 201)
+        checks.append(("/api/notifications", reminder["id"]))
+
+        for path, record_id in checks:
+            with self.subTest(path=path, record_id=record_id):
+                owner_status, owner_payload = self.request(owner, path)
+                foreign_status, foreign_payload = self.request(foreign, path)
+                self.assertEqual(owner_status, 200)
+                self.assertEqual(foreign_status, 200)
+                self.assertIn(record_id, json.dumps(owner_payload, sort_keys=True))
+                self.assertNotIn(record_id, json.dumps(foreign_payload, sort_keys=True))
+
     def test_announcements_expire_and_acknowledge_per_member(self):
         owner, child = self.client(), self.client()
         auth = self.setup_owner(owner)

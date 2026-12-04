@@ -65,6 +65,7 @@ Migrations are additive. Retain the old image and a verified backup until the up
 
 ## Production readiness checklist
 
+- Complete the device-by-device [physical household acceptance checklist](TESTING.md#physical-household-acceptance-checklist) and record each result before calling the system accepted.
 - Confirm architecture, Container Manager/Compose version, local volume behavior, health status and automatic restart after a DSM reboot.
 - Verify trusted HTTPS, Secure cookies, correct reverse-proxy `Host`, certificate renewal and firewall rules on the actual NAS and household devices.
 - Keep router port forwarding disabled. Confirm the app port is loopback-only unless the NAS firewall restricts it to the reverse proxy and trusted LAN.
