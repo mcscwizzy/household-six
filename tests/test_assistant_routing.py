@@ -120,6 +120,37 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
             with engine.connect() as connection:
                 self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM inventory_stock").scalar_one(), 0)
 
+    def test_malformed_model_output_fails_closed_without_creating_a_proposal(self):
+        class MalformedModel:
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, *_args, **_kwargs):
+                self.calls += 1
+                return '{"title":'
+
+        model = MalformedModel()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "household.sqlite3")
+            database.migrate(path)
+            engine = database.engine(path)
+            with engine.begin() as connection:
+                statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                    VALUES('owner','home','owner','unused','Owner','owner')""")
+                statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
+                    VALUES('recipe-job','home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                          payload=json.dumps({"text": "Please extract a recipe from this note.", "image": None}))
+
+            self.assertTrue(assistant.run_once(engine, model))
+            job = assistant.list_jobs(engine, {**USER, "id": "owner", "household_id": "home"})["jobs"][0]
+            self.assertEqual(model.calls, 1)
+            self.assertEqual(job["state"], "failed")
+            self.assertEqual(job["result"]["processingMode"], "local_model")
+            self.assertNotIn("title", job["result"])
+            with engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM recipes").scalar_one(), 0)
+
     def test_explicit_calendar_date_and_time_are_parsed_exactly(self):
         routed = assistant.deterministic_interpret(
             "calendar", "Schedule the dentist appointment on 2027-02-11 from 15:30 to 16:15.", USER)
