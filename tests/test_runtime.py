@@ -3196,11 +3196,14 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(event_status, 201)
 
-        def upload(client, auth, *, title, scope, name, category="school", content=image, content_type="image/png", target=None):
+        def upload(client, auth, *, title, scope, name, category="school", content=image,
+                   content_type="image/png", target=None, extra_metadata=None):
             metadata = {"title": title, "description": "Household file", "category": category,
                         "accessScope": scope, "originalName": name, "contentType": content_type}
             if target:
                 metadata.update({"targetType": target[0], "targetId": target[1]})
+            if extra_metadata:
+                metadata.update(extra_metadata)
             body = json.dumps(metadata).encode() + b"\n" + content
             req = urllib.request.Request(self.base + "/api/documents", body,
                 {"Content-Type": "application/octet-stream", "X-CSRF-Token": auth["csrf"], "X-Mutation-Id": str(uuid.uuid4())},
@@ -3292,6 +3295,17 @@ class RuntimeTest(unittest.TestCase):
         bad = upload(owner, owner_auth, title="Bad content", scope="household", name="bad.png",
                      content=b"not a PNG", content_type="image/png")
         self.assertEqual(bad[0], 422)
+        for field_name in ("householdId", "household_id"):
+            status, result = upload(owner, owner_auth, title="Scope probe", scope="adults",
+                name="scope-probe.png", extra_metadata={field_name: foreign_auth["user"]["householdId"]})
+            with self.subTest(upload="document", field=field_name):
+                if status == 201:
+                    owner_ids = {doc["id"] for doc in self.request(owner, "/api/documents")[1]["documents"]}
+                    foreign_ids = {doc["id"] for doc in self.request(foreign, "/api/documents")[1]["documents"]}
+                    self.assertIn(result["id"], owner_ids)
+                    self.assertNotIn(result["id"], foreign_ids)
+                else:
+                    self.assertEqual(status, 400)
 
     def test_photo_record_and_file_access_are_household_and_role_scoped(self):
         owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
@@ -3309,10 +3323,13 @@ class RuntimeTest(unittest.TestCase):
                  + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
         thumbnail = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9"
 
-        def upload(*, scope="household", display_allowed=False, name="family.png", content=image, content_type="image/png"):
+        def upload(*, scope="household", display_allowed=False, name="family.png", content=image,
+                   content_type="image/png", extra_metadata=None):
             metadata = {"album": "Family", "caption": "Park day", "accessScope": scope,
                 "displayAllowed": display_allowed, "originalName": name, "contentType": content_type,
                 "fileSize": len(content), "thumbnailSize": len(thumbnail)}
+            if extra_metadata:
+                metadata.update(extra_metadata)
             body = json.dumps(metadata).encode() + b"\n" + content + thumbnail
             req = urllib.request.Request(self.base + "/api/photos", body,
                 {"Content-Type": "application/octet-stream", "X-CSRF-Token": owner_auth["csrf"],
@@ -3376,6 +3393,17 @@ class RuntimeTest(unittest.TestCase):
             headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")[0], 200)
         self.assertEqual(self.request(owner, "/api/photos/search", {"q": "Park", "extra": "bad"},
             headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")[0], 422)
+        for field_name in ("householdId", "household_id"):
+            status, result = upload(scope="adults", name="scope-probe.png",
+                extra_metadata={field_name: foreign_auth["user"]["householdId"]})
+            with self.subTest(upload="photo", field=field_name):
+                if status == 201:
+                    owner_ids = {photo["id"] for photo in self.request(owner, "/api/photos")[1]["photos"]}
+                    foreign_ids = {photo["id"] for photo in self.request(foreign, "/api/photos")[1]["photos"]}
+                    self.assertIn(result["id"], owner_ids)
+                    self.assertNotIn(result["id"], foreign_ids)
+                else:
+                    self.assertEqual(status, 400)
 
     def test_invitation_claim_and_parent_pin_managed_profile_switch(self):
         owner = self.client()
