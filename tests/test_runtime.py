@@ -1669,6 +1669,35 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(first, "/api/items", {**replay, "title": "Changed content"})[0], 409)
         self.assertEqual(self.request(second, "/api/items?kind=task")[1]["items"], [])
 
+    def test_cross_household_profile_and_parent_pin_writes_stay_in_actor_home(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_profile_before = self.request(foreign, "/api/me")[1]["user"]
+
+        status, _ = self.request(owner, "/api/members/profile", {
+            "csrf": owner_auth["csrf"], "targetId": foreign_profile_before["id"],
+            "displayName": "Cross-household profile overwrite",
+        }, method="PUT")
+        self.assertEqual(status, 404)
+        foreign_profile_after = self.request(foreign, "/api/me")[1]["user"]
+        self.assertEqual(foreign_profile_after["displayName"], foreign_profile_before["displayName"])
+
+        spoofed_pin = self.request(owner, "/api/parent-pin", {
+            "csrf": owner_auth["csrf"], "pin": "539182",
+            "householdId": foreign_auth["user"]["householdId"],
+            "household_id": foreign_auth["user"]["householdId"],
+        }, method="PUT")
+        self.assertEqual(spoofed_pin[0], 422)
+        self.assertFalse(self.request(owner, "/api/parent-pin/status")[1]["configured"])
+        self.assertFalse(self.request(foreign, "/api/parent-pin/status")[1]["configured"])
+
+        self.assertEqual(self.request(owner, "/api/parent-pin", {
+            "csrf": owner_auth["csrf"], "pin": "539182",
+        }, method="PUT")[0], 200)
+        self.assertTrue(self.request(owner, "/api/parent-pin/status")[1]["configured"])
+        self.assertFalse(self.request(foreign, "/api/parent-pin/status")[1]["configured"])
+
     def test_cross_household_http_scopes_calendar_property_budget_and_emergency_records(self):
         import sqlite3
 
