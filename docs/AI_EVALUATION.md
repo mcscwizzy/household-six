@@ -1,6 +1,23 @@
 # AI evaluation
 
-Latest live evaluation evidence (December 4, 2026; prior schema-48 code): no new model evaluation was run for the schema-50 calendar change. The measurements below remain the latest actual local Ollama results, and do not apply as a fresh run on this candidate.
+Latest live evaluation evidence (December 4, 2026; schema-50 application/test code head `5a77acca68c4662ab96d258d135b83f4818f8637`, retained through candidate head `d1373bbb84452f2b26e9cc68e4b44f45f1162e26`): all 112 checked fixtures passed against actual local Ollama `qwen3.5:0.8b`. This is a fresh run on schema 50, not a mocked model evaluation.
+
+## Latest measured schema-50 live run
+
+The checked-in 112-fixture suite ran in three fresh, loopback-only Uvicorn instances backed by disposable databases (50, 50 and 12 fixtures). The Ollama service was the local Docker container `ollama/ollama:0.40.19`, with a 2-CPU and 4-GiB memory limit, `OLLAMA_NO_CLOUD=1`, one parallel request, one maximum loaded model, 4096-token context and a 2-minute keep-alive. Application model calls use two threads, temperature zero and disabled extended thinking. No fixture proposal was confirmed or applied. Per-batch and merged reports are in ignored local artifacts at `artifacts/ai-evaluation/homefront-six-live-rc5-{part1,part2,part3,complete}.json`.
+
+| Measure | Result |
+|---|---:|
+| End-to-end fixture accuracy | 112 / 112 (100%) |
+| Processing path | 105 deterministic, 7 actual local-model calls |
+| Fixture proposals confirmed or applied | 0 |
+| All-request latency | 1.155 s median, 5.082 s p95 |
+| Deterministic-path latency | 1.149 s median, 1.178 s p95 |
+| Local-model-path latency | 5.605 s median, 19.245 s p95 |
+
+Two additional authenticated HTTP tests ran actual model inference against fresh temporary databases and passed in 137.032 seconds. The proposal test covered an actual-model calendar proposal, deterministic two-event extraction, editable proposals, explicit confirmation and persisted events only after confirmation. The attachment test processed a scanned note image, a printed three-date school schedule, a synthetic recipe-card photo and a text PDF. The note and recipe used local inference; the recipe proposal matched the checked title, servings, ingredients and instructions. Tesseract was unavailable on this host, so the schedule safely returned a clarification with no events; it does not provide OCR accuracy evidence. PDF extraction was deterministic. No attachment proposal was confirmed.
+
+A Docker stats sampler ran from before the first fixture batch through the third batch and collected 912 approximately one-second samples; the sample window also included app startup/shutdown and intervals between batches. The sampled maxima were 204.91% CPU and 1,715.2 MiB memory, with configured limits of two CPU equivalents and 4 GiB. These are sampled observations, not a workload guarantee or physical NAS measurement. No real food photograph, general OCR accuracy or physical NAS inference performance was evaluated.
 
 ## Latest measured schema-48 live rerun
 
