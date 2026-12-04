@@ -88,6 +88,12 @@ assert.match(caldavCalendar, /data-caldav-credentials hidden/,
   'CalDAV credentials stay hidden until that source type is selected');
 assert.match(caldavCalendar, /type="password" name="appPassword"/,
   'CalDAV app passwords use a password input');
+assert.match(caldavCalendar, /Apple Account email[\s\S]*two-factor authentication/,
+  'iCloud setup explains the account name and app-specific password prerequisites');
+assert.match(caldavCalendar, /Find calendars on this server/,
+  'iCloud setup directs adults through the existing collection discovery flow');
+assert.match(caldavCalendar, /support\.apple\.com\/en-us\/102654/,
+  'iCloud setup links to Apple’s app-specific password instructions');
 assert.match(caldavCalendar, /data-caldav-discover[^>]*hidden/,
   'CalDAV discovery is an explicit action and starts hidden until the provider is selected');
 assert.match(caldavCalendar, /data-caldav-discovery[\s\S]*hidden/,

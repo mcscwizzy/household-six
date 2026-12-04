@@ -6,6 +6,12 @@ Household Six supports local calendar records with authenticated iCalendar impor
 
 Optional subscriptions are adult-managed and disabled by default. Public HTTPS iCalendar feeds use `CALENDAR_ICS_SUBSCRIPTIONS_ENABLED=true`. CalDAV uses `CALENDAR_CALDAV_ENABLED=true` and a persistent 32-byte hex `CALDAV_CREDENTIALS_KEY`, generated with `openssl rand -hex 32`. Keep secrets in a protected `.env` or secret store outside the backup archive. CalDAV discovery follows DAV principal and calendar-home-set properties on the explicitly entered HTTPS origin; direct collection URLs remain supported. Username and app password are encrypted in SQLite and are never returned to the browser after saving.
 
+### iCloud Calendar through CalDAV
+
+The optional iCloud path uses the existing generic, read-only CalDAV integration; Household Six does not use a separate iCloud API or Apple OAuth flow. Apple classifies an iCloud calendar as a [CalDAV calendar](https://developer.apple.com/documentation/eventkit/ekcalendartype/caldav). Use the Apple Account email and an app-specific password. Apple requires two-factor authentication to generate app-specific passwords and documents their creation at [account.apple.com](https://support.apple.com/en-us/102654). In the Household Six calendar form, enter the HTTPS CalDAV address for the account and use **Find calendars on this server** to discover the event collections. The address remains user-supplied; Apple’s general third-party account guide directs users to the account provider for manual server details rather than publishing a fixed endpoint ([Apple Calendar account setup](https://support.apple.com/guide/calendar/add-calendars-and-calendar-accounts-icl4308d6701/mac)).
+
+Credentials are encrypted in the local database and the source remains read-only. iCloud CalDAV has synthetic protocol coverage only; no real Apple account has been used to verify discovery, authentication, recurrence behavior or sync reliability. Treat live iCloud compatibility as unverified until household acceptance.
+
 Google Calendar and Microsoft Outlook can also be connected as read-only sources. Each provider is independently disabled by default. Register the exact callback URI `https://<APP_URL-host>/api/calendar/providers/google/callback` or `https://<APP_URL-host>/api/calendar/providers/microsoft/callback`; `APP_URL` must be the trusted household origin with no path. For local development, an HTTP callback is accepted only on loopback. Enable the provider and set its client ID and client secret in `.env`:
 
 ```dotenv

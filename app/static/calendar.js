@@ -133,7 +133,7 @@ function subscriptionPanel(state, canManage) {
       ${state.caldavEnabled ? `<fieldset data-caldav-credentials hidden><legend>CalDAV credentials</legend>
         <label class="field">Account name<input name="username" maxlength="320" autocomplete="username"></label>
         <label class="field">App-specific password<input type="password" name="appPassword" maxlength="512" autocomplete="new-password"></label>
-        <p class="item-detail">For iCloud, use an app-specific password. Credentials are encrypted on this server and used only for read-only sync.</p>
+        <p class="item-detail">For iCloud, use your Apple Account email and an app-specific password. Apple requires two-factor authentication to create one. Enter the CalDAV HTTPS address for your account, then use Find calendars. Imported events are read-only, and this iCloud connection has not been verified with a live Apple account. <a href="https://support.apple.com/en-us/102654" target="_blank" rel="noopener noreferrer">Create an app-specific password</a>. Credentials are encrypted on this server.</p>
       </fieldset>
       <button class="secondary" type="button" data-caldav-discover hidden>Find calendars on this server</button>
       <div data-caldav-discovery hidden aria-live="polite">
