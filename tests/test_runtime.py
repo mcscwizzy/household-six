@@ -626,6 +626,29 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(stream.readline(), b"", "revoked SSE sessions must close without another update")
 
+    def test_open_sse_stream_closes_when_its_member_is_disabled(self):
+        owner, adult = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A separate synthetic password"
+        status, member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Adult", "username": "adult",
+            "role": "adult", "password": password,
+        })
+        self.assertEqual(status, 201)
+        adult_auth = self.request(adult, "/api/login", {"username": "adult", "password": password})[1]
+        self.assertEqual(adult_auth["user"]["id"], member["id"])
+        stream = adult.open(self.base + "/api/events", timeout=5)
+        self.addCleanup(stream.close)
+        self.assertEqual(stream.readline(), b"retry: 3000\n")
+        self.assertEqual(stream.readline(), b"\n")
+
+        status, _ = self.request(owner, "/api/members/status", {
+            "csrf": owner_auth["csrf"], "targetId": member["id"], "disabled": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.request(adult, "/api/me")[1]["user"])
+        self.assertEqual(stream.readline(), b"", "disabled member streams must close without household data")
+
     def test_shopping_workflow(self):
         owner, child = self.client(), self.client()
         password = "A disposable passphrase"
