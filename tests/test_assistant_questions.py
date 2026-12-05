@@ -186,6 +186,47 @@ class AssistantQuestionTest(unittest.TestCase):
         self.assertEqual(job["result"]["processingMode"], "deterministic")
         self.assertEqual(job["result"]["lines"], ["Chicken breast · 3 lb · freezer · expires 2035-03-12"])
 
+    def test_global_worker_rejects_mismatched_job_scope_and_keeps_valid_household_context(self):
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("clear household questions use domain queries without inference")
+
+        payload = json.dumps({"text": "How much chicken is in the freezer?", "source_text": "", "image": None})
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('00-mismatched','home','foreign','question','queued',?,datetime('now','+1 day'))""", (payload,))
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('home-question','home','owner','question','queued',?,datetime('now','+1 day'))""", (payload,))
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('other-question','other','foreign','question','queued',?,datetime('now','+1 day'))""", (payload,))
+
+        expected = {
+            self.owner["household_id"]: assistant.question_answer(
+                self.engine, self.owner, "inventory", "How much chicken is in the freezer?")["lines"],
+            self.foreign["household_id"]: assistant.question_answer(
+                self.engine, self.foreign, "inventory", "How much chicken is in the freezer?")["lines"],
+        }
+        self.assertNotEqual(expected["home"], expected["other"])
+
+        self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+        self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+        self.assertFalse(assistant.run_once(self.engine, ForbiddenModel()))
+
+        home_jobs = assistant.list_jobs(self.engine, self.owner)["jobs"]
+        foreign_jobs = assistant.list_jobs(self.engine, self.foreign)["jobs"]
+        self.assertEqual([job["id"] for job in home_jobs], ["home-question"])
+        self.assertEqual([job["id"] for job in foreign_jobs], ["other-question"])
+        self.assertEqual(home_jobs[0]["result"]["lines"], expected["home"])
+        self.assertEqual(foreign_jobs[0]["result"]["lines"], expected["other"])
+        with self.engine.connect() as con:
+            mismatched = con.exec_driver_sql("""SELECT state,result FROM assistant_jobs
+                WHERE id='00-mismatched' AND household_id='home' AND actor_id='foreign'""").one()
+        self.assertEqual(tuple(mismatched), ("queued", None))
+        self.assertNotIn("99 lb", json.dumps(home_jobs))
+
     def test_listed_image_job_exposes_only_image_presence_not_attachment_payload(self):
         image_payload = {"text": "Create events from this schedule.", "source_text": "March 9, 2027 | Science Fair",
                          "image": "private-attachment-data"}
