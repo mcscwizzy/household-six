@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Cross-household POST search coverage
+
+- Added an explicit route-to-regression inventory for the archived-budget, document and photo POST search handlers. A live HTTP regression verifies that a household photo search cannot return another household's records. This adds coverage only; the broader runtime query/object-isolation audit remains open. Push #526 and PR #527 passed all four CI jobs with 499 tests (495 passed, 4 skipped), Compose persistence, audits, CodeQL and Chromium/WebKit, with 66 screenshots per browser artifact.
+
 ### Invalid calendar dates clarify safely; live Six evaluation refreshed
 
 - Calendar requests with missing or invalid model-extracted dates now return a clarification without proposing an event. Deterministic parsing accepts common full and abbreviated month-name dates and rejects invalid explicit dates such as February 31. Updated the 112-fixture live-evaluation expectation and added a regression guard. The current actual local Qwen3.5 0.8B run passed 112/112 fixtures (106 deterministic, 6 model calls, no confirmed mutations); see [AI evaluation](docs/AI_EVALUATION.md).
