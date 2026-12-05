@@ -295,8 +295,7 @@ def _scope_test_http_requests(function_node):
         explicit = next((keyword.value for keyword in call.keywords if keyword.arg == "method"), None)
         if explicit is not None:
             methods = static_paths(explicit, scope)
-            if methods:
-                return [(method.upper(), context) for method, context in methods if isinstance(method, str)]
+            return [(method.upper(), context) for method, context in methods if isinstance(method, str)]
         if request_status:
             return [("GET", ())]
         data = call.args[2] if len(call.args) > 2 else None
@@ -393,6 +392,18 @@ def test_scope(self):
         self.assertIn(("POST", "/api/only-post"), requests)
         self.assertNotIn(("POST", "/api/only-get"), requests)
         self.assertNotIn(("GET", "/api/only-post"), requests)
+
+    def test_scope_http_paths_do_not_guess_unknown_explicit_methods(self):
+        source = '''
+def test_scope(self):
+    def write(client, path, fields, method):
+        return self.request(client, path, fields, method=method)
+    write(client, "/api/only-put", {}, selected_method)
+'''
+        function = ast.parse(source).body[0]
+        requests = _scope_test_http_requests(function)
+        self.assertNotIn(("POST", "/api/only-put"), requests)
+        self.assertNotIn(("GET", "/api/only-put"), requests)
 
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
