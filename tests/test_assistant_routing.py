@@ -4,6 +4,7 @@ import base64
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -336,12 +337,35 @@ March 15, 2027 | Spring Music Night"""
             })
 
     def test_local_ocr_limits_openmp_threads_without_inheriting_application_secrets(self):
-        with patch.dict("os.environ", {"APP_SECRET": "test-secret"}), patch("app.assistant.subprocess.run") as run:
+        with patch.dict("os.environ", {"APP_SECRET": "test-secret"}), \
+                patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
+                patch("app.assistant.subprocess.run") as run:
             self.assertEqual(assistant.extract_file(b"synthetic-image", "jpg"), "")
 
         child_environment = run.call_args.kwargs["env"]
         self.assertEqual(child_environment["OMP_THREAD_LIMIT"], "1")
         self.assertNotIn("APP_SECRET", child_environment)
+
+    def test_local_file_extractors_run_through_resource_limited_exec(self):
+        with patch("app.assistant.subprocess.run") as run:
+            self.assertEqual(assistant.extract_file(b"synthetic-pdf", "pdf"), "")
+
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], [
+            sys.executable, str(Path(assistant.__file__).with_name("limited_exec.py")), "pdf",
+        ])
+        self.assertEqual(command[3], shutil.which("pdftotext"))
+        self.assertIn("-f", command)
+        self.assertEqual(run.call_args.kwargs["timeout"], 12)
+        self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertTrue(run.call_args.kwargs["start_new_session"])
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires the local PDF text extractor")
+    def test_pdf_text_extraction_uses_bounded_local_parser(self):
+        fixture = Path(__file__).parent / "fixtures" / "six" / "note.pdf"
+        extracted = assistant.extract_file(fixture.read_bytes(), "pdf")
+
+        self.assertIn("Return two books on Friday", extracted)
 
     def test_recipe_image_ocr_reconstructs_lines_and_requires_confidence(self):
         tsv = """level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
@@ -351,13 +375,21 @@ March 15, 2027 | Spring Music Night"""
 5\t1\t1\t1\t2\t1\t0\t14\t35\t10\t86.0\tServes
 5\t1\t1\t1\t2\t2\t40\t14\t8\t10\t94.0\t4
 """
-        with patch("app.assistant.subprocess.run", return_value=subprocess.CompletedProcess(
-                args=["tesseract"], returncode=0, stdout=tsv, stderr="")) as run:
+        def write_tsv(_command, **kwargs):
+            kwargs["stdout"].write(tsv.encode("utf-8"))
+
+        with patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
+                patch("app.assistant.subprocess.run", side_effect=write_tsv) as run:
             text, confidence = assistant.extract_image_ocr(b"synthetic-image", "png")
 
         self.assertEqual(text, "Title: Chickpea Stew\nServes 4")
         self.assertGreaterEqual(confidence, assistant.RECIPE_IMAGE_OCR_MIN_CONFIDENCE)
         self.assertEqual(run.call_args.args[0][-1], "tsv")
+        self.assertEqual(run.call_args.args[0][:3], [
+            sys.executable, str(Path(assistant.__file__).with_name("limited_exec.py")), "ocr",
+        ])
+        self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertTrue(run.call_args.kwargs["start_new_session"])
 
         fixture = Path(__file__).parent / "fixtures" / "six" / "recipe-card-photo-small.png"
         encoded = base64.b64encode(fixture.read_bytes()).decode("ascii")

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import struct
+import sys
 import time
 import tempfile
 from threading import Event, Thread
@@ -29,6 +30,7 @@ JOBS = """SELECT id,kind,state,result,version,created_at,payload FROM assistant_
           WHERE household_id=:h AND actor_id=:actor AND expires_at>CURRENT_TIMESTAMP"""
 RECIPE_IMAGE_OCR_MIN_CONFIDENCE = 72.0
 CALENDAR_IMAGE_OCR_MIN_CONFIDENCE = 85.0
+LIMITED_EXECUTOR = Path(__file__).with_name("limited_exec.py")
 
 
 class StrictOutput(BaseModel):
@@ -221,16 +223,21 @@ def extract_file(raw, suffix):
     with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as output:
         path = Path(directory) / ("input." + suffix)
         path.write_bytes(raw)
-        command = ["pdftotext", "-f", "1", "-l", "5", str(path), "-"] if suffix == "pdf" else [
-            "tesseract", str(path), "stdout", "--psm", "6",
+        executable = "pdftotext" if suffix == "pdf" else "tesseract"
+        extractor = shutil.which(executable, path=os.environ.get("PATH", os.defpath))
+        if not extractor:
+            raise DomainError(422, "The local text extractor could not read that file.")
+        command = [extractor, "-f", "1", "-l", "5", str(path), "-"] if suffix == "pdf" else [
+            extractor, str(path), "stdout", "--psm", "6",
         ]
+        limited_command = [sys.executable, str(LIMITED_EXECUTOR), "pdf" if suffix == "pdf" else "ocr", *command]
         child_environment = {"PATH": os.environ.get("PATH", os.defpath), "OMP_THREAD_LIMIT": "1"}
         if os.environ.get("TESSDATA_PREFIX"):
             child_environment["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
         try:
-            subprocess.run(command, check=True, timeout=30 if suffix in {"png", "jpg"} else 12,
-                           env=child_environment,
-                           stdout=output, stderr=subprocess.DEVNULL)
+            subprocess.run(limited_command, check=True, timeout=30 if suffix in {"png", "jpg"} else 12,
+                           env=child_environment, stdin=subprocess.DEVNULL, stdout=output,
+                           stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         except (TypeError, OSError, subprocess.SubprocessError):
             raise DomainError(422, "The local text extractor could not read that file.") from None
         output.seek(0)
@@ -244,18 +251,26 @@ def extract_image_ocr(raw, suffix):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / ("input." + suffix)
         path.write_bytes(raw)
-        command = ["tesseract", str(path), "stdout", "--psm", "6", "tsv"]
+        extractor = shutil.which("tesseract", path=os.environ.get("PATH", os.defpath))
+        if not extractor:
+            return "", 0.0
+        command = [sys.executable, str(LIMITED_EXECUTOR), "ocr", extractor,
+                   str(path), "stdout", "--psm", "6", "tsv"]
         child_environment = {"PATH": os.environ.get("PATH", os.defpath), "OMP_THREAD_LIMIT": "1"}
         if os.environ.get("TESSDATA_PREFIX"):
             child_environment["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
-        try:
-            completed = subprocess.run(command, check=True, timeout=30, env=child_environment,
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        except (TypeError, OSError, subprocess.SubprocessError):
-            raise DomainError(422, "The local text extractor could not read that file.") from None
-    output = completed.stdout
-    if not isinstance(output, str) or len(output) > 100_000:
+        with tempfile.TemporaryFile() as output_file:
+            try:
+                subprocess.run(command, check=True, timeout=30, env=child_environment,
+                               stdin=subprocess.DEVNULL, stdout=output_file,
+                               stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+            except (TypeError, OSError, subprocess.SubprocessError):
+                raise DomainError(422, "The local text extractor could not read that file.") from None
+            output_file.seek(0)
+            output = output_file.read(100_001)
+    if len(output) > 100_000:
         return "", 0.0
+    output = output.decode("utf-8", errors="replace")
     lines = {}
     confidences = []
     try:
