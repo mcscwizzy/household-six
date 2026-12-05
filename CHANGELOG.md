@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### CalDAV conflict resolution behavior coverage
+
+- Added SQLite-backed service regressions for successful “keep local” and “use remote” conflict decisions. They assert the latest provider ETag is used for the next conditional write, the saved remote event is applied with its metadata, and replays remain idempotent.
+- The full local suite passed 530 tests (463 passed, 67 skipped); the focused conflict tests passed 2/2 in 1.502 seconds. Push #636 and PR #637 passed all four CI jobs, including the live Python suite, Compose restore, dependency audits, CodeQL, and Chromium/WebKit. The PR browser artifact contains 64 screenshots.
+- Real provider acceptance and the broader runtime query/object-isolation audit remain open.
+
 ### Recurring calendar isolation regression
 
 - Expanded live two-household HTTP coverage to six recurring-calendar writes: occurrence edits, future splits, whole-series edits/deletes, and existing-override edits/deletes. Foreign attempts return 404, preserve the owner's existing series/override, and write no foreign mutation receipts.
