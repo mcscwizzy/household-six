@@ -50,6 +50,20 @@ class CalendarProviderAdapterTest(unittest.TestCase):
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
         )
 
+    def test_oauth_state_lookup_uses_keyed_domain_separated_digest(self):
+        state = "household-six-oauth-state-test-vector-0123456789abcdef"
+        with patch.dict("os.environ", {
+            "CALENDAR_PROVIDER_CREDENTIALS_KEY": "62" * 32,
+        }, clear=True):
+            self.assertEqual(
+                calendar_providers._oauth_state_lookup_hash(state),
+                "88ac919eb66e3950d1ac4d71db57fc64d6502e6297bad01314175d7f90053d27",
+            )
+            self.assertNotEqual(
+                calendar_providers._oauth_state_lookup_hash(state),
+                hashlib.sha256(state.encode("ascii")).hexdigest(),
+            )
+
     def test_provider_configuration_is_opt_in_and_redirect_origins_are_trusted(self):
         with patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(calendar_providers.provider_configuration("google"))
