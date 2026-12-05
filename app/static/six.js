@@ -158,6 +158,7 @@ export function sixView(data, members = [], saving = false) {
     ${data?.modelEnabled ? `<form class="card form form-card" id="six-form">
       <label class="field">Action<select name="kind">${TYPES.map(([id,label]) => `<option value="${id}">${label}</option>`).join('')}</select></label>
       <label class="field">Request or source text<textarea name="text" maxlength="6000" placeholder="Add 2 bags of oats to groceries"></textarea></label>
+      <p class="item-detail" id="six-recipe-import-help" hidden>Recipe import accepts a pasted card, Schema.org JSON-LD, or one public HTTPS recipe page. Sending the request fetches that page once; Six reads only Recipe JSON-LD. Review and edit the proposal before saving.</p>
       <label class="field" id="six-attachment-field" hidden>Optional file<input type="file" name="attachment" accept=".txt,.pdf,image/png,image/jpeg"></label>
       <button class="primary">Send to Six</button>
     </form>` : '<p class="subtle">Local model inference is disabled.</p>'}

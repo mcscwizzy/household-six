@@ -13,6 +13,10 @@ assert.match(view, /<option value="inventory">Inventory item<\/option>/,
   'inventory addition is an available Six action');
 assert.match(view, /<option value="maintenance">Home maintenance<\/option>/,
   'home maintenance proposals are an available Six action');
+assert.match(view, /id="six-recipe-import-help"[^>]*hidden/,
+  'recipe import guidance starts hidden until Recipe extraction is selected');
+assert.match(view, /Six reads only Recipe JSON-LD\. Review and edit the proposal before saving\./,
+  'the recipe import guidance explains the one-page fetch and editable proposal boundary');
 
 assert.match(view, /School concert/, 'the first proposed event is visible');
 assert.match(view, /Class trip/, 'the second proposed event is visible');

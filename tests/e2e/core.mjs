@@ -203,6 +203,8 @@ for (const engine of engines) {
   await page.getByRole('button', { name: 'Six' }).click();
   await Promise.all([sixMembersLoaded, sixJobsLoaded]);
   await page.getByRole('heading', { name: 'Six' }).waitFor();
+  assert.equal(await page.locator('#six-recipe-import-help').isVisible(), false,
+    `${engine.name()} recipe import help should stay hidden for the default action`);
   const initialSixData = await page.request.get(`${baseURL}/api/six`).then(response => response.json());
   if (initialSixData.modelEnabled) {
     let attachedPayload;
@@ -210,6 +212,12 @@ for (const engine of engines) {
       if (request.url().endsWith('/api/six') && request.method() === 'POST') attachedPayload = request.postDataJSON();
     };
     page.on('request', captureAttachmentPost);
+    await page.locator('#six-form select[name=kind]').selectOption('recipe');
+    assert.equal(await page.locator('#six-recipe-import-help').isVisible(), true,
+      `${engine.name()} recipe import help should appear only after selecting Recipe extraction`);
+    await page.locator('#six-form select[name=kind]').selectOption('grocery');
+    assert.equal(await page.locator('#six-recipe-import-help').isVisible(), false,
+      `${engine.name()} recipe import help should hide when Recipe extraction is not selected`);
     await page.locator('#six-form select[name=kind]').selectOption('recipe');
     await page.locator('#six-form textarea[name=text]').fill('Read this recipe card.');
     await page.locator('#six-form input[name=attachment]').setInputFiles('tests/fixtures/six/recipe-card-photo.png');

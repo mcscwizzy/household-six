@@ -1848,8 +1848,10 @@ app.addEventListener('submit', event => {
 app.addEventListener('change', event => {
   if (event.target.form?.id === 'six-form' && event.target.name === 'kind') {
     const fields = document.querySelector('#six-attachment-field');
+    const recipeHelp = document.querySelector('#six-recipe-import-help');
     fields.hidden = !['recipe','document','calendar'].includes(event.target.value);
     if (fields.hidden) fields.querySelector('input').value = '';
+    if (recipeHelp) recipeHelp.hidden = event.target.value !== 'recipe';
   }
 });
 
