@@ -101,6 +101,28 @@ DIRECT_TARGET_WRITE_SCOPE_TESTS = {
 }
 
 
+DIRECT_HANDLER_SCOPE_TESTS = {
+    "calendar.provider.connect": ("test_google_provider_oauth_is_adult_only_one_use_and_session_bound",),
+    "calendar.provider.disconnect": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
+    "calendar.subscription.create": (
+        "test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped",
+        "test_caldav_routes_require_explicit_enablement_and_hide_credentials",
+    ),
+    "calendar.subscription.discover": ("test_caldav_routes_require_explicit_enablement_and_hide_credentials",),
+    "calendar.subscription.sync": (
+        "test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped",
+        "test_caldav_routes_require_explicit_enablement_and_hide_credentials",
+    ),
+    "calendar.subscription.conflict.resolve": (
+        "test_bidirectional_caldav_creation_requires_a_separate_default_off_flag",
+    ),
+    "calendar.subscription.delete": ("test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped",),
+    "document.create": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "photo.preferences.update": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photo.create": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+}
+
+
 class DomainWriteAuthorizationTest(unittest.TestCase):
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
@@ -289,6 +311,52 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             name for test_names in DIRECT_POST_READ_SCOPE_TESTS.values() for name in test_names
         }
         self.assertTrue(all(DIRECT_POST_READ_SCOPE_TESTS.values()))
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_direct_mutation_handler_has_runtime_scope_test_inventory(self):
+        dispatcher_handlers = {
+            server.write_api,
+            server.shopping_write,
+            server.calendar_write,
+            server.chores_write,
+            server.rewards_write,
+            server.meals_write,
+            server.six_write,
+            server.budget_write,
+            server.devotional_write,
+            server.emergency_write,
+            server.document_write,
+            server.photo_write,
+            server.property_care_write,
+            server.inventory_write,
+            server.announcements_write,
+            server.habits_write,
+            server.allowance_write,
+        }
+        read_handlers = {server.budget_archive_search, server.documents_search, server.photos_search}
+        direct_mutation_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and route.endpoint not in dispatcher_handlers
+            and route.endpoint not in read_handlers
+            and set(getattr(route, "methods", ()) or ()) & {"POST", "PUT", "PATCH", "DELETE"}
+        }
+        self.assertEqual(direct_mutation_names, set(DIRECT_HANDLER_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_HANDLER_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_HANDLER_SCOPE_TESTS.values()))
         self.assertLessEqual(assigned_tests, runtime_test_names)
 
     def test_every_targeted_devotional_write_has_runtime_household_scope_coverage(self):
