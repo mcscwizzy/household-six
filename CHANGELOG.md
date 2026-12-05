@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Tenant join household-scope inventory
+
+- Extended the test-only SQL inventory to inspect resolved CTE and nested `SELECT` blocks, and check that tenant-table aliases in simple joins share the root household through a common named parameter or a household-ID equality. Separate positional placeholders are treated as separate values. The resolved application query inventory found no unscoped joined aliases; no application behavior or database schema changed.
+- Local verification: 512 Python tests (448 passed, 64 skipped), followed by 3 focused checks after the final positional-placeholder refinement; 12 JS view checks; Chromium/WebKit with 64 screenshots in `artifacts/e2e/homefront-tenant-join-scope-20261205/`; compileall and diff checks passed. Push [#564](https://github.com/mcscwizzy/household-six/actions/runs/47518708283) and PR [#565](https://github.com/mcscwizzy/household-six/actions/runs/47518712920) passed all four jobs, including Compose restore, audits, CodeQL and Chromium/WebKit. Browser artifacts: [push 15931773461](https://github.com/mcscwizzy/household-six/actions/runs/47518708283/artifacts/15931773461), [PR 15931958279](https://github.com/mcscwizzy/household-six/actions/runs/47518712920/artifacts/15931958279). Audits reported no known advisories, not zero vulnerabilities.
+- The guard covers simple static SQL shapes. It does not prove complete runtime query or object isolation.
+
 ### Tenant insert household-source guard
 
 - Strengthened the static household-scope inventory to trace every resolved tenant-table insert binding through local aliases, check household IDs passed into four helper functions at their call sites, and allow the initial setup exception only for the generated household ID. The current 103 insert bindings have no unresolved or untrusted sources. This adds static evidence and does not complete the runtime object-isolation audit.
