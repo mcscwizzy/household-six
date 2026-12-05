@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Cross-household recipe favorite and grocery-list isolation
+
+- Added live HTTP regressions proving that a member cannot favorite a foreign household's recipe or generate groceries into a foreign household's shopping list. Both requests return 404, create no foreign mutation receipt, and leave the relevant favorite, grocery-source and shopping-item records unchanged. No application behavior or schema changed.
+- Focused Uvicorn tests passed in 2.785s and 2.760s. The local suite passed 516 tests (450 passed, 66 skipped) in 248.643s. Push [#576](https://github.com/mcscwizzy/household-six/actions/runs/47523944590) and PR [#577](https://github.com/mcscwizzy/household-six/actions/runs/47523949910) passed all four jobs: live Python/static, Compose restart and separate-volume restore, Chromium/WebKit, and CodeQL. Browser artifacts: [push 15933409678](https://github.com/mcscwizzy/household-six/actions/runs/47523944590/artifacts/15933409678) and [PR 15934626726](https://github.com/mcscwizzy/household-six/actions/runs/47523949910/artifacts/15934626726).
+- This targeted regression work does not close the broad runtime query/object-isolation audit or physical NAS and device acceptance.
+
 ### Cross-household document attachment rollback regression
 
 - Extended the live HTTP document isolation journey to assert that a rejected foreign event, maintenance schedule, or vehicle attachment leaves no document row, attachment row, or private file behind. No application or schema change was needed.
