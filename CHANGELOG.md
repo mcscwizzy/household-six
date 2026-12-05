@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Independent tenant override field coverage
+
+- Updated the authenticated insert-scope regression to test `householdId` independently across its create/update cases and `household_id` separately on task creation. A rejected snake-case request is checked for side effects. No application behavior or schema changed.
+- Local Python passed 485 tests (423 passed, 62 skipped); all 12 view checks, compileall and diff checks passed. Push #480 and PR #481 passed all four CI jobs, each with 485 tests (481 passed, 4 skipped), Compose persistence, dependency audits, workflow CodeQL and Chromium/WebKit. Each browser artifact contains 66 screenshots.
+
 ### Nested household row scope coverage
 
 - Extended two-household regressions to inspect announcement audience and acknowledgement rows, chore assignments, generated-grocery sources, recipe ingredients/tags, chore checklist steps, devotional plan days and maintenance assets. Nine nested tenant tables now have explicit household-ID assertions; this is test-only with no migration or application behavior change.
