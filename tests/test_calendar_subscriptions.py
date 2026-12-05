@@ -772,6 +772,32 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
         return create_subscription(self.engine, actor, data,
                                    resolver=lambda _host: ["8.8.8.8"])
 
+    def create_bidirectional_feed(self):
+        data = {"name": "Writable calendar", "sourceType": "caldav",
+                "url": "https://calendar.example/dav/family/", "username": "family@example.test",
+                "appPassword": "disposable-app-password", "calendarId": self.feed_calendar(),
+                "syncMode": "bidirectional", "mutationId": str(uuid.uuid4())}
+        with patch.dict(os.environ, {"CALDAV_CREDENTIALS_KEY": "61" * 32}):
+            status, saved, _entity = create_subscription(
+                self.engine, self.actor(), data, resolver=lambda _host: ["8.8.8.8"],
+                allow_bidirectional=True,
+            )
+        self.assertEqual(status, 201)
+        return saved
+
+    def create_outbound_event(self):
+        status, event, _entity = self.calendar.write(self.engine, self.actor(), "calendar.create", None, {
+            "mutationId": str(uuid.uuid4()), "title": "Local calendar version", "details": "Local notes",
+            "start": "2035-04-06", "end": "2035-04-07", "allDay": True,
+            "calendarId": self.feed_calendar(),
+        })
+        self.assertEqual(status, 201)
+        with self.engine.connect() as connection:
+            job_id = connection.exec_driver_sql(
+                "SELECT id FROM calendar_outbound_jobs WHERE event_id=?", (event["id"],)
+            ).scalar_one()
+        return event, job_id
+
     @staticmethod
     def ics(*events):
         return "\r\n".join(("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Household Six//Test//EN",
@@ -862,6 +888,81 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
                 create_subscription(self.engine, self.actor(), {**data, "mutationId": str(uuid.uuid4())},
                                     resolver=lambda _host: ["8.8.8.8"], allow_bidirectional=True)
             self.assertEqual(duplicate.exception.status, 409)
+
+    def test_keep_local_conflict_resolution_requeues_with_remote_etag_and_replays_safely(self):
+        feed = self.create_bidirectional_feed()
+        event, job_id = self.create_outbound_event()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""UPDATE calendar_outbound_jobs SET status='conflict',
+                safe_error_code='precondition_failed',last_remote_etag='\"remote-v2\"'
+                WHERE id=? AND household_id='home'""", (job_id,))
+
+        data = {"mutationId": str(uuid.uuid4()), "choice": "keep_local",
+                "expectedVersion": event["version"]}
+        resolved = calendar_subscriptions.resolve_outbound_conflict(
+            self.engine, self.actor(), feed["id"], job_id, data,
+        )
+        self.assertEqual(resolved, {"id": job_id, "status": "pending", "choice": "keep_local"})
+        with self.engine.connect() as connection:
+            job = connection.exec_driver_sql("""SELECT status,expected_etag,attempt_count,safe_error_code,
+                remote_payload FROM calendar_outbound_jobs WHERE id=? AND household_id='home'""",
+                (job_id,)).mappings().one()
+            local = connection.exec_driver_sql(
+                "SELECT title,details,version FROM items WHERE id=? AND household_id='home'",
+                (event["id"],),
+            ).one()
+        self.assertEqual(tuple(job.values()), ("pending", '"remote-v2"', 0, None, None))
+        self.assertEqual(tuple(local), ("Local calendar version", "Local notes", event["version"]))
+
+        replayed = calendar_subscriptions.resolve_outbound_conflict(
+            self.engine, self.actor(), feed["id"], job_id, data,
+        )
+        self.assertEqual(replayed, {"id": job_id, "status": "pending", "replayed": True})
+
+    def test_use_remote_conflict_resolution_applies_remote_event_and_replays_safely(self):
+        import json
+
+        feed = self.create_bidirectional_feed()
+        event, job_id = self.create_outbound_event()
+        remote_payload = json.dumps({
+            "master": {"title": "Remote calendar version", "details": "Provider notes",
+                       "start": "2035-04-07", "end": "2035-04-08", "allDay": True,
+                       "timezone": "America/Chicago", "repeat": "", "rule": None,
+                       "exceptions": [], "category": "school"},
+            "overrides": [],
+        }, separators=(",", ":")).encode("utf-8")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""UPDATE calendar_outbound_jobs SET status='conflict',
+                safe_error_code='precondition_failed',last_remote_etag='\"remote-v2\"',remote_payload=?
+                WHERE id=? AND household_id='home'""", (remote_payload, job_id))
+
+        data = {"mutationId": str(uuid.uuid4()), "choice": "use_remote",
+                "expectedVersion": event["version"]}
+        resolved = calendar_subscriptions.resolve_outbound_conflict(
+            self.engine, self.actor(), feed["id"], job_id, data,
+        )
+        self.assertEqual(resolved, {"id": job_id, "status": "complete", "choice": "use_remote"})
+        with self.engine.connect() as connection:
+            current = connection.exec_driver_sql("""SELECT i.household_id,i.title,i.details,i.version,
+                i.deleted_at,c.starts_at,c.ends_at,c.category FROM items i JOIN calendar_events c
+                  ON c.item_id=i.id AND c.household_id=i.household_id
+                WHERE i.id=? AND i.household_id='home'""", (event["id"],)).one()
+            mapping = connection.exec_driver_sql("""SELECT origin,remote_etag FROM calendar_subscription_events
+                WHERE subscription_id=? AND household_id='home' AND event_id=?""",
+                (feed["id"], event["id"])).one()
+            job = connection.exec_driver_sql("""SELECT status,safe_error_code,remote_payload
+                FROM calendar_outbound_jobs WHERE id=? AND household_id='home'""", (job_id,)).one()
+        self.assertEqual(tuple(current), (
+            "home", "Remote calendar version", "Provider notes", event["version"] + 1,
+            None, "2035-04-07", "2035-04-08", "school",
+        ))
+        self.assertEqual(tuple(mapping), ("remote", '"remote-v2"'))
+        self.assertEqual(tuple(job), ("complete", None, None))
+
+        replayed = calendar_subscriptions.resolve_outbound_conflict(
+            self.engine, self.actor(), feed["id"], job_id, data,
+        )
+        self.assertEqual(replayed, {"id": job_id, "status": "complete", "replayed": True})
 
     def test_google_subscription_is_household_bound_and_syncs_a_read_only_snapshot(self):
         tokens = {"access_token": "provider-access", "refresh_token": "provider-refresh",
