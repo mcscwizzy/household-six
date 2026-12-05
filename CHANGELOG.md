@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Cross-household document attachment rollback regression
+
+- Extended the live HTTP document isolation journey to assert that a rejected foreign event, maintenance schedule, or vehicle attachment leaves no document row, attachment row, or private file behind. No application or schema change was needed.
+- The focused Uvicorn regression passed 1/1; the local Python suite passed 512 tests (448 passed, 64 skipped) in 248.338 seconds. Push [#568](https://github.com/mcscwizzy/household-six/actions/runs/47520818967) and PR [#569](https://github.com/mcscwizzy/household-six/actions/runs/47520824266) passed all four jobs. Browser artifacts: [push 15932614690](https://github.com/mcscwizzy/household-six/actions/runs/47520818967/artifacts/15932614690) and [PR 15933106957](https://github.com/mcscwizzy/household-six/actions/runs/47520824266/artifacts/15933106957).
+- The broader runtime query/object-isolation audit and physical Synology/iPhone/iPad acceptance remain open.
+
 ### Tenant join household-scope inventory
 
 - Extended the test-only SQL inventory to inspect resolved CTE and nested `SELECT` blocks, and check that tenant-table aliases in simple joins share the root household through a common named parameter or a household-ID equality. Separate positional placeholders are treated as separate values. The resolved application query inventory found no unscoped joined aliases; no application behavior or database schema changed.
