@@ -4,8 +4,8 @@
 
 ### Authorization route-scope inventory
 
-- The direct API authorization inventory now links each scope test to an exact registered HTTP path and method, including path parameters, query strings, loop-driven paths and request objects. Corrected the maintenance collection inventory to point at its two-household HTTP read regression.
-- The local 553-test suite passed (486 passed, 67 skipped); focused authorization and household-scope suites passed 25/25 and 40/40. Local Chromium/WebKit passed with 64 screenshots. PR CI #657 passed all four jobs. Push CI #656 had one non-reproduced timeout at the “More” heading; the same commit passed browser E2E in PR CI and locally.
+- The test-only direct API scope inventory resolves nested local request helpers and preserves method/path pairings from each tuple-loop row. It matches exact registered HTTP route shapes, preventing a path from one iteration from being falsely paired with another method. The regression maps all inventoried direct reads and target writes to live HTTP test paths.
+- The local Python suite passed 555 tests (488 passed, 67 skipped); authorization and household-scoping suites passed 27/27 and 40/40. All 12 view checks and compileall passed. Push #660 and PR #661 passed all four jobs, including 555 live-enabled tests (550 passed, 5 skipped), Compose restore, audits, CodeQL, Chromium and WebKit. Their 64-screenshot artifacts are [push 15958292957](https://github.com/mcscwizzy/household-six/actions/runs/47581096543/artifacts/15958292957) and [PR 15958791189](https://github.com/mcscwizzy/household-six/actions/runs/47581100601/artifacts/15958791189).
 
 ### Opt-in public recipe JSON-LD import
 

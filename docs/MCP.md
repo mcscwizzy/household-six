@@ -1,6 +1,6 @@
 # Private MCP
 
-Proposed Household Six v1.0-rc.19 (schema 50; application commit `dc8275b86317b8f8770e07480733bf1eea9ba28b`; current test head `0c10aaab73d95fa908fc06df584e92feceb85fc2`): no MCP code or protocol behavior changed in this test-inventory continuation. PR [#657](https://github.com/mcscwizzy/household-six/actions/runs/47577616973) passed all four CI jobs, including unit/static MCP coverage. Dedicated client interoperability evidence remains the earlier schema-48 run below. MCP remains disabled by default; no third-party client or reverse-proxy acceptance was performed for this candidate.
+Proposed Household Six v1.0-rc.20 (schema 50; application head `dc8275b86317b8f8770e07480733bf1eea9ba28b`; test head `f3fed477fe65feb03589180f7fa4f91fcff3c958`): this test-inventory change did not change MCP code or protocol behavior. PR [#661](https://github.com/mcscwizzy/household-six/actions/runs/47581100601) passed all four CI jobs, including live MCP and authorization coverage. Dedicated client interoperability evidence remains the earlier schema-48 run below. MCP remains disabled by default; no third-party client or reverse-proxy acceptance was performed for this candidate.
 
 MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 
