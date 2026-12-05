@@ -2080,6 +2080,72 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual([record["id"] for record in owner_emergency], [contact["id"]])
         self.assertEqual(owner_emergency[0]["title"], "Private emergency contact")
 
+    def test_foreign_household_cannot_edit_calendar_occurrences_or_future_series(self):
+        import sqlite3
+
+        from app.server import pw_hash
+
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        password = "A separate synthetic password"
+        with sqlite3.connect(self.database_path) as connection:
+            connection.execute("INSERT INTO households(id,name,timezone) VALUES('separate','Separate','UTC')")
+            connection.execute("""INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                VALUES('second','separate','second',?,'Second','owner')""", (pw_hash(password),))
+        foreign_auth = self.request(foreign, "/api/login", {"username": "second", "password": password})[1]
+
+        series_status, series = self.request(owner, "/api/calendar", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Private practice",
+            "start": "2035-04-06T09:00", "end": "2035-04-06T10:00", "timezone": "America/Chicago",
+            "rule": "FREQ=WEEKLY;COUNT=4", "exceptions": [],
+        })
+        self.assertEqual(series_status, 201)
+        series_url = f"/api/calendar/{series['id']}"
+        edit_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+        occurrence_edit = {
+            "scope": "occurrence", "occurrenceDate": "2035-04-13", "expectedVersion": series["version"],
+            "title": "Foreign occurrence edit", "start": "2035-04-13T11:00", "end": "2035-04-13T12:00",
+            "timezone": "America/Chicago", "allDay": False, "repeat": "", "exceptions": [],
+        }
+        future_edit = {
+            "scope": "future", "occurrenceDate": "2035-04-20", "expectedVersion": series["version"],
+            "title": "Foreign future edit", "start": "2035-04-20T11:00", "end": "2035-04-20T12:00",
+            "timezone": "America/Chicago", "allDay": False, "repeat": "",
+            "rule": "FREQ=WEEKLY;COUNT=4", "exceptions": [],
+        }
+        for mutation_id, payload in zip(edit_ids, (occurrence_edit, future_edit)):
+            status, _ = self.request(foreign, series_url, {
+                **payload, "csrf": foreign_auth["csrf"], "mutationId": mutation_id,
+            }, method="PUT")
+            self.assertEqual(status, 404)
+
+        event_range = "/api/calendar?from=2035-04-06&to=2035-05-01"
+        self.assertEqual(self.request(foreign, event_range)[1]["events"], [])
+        owner_events = self.request(owner, event_range)[1]["events"]
+        self.assertEqual([(item["id"], item["title"], item["version"]) for item in owner_events],
+                         [(series["id"], "Private practice", series["version"])] * 4)
+        with sqlite3.connect(self.database_path) as connection:
+            saved_series = connection.execute("""SELECT e.recurrence_rule,e.exceptions,i.version,i.deleted_at
+                FROM calendar_events e JOIN items i ON i.id=e.item_id AND i.household_id=e.household_id
+                WHERE e.household_id=? AND e.item_id=?""",
+                (owner_auth["user"]["householdId"], series["id"]),
+            ).fetchone()
+            overrides = connection.execute("""SELECT COUNT(*) FROM calendar_occurrence_overrides
+                WHERE household_id=? AND series_item_id=?""",
+                (owner_auth["user"]["householdId"], series["id"]),
+            ).fetchone()[0]
+            foreign_receipts = connection.execute("""SELECT COUNT(*) FROM mutation_receipts
+                WHERE household_id=? AND mutation_id IN (?,?)""",
+                (foreign_auth["user"]["householdId"], *edit_ids),
+            ).fetchone()[0]
+            foreign_items = connection.execute("""SELECT COUNT(*) FROM items i
+                JOIN calendar_events e ON e.item_id=i.id AND e.household_id=i.household_id
+                WHERE i.household_id=? AND i.deleted_at IS NULL""",
+                (foreign_auth["user"]["householdId"],),
+            ).fetchone()[0]
+        self.assertEqual(saved_series, ("FREQ=WEEKLY;COUNT=4", "[]", series["version"], None))
+        self.assertEqual((overrides, foreign_receipts, foreign_items), (0, 0, 0))
+
     def test_cross_household_specialized_collections_and_aggregates_are_scoped(self):
         owner, foreign = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
