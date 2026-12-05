@@ -5,7 +5,7 @@
 ### Nested household row scope coverage
 
 - Extended two-household regressions to inspect announcement audience and acknowledgement rows, chore assignments, generated-grocery sources, recipe ingredients/tags, chore checklist steps, devotional plan days and maintenance assets. Nine nested tenant tables now have explicit household-ID assertions; this is test-only with no migration or application behavior change.
-- The local suite passed 485 tests (423 passed, 62 skipped); the 28 static scope tests and 12 JavaScript view checks passed. The service-level announcement scope case passed 1/1. The new live HTTP assertion awaits CI because this sandbox denies socket creation with EPERM. The preceding push #474 and PR #475 passed all four jobs with 484 tests (480 passed, 4 skipped), but do not contain this additional live regression.
+- The full local suite passed 485 tests (423 passed, 62 skipped) in 234.367 seconds; the 28 static scope tests, 12 JavaScript view checks, compileall, diff check and service-level announcement scope test passed. The live-enabled CI suite passed 485 tests (481 passed, 4 skipped) on both runs; Compose persistence, dependency audits, both CodeQL jobs, Chromium and WebKit passed. Push run [#476](https://github.com/mcscwizzy/household-six/actions/runs/47469079198) and PR run [#477](https://github.com/mcscwizzy/household-six/actions/runs/47469083272) passed all four jobs. Their 66-screenshot artifacts are [push 15910797090](https://github.com/mcscwizzy/household-six/actions/runs/47469079198/artifacts/15910797090) and [PR 15911061841](https://github.com/mcscwizzy/household-six/actions/runs/47469083272/artifacts/15911061841).
 
 ### Bounded raster decoding for private files
 
