@@ -2,6 +2,7 @@
 import asyncio
 import ast
 import json
+import re
 import sqlite3
 import unittest
 from pathlib import Path
@@ -126,7 +127,18 @@ DIRECT_HANDLER_SCOPE_TESTS = {
 }
 
 
+def _scope_route_path_chunks(path):
+    return tuple(chunk.rstrip("/") for chunk in re.split(r"\{[^{}]+\}", path) if chunk.strip("/"))
+
+
 class DomainWriteAuthorizationTest(unittest.TestCase):
+    def test_route_path_chunks_require_all_static_segments(self):
+        chunks = globals().get("_scope_route_path_chunks")
+        self.assertIsNotNone(chunks, "scope route path chunk extraction is missing")
+        self.assertEqual(chunks("/api/calendar/{event_id}/conflicts/{job_id}/resolve"),
+                         ("/api/calendar", "/conflicts", "/resolve"))
+        self.assertEqual(chunks("/api/notifications"), ("/api/notifications",))
+
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
         self.assertEqual(response.media_type, "text/javascript")
@@ -285,6 +297,44 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         self.assertTrue(all(DIRECT_READ_SCOPE_TESTS.values()))
         self.assertTrue(assigned_tests)
         self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_scope_inventories_reference_live_http_paths(self):
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_source = runtime_test_path.read_text(encoding="utf-8")
+        runtime_tree = ast.parse(runtime_source)
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_sources = {
+            node.name: ast.get_source_segment(runtime_source, node)
+            for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        routes_by_name = {}
+        for route in server.app.routes:
+            routes_by_name.setdefault(route.name, []).append(route)
+
+        inventories = (
+            ({"GET"}, DIRECT_READ_SCOPE_TESTS),
+            ({"POST"}, DIRECT_POST_READ_SCOPE_TESTS),
+            ({"POST", "PUT", "PATCH", "DELETE"}, DIRECT_HANDLER_SCOPE_TESTS),
+        )
+        for methods, inventory in inventories:
+            for name, test_names in inventory.items():
+                matching_routes = [
+                    route for route in routes_by_name.get(name, [])
+                    if set(getattr(route, "methods", ()) or ()) & methods
+                ]
+                self.assertTrue(matching_routes, f"scope inventory route {name} is not registered")
+                for route in matching_routes:
+                    chunks = _scope_route_path_chunks(route.path)
+                    linked_tests = [
+                        test_name for test_name in test_names
+                        if "self.request(" in runtime_test_sources.get(test_name, "")
+                        and all(chunk in runtime_test_sources.get(test_name, "") for chunk in chunks)
+                    ]
+                    self.assertTrue(linked_tests,
+                                    f"{name} ({route.path}) has no mapped live test referencing its HTTP path")
 
     def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
         direct_post_read_names = {
