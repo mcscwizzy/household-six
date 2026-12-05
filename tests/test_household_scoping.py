@@ -739,6 +739,164 @@ def literal_tenant_inserts_using_request_body():
     return observed, unresolved, body_derived
 
 
+TRUSTED_HOUSEHOLD_ROW_NAMES = {"user", "actor", "invitation", "schedule", "job", "subscription"}
+TRUSTED_TENANT_INSERT_HELPERS = {
+    ("app/accounts.py", "_verify_parent_pin", "household_id"),
+    ("app/documents.py", "_link", "household"),
+    ("app/ledger.py", "entry", "household"),
+    ("app/server.py", "complete_item", "household_id"),
+}
+
+
+def _trusted_household_source(expression, assignments, depth=0, visited=None):
+    """Accept only actor or already-scoped row household IDs through local aliases."""
+    if expression is None or depth > 12:
+        return False
+    if isinstance(expression, (list, tuple)):
+        return bool(expression) and all(
+            _trusted_household_source(item, assignments, depth + 1, visited)
+            for item in expression
+        )
+    visited = visited or set()
+    if isinstance(expression, ast.Name):
+        if expression.id in visited or expression.id not in assignments:
+            return False
+        return _trusted_household_source(
+            assignments[expression.id], assignments, depth + 1, visited | {expression.id},
+        )
+    if isinstance(expression, ast.Subscript):
+        key = expression.slice
+        return (
+            isinstance(key, ast.Constant) and key.value == "household_id"
+            and isinstance(expression.value, ast.Name)
+            and expression.value.id in TRUSTED_HOUSEHOLD_ROW_NAMES
+        )
+    return False
+
+
+def _is_generated_identifier(expression):
+    if isinstance(expression, (list, tuple)):
+        return bool(expression) and all(_is_generated_identifier(item) for item in expression)
+    return (
+        isinstance(expression, ast.Call) and isinstance(expression.func, ast.Name)
+        and expression.func.id == "new_id"
+    )
+
+
+def _tenant_helper_for_call(source_name, call, imports):
+    if isinstance(call.func, ast.Name):
+        local_name = call.func.id
+        for target in TRUSTED_TENANT_INSERT_HELPERS:
+            path, function, _parameter = target
+            module_name = "app." + path.removeprefix("app/").removesuffix(".py")
+            if source_name == path and local_name == function:
+                return target
+            if imports.get(local_name) == (module_name, function):
+                return target
+    return None
+
+
+def _trusted_tenant_helper_call_sites():
+    """Check every local call that supplies household scope to a reviewed helper."""
+    call_sites = {target: [] for target in TRUSTED_TENANT_INSERT_HELPERS}
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts:
+            continue
+        source_name = str(source.relative_to(ROOT))
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        imports = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                for imported in node.names:
+                    imports[imported.asname or imported.name] = (node.module, imported.name)
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            target = _tenant_helper_for_call(source_name, call, imports)
+            if target is None:
+                continue
+            helper_path, helper_name, parameter = target
+            helper_tree = ast.parse((ROOT / helper_path).read_text(encoding="utf-8"))
+            helper = next((node for node in helper_tree.body
+                           if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           and node.name == helper_name), None)
+            if helper is None:
+                call_sites[target].append(False)
+                continue
+            parameters = [arg.arg for arg in helper.args.args]
+            try:
+                index = parameters.index(parameter)
+            except ValueError:
+                call_sites[target].append(False)
+                continue
+            argument = call.args[index] if index < len(call.args) else None
+            for keyword in call.keywords:
+                if keyword.arg == parameter:
+                    argument = keyword.value
+            assignments = _assignments_before_call(call, parents)
+            call_sites[target].append(_trusted_household_source(argument, assignments))
+    return call_sites
+
+
+def literal_tenant_inserts_with_untrusted_scope():
+    """Find tenant inserts not tied to actor/scoped-row context or setup ID creation."""
+    tenant_tables = household_tables()
+    helper_calls = _trusted_tenant_helper_call_sites()
+    helper_context_is_trusted = {
+        target: bool(sites) and all(sites) for target, sites in helper_calls.items()
+    }
+    untrusted = set()
+    observed = 0
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+            continue
+        source_name = str(source.relative_to(ROOT))
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        constants = module_sql_constants(tree, source)
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            function_name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
+            if function_name in {"row", "statement"} and len(call.args) >= 2:
+                query_node = call.args[1]
+            elif function_name in {"execute", "exec_driver_sql"} and call.args:
+                query_node = call.args[0]
+            else:
+                continue
+            sql = sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache)
+            target_match = re.match(
+                r"\s*INSERT(?:\s+OR\s+\w+)?\s+INTO\s+[\"`]?([A-Za-z_]\w*)",
+                sql, re.IGNORECASE,
+            )
+            if not target_match or target_match.group(1).lower() not in tenant_tables:
+                continue
+            observed += 1
+            table = target_match.group(1).lower()
+            assignments = _assignments_before_call(call, parents)
+            scope = call
+            while scope in parents:
+                scope = parents[scope]
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    break
+            for binding in _insert_household_binding_keys(sql):
+                expression = _insert_binding_expression(call, binding, assignments)
+                trusted = _trusted_household_source(expression, assignments)
+                if (not trusted and isinstance(expression, ast.Name) and expression.id == "hid"
+                        and source_name == "app/server.py" and getattr(scope, "name", None) == "setup"
+                        and table == "users" and _is_generated_identifier(assignments.get("hid"))):
+                    trusted = True
+                if (not trusted and isinstance(expression, ast.Name)
+                        and (source_name, getattr(scope, "name", None), expression.id) in helper_context_is_trusted):
+                    helper = (source_name, scope.name, expression.id)
+                    trusted = helper_context_is_trusted[helper]
+                if not trusted:
+                    untrusted.add((source_name, call.lineno, table, ast.unparse(expression) if expression else "UNRESOLVED"))
+    return observed, untrusted
+
+
 def _top_level_sql_constants(tree):
     constants = {}
     for node in tree.body:
@@ -1023,6 +1181,33 @@ def save(user, data, choose_request_value, connection):
         self.assertGreater(observed, 0)
         self.assertEqual(unresolved, set())
         self.assertEqual(body_derived, set())
+
+    def test_tenant_insert_household_bindings_come_from_scoped_context(self):
+        detector = globals().get("literal_tenant_inserts_with_untrusted_scope")
+        self.assertIsNotNone(detector, "tenant insert trusted-scope inventory is missing")
+        observed, untrusted = detector()
+        self.assertGreater(observed, 0)
+        self.assertEqual(untrusted, set())
+
+    def test_trusted_scope_source_detector_rejects_arbitrary_household_values(self):
+        detector = globals().get("_trusted_household_source")
+        self.assertIsNotNone(detector, "trusted household source detector is missing")
+        source = ast.parse('''
+def save(user, invitation, data):
+    trusted_user = user["household_id"]
+    trusted_invitation = invitation["household_id"]
+    requested = data.get("household_id")
+''')
+        function = source.body[0]
+        assignments = {
+            node.targets[0].id: node.value
+            for node in function.body
+            if isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        }
+        self.assertTrue(detector(ast.Name(id="trusted_user", ctx=ast.Load()), assignments))
+        self.assertTrue(detector(ast.Name(id="trusted_invitation", ctx=ast.Load()), assignments))
+        self.assertFalse(detector(ast.Name(id="requested", ctx=ast.Load()), assignments))
 
     def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
         statements = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")

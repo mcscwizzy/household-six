@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Tenant insert household-source guard
+
+- Strengthened the static household-scope inventory to trace every resolved tenant-table insert binding through local aliases, check household IDs passed into four helper functions at their call sites, and allow the initial setup exception only for the generated household ID. The current 103 insert bindings have no unresolved or untrusted sources. This adds static evidence and does not complete the runtime object-isolation audit.
+- The local suite passed 507 tests (443 passed, 64 skipped) in 244.629 seconds. All 12 JavaScript view checks, compileall and `git diff --check` passed. CI for the new guard is pending; the parent workflow head passed push #558 and PR #559.
+
 ### CI archive restore acceptance
 
 - Added a Compose integration workflow that archives its populated synthetic household and restores the archive into a separate disposable project and named volume, then authenticates with the original owner session to verify restored household data and private media. No existing user data or physical NAS is involved.
