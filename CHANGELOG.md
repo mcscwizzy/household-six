@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Cross-household devotional reminder recovery coverage
+
+- Added a two-household regression for global startup reconciliation. It checks that a missing reminder is backfilled for the correct household, recipient lists remain household-bound, and a stale job is canceled only in its owning household.
+- The local full suite passed 526 tests (460 passed, 66 skipped); the final focused test passed 1/1. Push #616 and PR #617 passed all four CI jobs. This is targeted evidence and does not close the broader runtime query/object-isolation audit.
+
 ### Bounded local document extraction
 
 - Six now runs local Poppler and Tesseract extraction through a small Linux helper that replaces itself with the extractor after applying CPU, address-space, output-size, descriptor, stack and core-dump limits. Existing wall-clock timeouts and the minimal extractor environment remain. The helper does not isolate parsers from the application container's filesystem or network and does not scan for malware.
