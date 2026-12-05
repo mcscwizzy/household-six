@@ -5,7 +5,11 @@
 ### Invalid calendar dates clarify safely; live Six evaluation refreshed
 
 - Calendar requests with missing or invalid model-extracted dates now return a clarification without proposing an event. Deterministic parsing accepts common full and abbreviated month-name dates and rejects invalid explicit dates such as February 31. Updated the 112-fixture live-evaluation expectation and added a regression guard. The current actual local Qwen3.5 0.8B run passed 112/112 fixtures (106 deterministic, 6 model calls, no confirmed mutations); see [AI evaluation](docs/AI_EVALUATION.md).
-- Test-head push #518 and PR #519 passed all four jobs: 498 live-enabled tests (494 passed, 4 skipped), Compose persistence, dependency audits, CodeQL and Chromium/WebKit. Each screenshot artifact contains 66 images. No resource sample was collected during this live evaluation.
+- The invalid-date evaluation test head passed all four jobs in push #518 and PR #519: 498 live-enabled tests (494 passed, 4 skipped), Compose persistence, dependency audits, CodeQL and Chromium/WebKit. Each screenshot artifact contains 66 images. No resource sample was collected during this live evaluation.
+
+### Cross-household planner writes leave the owner state unchanged
+
+- Strengthened the live HTTP regression to compare the owner's full planner collections before and after foreign update/delete attempts and to verify denials leave no mutation receipts. The focused live test passed 1/1; the local suite passed 498 tests (435 passed, 63 skipped), plus view, compile, Compose-config and diff checks. Current-head CI #522/#523 passed all four jobs; see [feature parity](docs/FEATURE_PARITY.md).
 
 ### End-to-end verification of proxy-based authentication buckets
 
