@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_providers, calendar_service, calendar_subscriptions, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, rewards, security, shopping
+from app import accounts, allowance, announcements, assistant, auth_limits, budget, calendar_providers, calendar_service, calendar_subscriptions, chores, dashboard, database, devotional, documents, emergency, habits, inventory, meals, notifications, permissions, photos, property_care, proxy, rewards, security, shopping
 from app.mutations import DomainError, Mutation, row, statement
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -2124,5 +2124,7 @@ def static(filename: str = "index.html"):
 
 
 if __name__ == "__main__":
+    proxy_headers, forwarded_allow_ips = proxy.trusted_proxy_settings(os.environ.get("TRUSTED_PROXY_IPS"))
     uvicorn.run(app, host=os.environ.get("BIND_ADDRESS", "127.0.0.1"),
-                port=int(os.environ.get("APP_PORT", "3000")), access_log=False, proxy_headers=False, workers=1)
+                port=int(os.environ.get("APP_PORT", "3000")), access_log=False,
+                proxy_headers=proxy_headers, forwarded_allow_ips=forwarded_allow_ips, workers=1)
