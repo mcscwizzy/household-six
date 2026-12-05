@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Opt-in public recipe JSON-LD import
+
+- Six can fetch one public HTTPS page after an adult selects Recipe extraction and submits the URL. The bounded transport validates and pins public DNS answers, rejects redirects, and caps time and response size. Extraction reads only valid `application/ld+json` script blocks; unsafe or incomplete pages clarify without Ollama fallback. The returned recipe remains editable and is not saved until the adult confirms the exact proposal version.
+- Unit and transport coverage exercises public-address pinning, private/mixed DNS rejection, redirects, response bounds, JSON-LD filtering, malformed/incomplete recipes, clarification, and confirmation. The focused suites passed 77 tests. The full local Python suite passed 541 tests (474 passed, 67 skipped) in 263.985 seconds; compileall, all 12 JavaScript view suites, JavaScript syntax checks, Compose configuration, and `git diff --check` passed.
+- The Six help text is hidden until Recipe extraction is selected. Chromium and WebKit passed the full household browser journey with 66 populated screenshots under `artifacts/e2e/homefront-recipe-url-20261205/`.
+- No real third-party recipe page was fetched; only the transport boundary and local deterministic extraction were tested. Other recipe import formats remain unavailable.
+
 ### CalDAV conflict resolution behavior coverage
 
 - Added SQLite-backed service regressions for successful “keep local” and “use remote” conflict decisions. They assert the latest provider ETag is used for the next conditional write, the saved remote event is applied with its metadata, and replays remain idempotent.
