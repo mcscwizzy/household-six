@@ -829,6 +829,101 @@ def _abort_connection(connection):
         pass
 
 
+def _fetch_public_page(url, *, resolver, connection_factory, timeout, max_bytes,
+                       cancelled, connection_state, connection_lock):
+    host, address, target = validate_feed_url(url, resolver=resolver)
+    if cancelled.is_set():
+        raise FeedFetchError("network_error")
+    headers = {"Accept": "text/html, application/xhtml+xml;q=0.9",
+               "Accept-Encoding": "identity", "User-Agent": "HouseholdSix-Recipe-Import/1.0"}
+    factory = connection_factory or _PinnedHTTPSConnection
+    connection = None
+    try:
+        connection = factory(host, address, timeout, ssl.create_default_context())
+        with connection_lock:
+            connection_state["connection"] = connection
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
+        connection.request("GET", target, headers=headers)
+        response = connection.getresponse()
+        status = int(response.status)
+        if 300 <= status < 400:
+            raise FeedFetchError("redirect")
+        if status != 200:
+            raise FeedFetchError("invalid_status")
+        encoding = response.getheader("Content-Encoding")
+        if encoding and encoding.strip().lower() not in {"", "identity"}:
+            raise FeedFetchError("invalid_response")
+        content_type = response.getheader("Content-Type") or ""
+        if content_type.split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
+            raise FeedFetchError("invalid_response")
+        length = response.getheader("Content-Length")
+        if length is not None:
+            if not isinstance(length, str) or not length.isascii() or not length.isdecimal():
+                raise FeedFetchError("invalid_response")
+            if int(length) > max_bytes:
+                raise FeedFetchError("too_large")
+        body = response.read(max_bytes + 1)
+        if not isinstance(body, bytes):
+            raise FeedFetchError("invalid_response")
+        if len(body) > max_bytes:
+            raise FeedFetchError("too_large")
+        return body
+    except FeedFetchError:
+        raise
+    except (OSError, TimeoutError, ssl.SSLError, http.client.HTTPException, ValueError):
+        raise FeedFetchError("network_error") from None
+    except Exception:
+        raise FeedFetchError("network_error") from None
+    finally:
+        if connection is not None:
+            _abort_connection(connection)
+
+
+def fetch_public_page(url, *, resolver=_system_resolver, connection_factory=None,
+                      timeout=FETCH_TIMEOUT_SECONDS, max_bytes=MAX_FEED_BYTES):
+    """Fetch public HTML over pinned HTTPS with one process-wide hard deadline."""
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not 0 < timeout <= FETCH_TIMEOUT_SECONDS
+            or type(max_bytes) is not int or not 1 <= max_bytes <= MAX_FEED_BYTES):
+        raise FeedFetchError("invalid_response")
+    if not _ACTIVE_FETCH.acquire(blocking=False):
+        raise FeedFetchError("network_error")
+    completion = queue.Queue(maxsize=1)
+    cancelled = threading.Event()
+    connection_state = {"connection": None}
+    connection_lock = threading.Lock()
+
+    def run_fetch():
+        outcome = None
+        try:
+            outcome = (True, _fetch_public_page(
+                url, resolver=resolver, connection_factory=connection_factory,
+                timeout=timeout, max_bytes=max_bytes, cancelled=cancelled,
+                connection_state=connection_state, connection_lock=connection_lock))
+        except FeedFetchError as error:
+            outcome = (False, error)
+        except Exception:
+            outcome = (False, FeedFetchError("network_error"))
+        finally:
+            completion.put_nowait(outcome or (False, FeedFetchError("network_error")))
+            _ACTIVE_FETCH.release()
+
+    threading.Thread(target=run_fetch, name="recipe-page-fetch", daemon=True).start()
+    try:
+        succeeded, result = completion.get(timeout=timeout)
+    except queue.Empty:
+        cancelled.set()
+        with connection_lock:
+            connection = connection_state["connection"]
+        if connection is not None:
+            _abort_connection(connection)
+        raise FeedFetchError("network_error") from None
+    if not succeeded:
+        raise result
+    return result
+
+
 def _fetch_feed(url, etag, last_modified, *, resolver, connection_factory, timeout,
                 cancelled, connection_state, connection_lock):
     host, address, target = validate_feed_url(url, resolver=resolver)

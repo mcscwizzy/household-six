@@ -439,6 +439,87 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(connection.request_args[2]["If-Modified-Since"], "Mon, 30 Nov 2026 12:00:00 GMT")
         self.assertTrue(connection.closed)
 
+    def test_public_page_fetch_uses_only_a_pinned_bounded_html_request(self):
+        body = b'<script type="application/ld+json">{"@type":"Recipe"}</script>'
+        response = FakeResponse(body=body, headers={
+            "content-type": "text/html; charset=utf-8", "content-length": str(len(body)),
+        })
+        connection = FakeConnection(response)
+        created = []
+
+        def factory(host, address, timeout, context):
+            created.append((host, address, timeout, context.check_hostname, context.verify_mode))
+            return connection
+
+        fetcher = getattr(calendar_subscriptions, "fetch_public_page", None)
+        self.assertTrue(callable(fetcher), "bounded public page transport is missing")
+        result = fetcher("https://recipes.example/dinner?ref=family", resolver=self.resolve("8.8.4.4"),
+                         connection_factory=factory)
+
+        self.assertEqual(result, body)
+        self.assertEqual(created[0][:3], ("recipes.example", "8.8.4.4", 5))
+        self.assertTrue(created[0][3])
+        self.assertEqual(connection.request_args[0:2], ("GET", "/dinner?ref=family"))
+        headers = connection.request_args[2]
+        self.assertIn("text/html", headers["Accept"])
+        self.assertEqual(headers["Accept-Encoding"], "identity")
+        self.assertNotIn("Authorization", headers)
+        self.assertNotIn("Cookie", headers)
+        self.assertNotIn("Referer", headers)
+        self.assertTrue(connection.closed)
+
+    def test_public_page_fetch_rejects_private_dns_before_opening_a_connection(self):
+        created = []
+
+        with self.assertRaises(FeedFetchError) as rejected:
+            calendar_subscriptions.fetch_public_page(
+                "https://recipes.example/dinner", resolver=self.resolve("8.8.8.8", "10.0.0.8"),
+                connection_factory=lambda *_args: created.append(True),
+            )
+
+        self.assertEqual(rejected.exception.code, "unsafe_destination")
+        self.assertEqual(created, [])
+
+    def test_public_page_fetch_rejects_redirects_non_html_encodings_and_oversized_bodies(self):
+        cases = (
+            (FakeResponse(status=302, headers={"content-type": "text/html"}), "redirect"),
+            (FakeResponse(headers={"content-type": "application/json"}), "invalid_response"),
+            (FakeResponse(headers={"content-type": "text/html", "content-encoding": "gzip"}),
+             "invalid_response"),
+            (FakeResponse(body=b"x" * 11, headers={"content-type": "text/html"}), "too_large"),
+        )
+        for response, code in cases:
+            with self.subTest(code=code), self.assertRaises(FeedFetchError) as rejected:
+                calendar_subscriptions.fetch_public_page(
+                    "https://recipes.example/dinner", resolver=self.resolve("8.8.4.4"),
+                    connection_factory=lambda *_args, response=response: FakeConnection(response), max_bytes=10,
+                )
+            self.assertEqual(rejected.exception.code, code)
+
+    def test_public_page_fetch_has_a_hard_deadline_for_slow_dns(self):
+        finished = threading.Event()
+
+        def slow_resolver(_host):
+            try:
+                time.sleep(0.15)
+                return ["8.8.8.8"]
+            finally:
+                finished.set()
+
+        created = []
+        started = time.monotonic()
+        with self.assertRaises(FeedFetchError) as rejected:
+            calendar_subscriptions.fetch_public_page(
+                "https://recipes.example/dinner", resolver=slow_resolver,
+                connection_factory=lambda *_args: created.append(True), timeout=0.02,
+            )
+
+        self.assertEqual(rejected.exception.code, "network_error")
+        self.assertLess(time.monotonic() - started, 0.10)
+        self.assertEqual(created, [])
+        self.assertTrue(finished.wait(0.3))
+        self.wait_for_fetch_slot()
+
     def test_slow_dns_resolution_expires_at_the_fetch_deadline_before_connecting(self):
         finished = threading.Event()
 
