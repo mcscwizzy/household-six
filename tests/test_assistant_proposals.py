@@ -340,6 +340,29 @@ Instructions
         self.assertNotIn(url, json.dumps(job["result"]))
         self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
 
+    def test_unsafe_recipe_url_clarifies_without_model_fallback(self):
+        url = "http://127.0.0.1/private-recipe"
+        job_id = str(uuid.uuid4())
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("unsafe recipe URLs must not fall back to Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "image": None, "source_text": ""}))
+
+        unsafe = calendar_subscriptions.FeedFetchError("unsafe_destination")
+        with patch.object(calendar_subscriptions, "fetch_public_page", side_effect=unsafe):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual(job["state"], "clarification")
+        self.assertNotIn(url, json.dumps(job["result"]))
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
     def test_recipe_url_missing_required_jsonld_fields_clarifies(self):
         url = "https://recipes.example/incomplete"
         job_id = str(uuid.uuid4())
