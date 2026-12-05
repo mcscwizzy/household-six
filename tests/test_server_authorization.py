@@ -79,6 +79,20 @@ DIRECT_POST_READ_SCOPE_TESTS = {
 }
 
 
+DIRECT_TARGET_WRITE_SCOPE_TESTS = {
+    "devotional.update": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.archive": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.plan.update": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.plan.archive": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.plan.reminder": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.progress": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.note": ("test_cross_household_devotional_mutations_are_hidden",),
+    "prayer.update": ("test_cross_household_devotional_mutations_are_hidden",),
+    "prayer.archive": ("test_cross_household_devotional_mutations_are_hidden",),
+    "prayer.answer": ("test_cross_household_devotional_mutations_are_hidden",),
+}
+
+
 class DomainWriteAuthorizationTest(unittest.TestCase):
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
@@ -267,6 +281,31 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             name for test_names in DIRECT_POST_READ_SCOPE_TESTS.values() for name in test_names
         }
         self.assertTrue(all(DIRECT_POST_READ_SCOPE_TESTS.values()))
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_targeted_devotional_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/devotional")
+            and route.endpoint is server.devotional_write
+            and route.name not in {"devotional.create", "devotional.plan.create", "prayer.create"}
+        }
+        self.assertEqual(target_write_names, set(DIRECT_TARGET_WRITE_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_TARGET_WRITE_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_TARGET_WRITE_SCOPE_TESTS.values()))
         self.assertLessEqual(assigned_tests, runtime_test_names)
 
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):

@@ -3956,6 +3956,88 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual((answer[0], answer[1]["answeredOn"]), (200, "2026-11-30"))
 
+    def test_cross_household_devotional_mutations_are_hidden(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+
+        def write(client, auth, path, fields, method="POST"):
+            mutation_id = str(uuid.uuid4())
+            status, payload = self.request(client, path, {
+                **fields, "csrf": auth["csrf"], "mutationId": mutation_id,
+            }, method=method)
+            return status, payload, mutation_id
+
+        start_on = (date.today() + timedelta(days=30)).isoformat()
+        entry_status, entry, _ = write(owner, owner_auth, "/api/devotional", {
+            "title": "Household-only devotional", "scriptureReference": "Psalm 23",
+            "content": "User-provided family notes.", "visibility": "family",
+        })
+        self.assertEqual(entry_status, 201)
+        plan_status, plan, _ = write(owner, owner_auth, "/api/devotional/plans", {
+            "title": "Household-only plan", "startOn": start_on, "visibility": "family",
+            "days": [{"scriptureReference": "Psalm 1", "content": "User-provided reading."}],
+        })
+        self.assertEqual(plan_status, 201)
+        prayer_status, prayer, _ = write(owner, owner_auth, "/api/devotional/prayers", {
+            "title": "Household-only prayer", "details": "User-provided request.", "visibility": "family",
+        })
+        self.assertEqual(prayer_status, 201)
+
+        attempted = []
+        for path, fields, method in (
+            (f"/api/devotional/{entry['id']}", {
+                "expectedVersion": entry["version"], "title": "Foreign edit",
+                "scriptureReference": "Psalm 23", "content": "Unauthorized change.", "visibility": "family",
+            }, "PUT"),
+            (f"/api/devotional/{entry['id']}", {"expectedVersion": entry["version"]}, "DELETE"),
+            (f"/api/devotional/plans/{plan['id']}", {
+                "expectedVersion": plan["version"], "title": "Foreign plan edit", "startOn": start_on,
+                "visibility": "family", "days": [{"scriptureReference": "Psalm 1", "content": "Changed."}],
+            }, "PUT"),
+            (f"/api/devotional/plans/{plan['id']}/reminder", {
+                "expectedVersion": plan["version"], "reminderTime": "08:00",
+            }, "PUT"),
+            (f"/api/devotional/plans/{plan['id']}", {"expectedVersion": plan["version"]}, "DELETE"),
+            ("/api/devotional/progress", {
+                "planId": plan["id"], "dayNumber": 1, "completed": True,
+            }, "POST"),
+            ("/api/devotional/notes", {
+                "planDayId": plan["days"][0]["id"], "note": "Foreign private note.",
+            }, "POST"),
+            (f"/api/devotional/prayers/{prayer['id']}", {
+                "expectedVersion": prayer["version"], "title": "Foreign prayer edit",
+                "details": "Unauthorized change.", "visibility": "family",
+            }, "PUT"),
+            (f"/api/devotional/prayers/{prayer['id']}/answer", {
+                "expectedVersion": prayer["version"], "answeredOn": date.today().isoformat(),
+                "answerNote": "Unauthorized answer.",
+            }, "POST"),
+            (f"/api/devotional/prayers/{prayer['id']}", {
+                "expectedVersion": prayer["version"],
+            }, "DELETE"),
+        ):
+            with self.subTest(path=path, method=method):
+                status, payload, mutation_id = write(foreign, foreign_auth, path, fields, method)
+                self.assertEqual(status, 404, payload)
+                attempted.append(mutation_id)
+
+        owner_state = self.request(owner, "/api/devotional")[1]
+        saved_entry = next(item for item in owner_state["devotionals"] if item["id"] == entry["id"])
+        saved_plan = next(item for item in owner_state["plans"] if item["id"] == plan["id"])
+        saved_prayer = next(item for item in owner_state["prayers"] if item["id"] == prayer["id"])
+        self.assertEqual((saved_entry["title"], saved_entry["version"]), (entry["title"], entry["version"]))
+        self.assertEqual((saved_plan["title"], saved_plan["version"]), (plan["title"], plan["version"]))
+        self.assertEqual((saved_prayer["title"], saved_prayer["version"], saved_prayer["answeredOn"]),
+                         (prayer["title"], prayer["version"], None))
+        with sqlite3.connect(self.database_path) as connection:
+            receipts = connection.execute(
+                "SELECT COUNT(*) FROM mutation_receipts WHERE household_id=? AND mutation_id IN (%s)"
+                % ",".join("?" for _ in attempted),
+                (foreign_auth["user"]["householdId"], *attempted),
+            ).fetchone()[0]
+        self.assertEqual(receipts, 0)
+
     def test_emergency_http_is_adult_only_and_household_scoped(self):
         owner, adult, child, display = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
