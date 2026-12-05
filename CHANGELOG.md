@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Bounded local document extraction
+
+- Six now runs local Poppler and Tesseract extraction through a small Linux helper that replaces itself with the extractor after applying CPU, address-space, output-size, descriptor, stack and core-dump limits. Existing wall-clock timeouts and the minimal extractor environment remain. The helper does not isolate parsers from the application container's filesystem or network and does not scan for malware.
+- Local verification on code commit `00ca01ff8e83ce6426939f39faffc9f8116e855e`: 525 Python tests (459 passed, 66 skipped) in 249.816 seconds; compileall, all 12 JavaScript view checks, JavaScript syntax, Compose configuration and diff checks passed. Disposable Compose v1.29.2/Docker 29.1.3 built healthy with OCR enabled; actual PDF and OCR application paths extracted synthetic fixtures under the limits. Chromium and WebKit passed with 66 populated screenshots in `artifacts/e2e/homefront-limited-extractor-20261205/`. CI is pending for this commit.
+
 ### CalDAV outbound household isolation
 
 - The CalDAV outbox now validates the event item's household, calendar-event row and external UID against the job before claiming it. A corrupted cross-household job is skipped before credential decryption or provider I/O. The regression disables migration integrity triggers to exercise inconsistent persisted state.
