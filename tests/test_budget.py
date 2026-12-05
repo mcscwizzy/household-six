@@ -479,6 +479,35 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(sources[0]["source_signature"], "date:2026-12-05")
         self.assertEqual(sources[0]["due_at"], "2026-12-05T09:00:00+00:00")
 
+    def test_global_bill_reconciliation_keeps_due_alerts_in_their_households(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO budget_bills
+                (id,household_id,title,category,amount_cents,due_on,frequency,created_by)
+                VALUES('home-bill','home','Home electric','Utilities',8000,'2026-12-20','once','owner'),
+                      ('other-bill','other','Other electric','Utilities',9000,'2026-12-20','once','foreign')""")
+
+        self.assertEqual(self.budget.reconcile_bill_reminders(self.engine), 2)
+        self.assertEqual(self.budget.reconcile_bill_reminders(self.engine), 2)
+        with self.engine.connect() as con:
+            jobs = con.exec_driver_sql("""SELECT household_id,source_key,member_ids
+                FROM scheduled_reminders WHERE source_key IN ('budget.bill:home-bill','budget.bill:other-bill')
+                ORDER BY household_id,source_key""").all()
+        self.assertEqual(jobs, [
+            ("home", "budget.bill:home-bill", '["adult","owner"]'),
+            ("other", "budget.bill:other-bill", '["foreign"]'),
+        ])
+
+        delivered = notifications.process_due(self.engine, now="2026-12-20T09:00:01+00:00")
+        self.assertEqual(delivered["notificationsCreated"], 3)
+        with self.engine.connect() as con:
+            recipients = con.exec_driver_sql("""SELECT household_id,user_id,title FROM notifications
+                ORDER BY household_id,user_id""").all()
+        self.assertEqual(recipients, [
+            ("home", "adult", "Bill due: Home electric"),
+            ("home", "owner", "Bill due: Home electric"),
+            ("other", "foreign", "Bill due: Other electric"),
+        ])
+
     def test_savings_deposits_are_idempotent_and_cannot_exceed_goal(self):
         goal = self.budget.write(self.engine, self.actor(), "budget.goal.create", None,
             self.mutation(8, title="Trip", targetAmount="100.00"))[1]
