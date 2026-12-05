@@ -3506,6 +3506,29 @@ class RuntimeTest(unittest.TestCase):
             "csrf": foreign_auth["csrf"], "targetId": member_ids["child"],
             "displayName": "Foreign edit",
         }, method="PUT")[0], 404)
+        self.assertEqual(self.request(foreign, "/api/members/status", {
+            "csrf": foreign_auth["csrf"], "targetId": member_ids["child"], "disabled": True,
+        })[0], 404)
+        self.assertEqual(self.request(foreign, "/api/members/password/reset", {
+            "csrf": foreign_auth["csrf"], "targetId": member_ids["child"],
+            "newPassword": "Foreign replacement passphrase",
+        })[0], 404)
+        child_sessions = self.request(clients["child"], "/api/sessions")[1]["sessions"]
+        self.assertTrue(child_sessions)
+        self.assertEqual(self.request(foreign, "/api/sessions/revoke", {
+            "csrf": foreign_auth["csrf"], "deviceId": child_sessions[0]["id"],
+        })[0], 404)
+        self.assertEqual(self.request(clients["child"], "/api/me")[1]["user"]["id"], member_ids["child"])
+        fresh_child = self.client()
+        original_password_login = self.request(fresh_child, "/api/login", {
+            "username": "child", "password": "A disposable passphrase",
+        })
+        self.assertEqual(original_password_login[0], 200)
+        child_profile = next(
+            member for member in self.request(clients["owner"], "/api/members")[1]["members"]
+            if member["id"] == member_ids["child"]
+        )
+        self.assertIsNone(child_profile["disabled_at"])
 
         sessions_path = "/api/sessions/list"
         for role in ("owner", "admin"):
@@ -3554,6 +3577,11 @@ class RuntimeTest(unittest.TestCase):
             "csrf": auth["admin"]["csrf"], "role": "child",
         })
         self.assertEqual(status, 201)
+        self.assertEqual(self.request(foreign, f"{invitations_path}/{invitation['id']}", {
+            "csrf": foreign_auth["csrf"],
+        }, method="DELETE")[0], 404)
+        owner_invitations = self.request(clients["owner"], invitations_path)[1]["invitations"]
+        self.assertIn(invitation["id"], {entry["id"] for entry in owner_invitations})
         for role in ("adult", "child", "display"):
             self.assertEqual(self.request(clients[role], invitations_path, {
                 "csrf": auth[role]["csrf"], "role": "child",

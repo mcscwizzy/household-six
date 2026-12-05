@@ -82,6 +82,11 @@ DIRECT_POST_READ_SCOPE_TESTS = {
 DIRECT_TARGET_WRITE_SCOPE_TESTS = {
     "six.decision": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
     "six.proposal.update": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
+    "members.profile.update": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "members.status.update": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "members.password.reset": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "sessions.revoke": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "invitations.revoke": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
     "devotional.update": ("test_cross_household_devotional_mutations_are_hidden",),
     "devotional.archive": ("test_cross_household_devotional_mutations_are_hidden",),
     "devotional.plan.update": ("test_cross_household_devotional_mutations_are_hidden",),
@@ -321,6 +326,24 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         }
         self.assertEqual(target_write_names, {
             name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name.startswith("six.")
+        })
+
+    def test_every_targeted_account_admin_write_has_runtime_household_scope_coverage(self):
+        targeted_paths = {
+            "/api/members/profile", "/api/members/status", "/api/members/password/reset",
+            "/api/sessions/revoke", "/api/invitations/{invitation_id}",
+        }
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if route.endpoint is server.write_api and getattr(route, "path", "") in targeted_paths
+        }
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS
+            if name in {
+                "members.profile.update", "members.status.update", "members.password.reset",
+                "sessions.revoke", "invitations.revoke",
+            }
         })
 
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):
