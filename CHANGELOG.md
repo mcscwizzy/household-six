@@ -4,9 +4,9 @@
 
 ### Recurring calendar isolation regression
 
-- Added live two-household HTTP coverage for occurrence-only edits and this-and-future series edits. Foreign attempts return 404 and cannot create overrides, split a series, or write mutation receipts.
+- Expanded live two-household HTTP coverage to six recurring-calendar writes: occurrence edits, future splits, whole-series edits/deletes, and existing-override edits/deletes. Foreign attempts return 404, preserve the owner's existing series/override, and write no foreign mutation receipts.
 - The local suite passed 528 tests (461 passed, 67 skipped); the focused live regression passed 1/1. Chromium and WebKit passed with 64 populated screenshots. A disposable Compose restart and separate-volume backup restore preserved the saved session, household records, and uploaded files.
-- Documentation-head push #628 and PR #629 passed all four jobs. The live-enabled PR suite ran 528 tests (523 passed, 5 skipped); Compose restore, dependency audits, CodeQL, and Chromium/WebKit passed. The PR browser artifact contains 64 screenshots. Dependency audits report known-advisory status and do not prove zero vulnerabilities.
+- Documentation-head push #632 and PR #633 passed all four jobs. The live-enabled PR suite ran 528 tests (523 passed, 5 skipped), including the expanded isolation regression; Compose restore, dependency audits, CodeQL, and Chromium/WebKit passed. Its browser artifact contains 64 screenshots. Dependency audits report known-advisory status and do not prove zero vulnerabilities.
 - The broader runtime query/object-isolation audit and physical NAS/device acceptance remain open.
 
 ### Cross-household background worker recovery coverage
