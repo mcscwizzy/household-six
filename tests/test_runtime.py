@@ -2399,15 +2399,13 @@ class RuntimeTest(unittest.TestCase):
         owner, foreign = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
         foreign_auth = self.setup_foreign_owner(foreign)
-        spoof = {
-            "householdId": foreign_auth["user"]["householdId"],
-            "household_id": foreign_auth["user"]["householdId"],
-        }
+        foreign_household = foreign_auth["user"]["householdId"]
 
         def write(path, values, method="POST"):
             request_id = str(uuid.uuid4())
             spoofed = self.request(owner, path, {
-                **values, **spoof, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+                **values, "householdId": foreign_household,
+                "csrf": owner_auth["csrf"], "mutationId": request_id,
             }, method=method)
             if spoofed[0] == 422:
                 return self.request(owner, path, {
@@ -2427,6 +2425,24 @@ class RuntimeTest(unittest.TestCase):
         status, task = write("/api/items", {"kind": "task", "title": "Scope task"})
         self.assertEqual(status, 201)
         checks.append(("/api/items?kind=task", task["id"]))
+
+        snake_mutation_id = str(uuid.uuid4())
+        snake_status, snake_task = self.request(owner, "/api/items", {
+            "kind": "task", "title": "Scope snake-case task", "household_id": foreign_household,
+            "csrf": owner_auth["csrf"], "mutationId": snake_mutation_id,
+        })
+        if snake_status == 422:
+            with sqlite3.connect(self.database_path) as connection:
+                snake_rows = connection.execute(
+                    "SELECT id FROM items WHERE title='Scope snake-case task'",
+                ).fetchall()
+            self.assertEqual(snake_rows, [], "rejected tenant override must not create a record")
+            snake_status, snake_task = self.request(owner, "/api/items", {
+                "kind": "task", "title": "Scope snake-case task", "csrf": owner_auth["csrf"],
+                "mutationId": str(uuid.uuid4()),
+            })
+        self.assertEqual(snake_status, 201)
+        checks.append(("/api/items?kind=task", snake_task["id"]))
 
         status, chore = write("/api/chores", {
             "title": "Scope chore", "start": future_date, "repeat": "once", "routine": "anytime",
@@ -2516,7 +2532,7 @@ class RuntimeTest(unittest.TestCase):
         checks.append(("/api/emergency", emergency["id"]))
 
         invitation_body = {
-            "csrf": owner_auth["csrf"], "role": "adult", **spoof,
+            "csrf": owner_auth["csrf"], "role": "adult", "householdId": foreign_household,
         }
         status, invitation = self.request(owner, "/api/invitations", invitation_body)
         if status == 422:
