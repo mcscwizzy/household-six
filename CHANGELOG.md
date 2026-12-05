@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Independent snake-case tenant override coverage
+
+- Extended the live two-household scope sweep to exercise `household_id` independently on maintenance, budget expenses, shopping lists, and calendar events, in addition to the task case. Rejected overrides must leave no mutation receipt, and successful rows remain checked against owner storage and foreign reads. The local suite passed 485 tests (423 passed, 62 skipped); push and PR CI each passed 485 live-enabled tests (481 passed, 4 skipped) and all four jobs. No application behavior or schema changed.
+
 ### Documentation-head browser retry
 
 - Push run #482 passed all four CI jobs. PR run #483 had one initial WebKit timeout while waiting for More during the profile-replay flow; the failed browser job passed on retry. Both final run states are green, with 66 screenshots in the push and successful PR retry artifacts. Independent local Chromium and WebKit E2E runs also passed 32 screenshots each. The application code did not change.
