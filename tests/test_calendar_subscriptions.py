@@ -1195,6 +1195,47 @@ class CalendarSubscriptionServiceTest(unittest.TestCase):
         self.assertEqual(len(processed), 2)
         self.assertEqual(len(calls), 2)
 
+    def test_global_due_feed_worker_keeps_imported_events_in_each_household(self):
+        _, home_feed, _ = self.create_feed("Home feed")
+        _, foreign_feed, _ = self.create_feed("Other feed", actor=self.actor("foreign"))
+        now = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""UPDATE calendar_subscriptions SET source_url=:url,next_sync_at=:due
+                WHERE id=:id AND household_id=:household""", {
+                "url": "https://calendar.example/home.ics", "due": now.isoformat(),
+                "id": home_feed["id"], "household": "home",
+            })
+            connection.exec_driver_sql("""UPDATE calendar_subscriptions SET source_url=:url,next_sync_at=:due
+                WHERE id=:id AND household_id=:household""", {
+                "url": "https://calendar.example/other.ics", "due": now.isoformat(),
+                "id": foreign_feed["id"], "household": "other",
+            })
+
+        fetched = []
+
+        def fetcher(url, *_args):
+            fetched.append(url)
+            title = "Home calendar sentinel" if url.endswith("home.ics") else "Other calendar sentinel"
+            return FeedResponse(200, self.ics(self.event(title, title)).encode(), '"scoped"', None)
+
+        completed = sync_due(self.engine, now=now, max_jobs=2, fetcher=fetcher)
+
+        self.assertEqual(len(completed), 2)
+        self.assertEqual(set(fetched), {
+            "https://calendar.example/home.ics", "https://calendar.example/other.ics",
+        })
+        with self.engine.connect() as connection:
+            imported = connection.exec_driver_sql("""SELECT s.household_id,i.title
+                FROM calendar_subscription_events mapping
+                JOIN calendar_subscriptions s ON s.id=mapping.subscription_id
+                    AND s.household_id=mapping.household_id
+                JOIN items i ON i.id=mapping.event_id AND i.household_id=mapping.household_id
+                ORDER BY s.household_id,i.title""").all()
+        self.assertEqual(imported, [
+            ("home", "Home calendar sentinel"),
+            ("other", "Other calendar sentinel"),
+        ], msg=f"completed={completed!r}")
+
     def test_due_sync_recovers_from_database_reopen(self):
         _, feed, _ = self.create_feed()
         now = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
