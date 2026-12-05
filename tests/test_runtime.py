@@ -1755,6 +1755,33 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(first, "/api/items", {**replay, "title": "Changed content"})[0], 409)
         self.assertEqual(self.request(second, "/api/items?kind=task")[1]["items"], [])
 
+    def test_foreign_household_cannot_change_recipe_favorite_over_http(self):
+        first, second = self.client(), self.client()
+        first_auth = self.setup_owner(first)
+        second_auth = self.setup_foreign_owner(second)
+        status, recipe = self.request(first, "/api/recipes", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Private household recipe", "servings": 4,
+            "instructions": "Bake until done.",
+            "ingredients": [{"name": "Oats", "quantity": "2", "unit": "cups", "category": "Pantry"}],
+        })
+        self.assertEqual(status, 201)
+
+        status, _ = self.request(second, f"/api/recipes/{recipe['id']}/favorite", {
+            "csrf": second_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": 1, "favorite": True,
+        })
+        self.assertEqual(status, 404)
+        self.assertEqual(self.request(second, "/api/recipes")[1]["recipes"], [])
+        owner_recipe = self.request(first, "/api/recipes")[1]["recipes"][0]
+        self.assertEqual((owner_recipe["id"], owner_recipe["favorite"]), (recipe["id"], False))
+        with sqlite3.connect(self.database_path) as connection:
+            favorites = connection.execute(
+                "SELECT household_id,member_id,favorite FROM recipe_favorites WHERE recipe_id=?",
+                (recipe["id"],),
+            ).fetchall()
+        self.assertEqual(favorites, [])
+
     def test_cross_household_profile_and_parent_pin_writes_stay_in_actor_home(self):
         owner, foreign = self.client(), self.client()
         owner_auth = self.setup_owner(owner)

@@ -80,6 +80,7 @@ DIRECT_POST_READ_SCOPE_TESTS = {
 
 
 DIRECT_TARGET_WRITE_SCOPE_TESTS = {
+    "recipe.favorite": ("test_foreign_household_cannot_change_recipe_favorite_over_http",),
     "six.decision": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
     "six.proposal.update": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
     "members.profile.update": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
@@ -395,6 +396,18 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         }
         self.assertEqual(target_write_names, {
             name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name.startswith("six.")
+        })
+
+    def test_targeted_recipe_favorite_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if route.endpoint is server.meals_write
+            and getattr(route, "path", "") == "/api/recipes/{target}/favorite"
+        }
+        self.assertEqual(target_write_names, {"recipe.favorite"})
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name == "recipe.favorite"
         })
 
     def test_every_targeted_account_admin_write_has_runtime_household_scope_coverage(self):
