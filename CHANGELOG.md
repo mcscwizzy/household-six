@@ -5,7 +5,7 @@
 ### Tenant insert household-source guard
 
 - Strengthened the static household-scope inventory to trace every resolved tenant-table insert binding through local aliases, check household IDs passed into four helper functions at their call sites, and allow the initial setup exception only for the generated household ID. The current 103 insert bindings have no unresolved or untrusted sources. This adds static evidence and does not complete the runtime object-isolation audit.
-- The local suite passed 507 tests (443 passed, 64 skipped) in 244.629 seconds. All 12 JavaScript view checks, compileall and `git diff --check` passed. CI for the new guard is pending; the parent workflow head passed push #558 and PR #559.
+- The local suite passed 507 tests (443 passed, 64 skipped) in 244.629 seconds. All 12 JavaScript view checks, compileall and `git diff --check` passed. Push #560 and PR #561 passed all four jobs with 507 live-enabled tests (503 passed, 4 skipped), Compose archive restore, audits, CodeQL and Chromium/WebKit. Each browser artifact contains 66 screenshots: [push 15929919896](https://github.com/mcscwizzy/household-six/actions/runs/47514924756/artifacts/15929919896) and [PR 15931000013](https://github.com/mcscwizzy/household-six/actions/runs/47514928447/artifacts/15931000013).
 
 ### CI archive restore acceptance
 
