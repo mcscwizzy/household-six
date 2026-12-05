@@ -2334,10 +2334,22 @@ class RuntimeTest(unittest.TestCase):
         status, chore = self.request(owner, "/api/chores", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
             "title": "Nested scope chore", "start": future_date, "repeat": "once",
-            "routine": "anytime", "assignees": [], "points": 1,
+            "routine": "anytime", "assignees": [owner_auth["user"]["id"]], "points": 1,
             "checklist": ["First nested step", "Second nested step"],
         })
         self.assertEqual(status, 201)
+
+        status, meal = self.request(owner, "/api/meals", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": future_date, "slot": "dinner", "recipeId": recipe["id"], "servings": 2,
+        })
+        self.assertEqual(status, 201)
+        status, grocery_sync = self.request(owner, "/api/meals/groceries", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": future_date, "listId": "default",
+        })
+        self.assertEqual((status, grocery_sync), (200, {"created": 1, "updated": 0, "removed": 0}))
+        week_start = (date.fromisoformat(future_date) - timedelta(days=date.fromisoformat(future_date).weekday())).isoformat()
 
         status, plan = self.request(owner, "/api/devotional/plans", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
@@ -2364,6 +2376,7 @@ class RuntimeTest(unittest.TestCase):
         nested_records = (
             ("recipe_ingredients", "recipe_id", recipe["id"], 1),
             ("recipe_tags", "recipe_id", recipe["id"], 1),
+            ("chore_assignments", "chore_id", chore["id"], 1),
             ("chore_checklist_steps", "chore_id", chore["id"], 2),
             ("reading_plan_days", "plan_id", plan["id"], 2),
             ("maintenance_assets", "id", maintenance["assetId"], 1),
@@ -2376,6 +2389,11 @@ class RuntimeTest(unittest.TestCase):
                     ).fetchall()
                     self.assertEqual(len(rows), expected_count)
                     self.assertEqual({row[0] for row in rows}, {owner_household})
+            grocery_sources = connection.execute("""SELECT source.household_id,item.household_id
+                FROM grocery_sources source JOIN items item
+                  ON item.id=source.item_id AND item.household_id=source.household_id
+                WHERE source.list_key='default' AND source.week_start=?""", (week_start,)).fetchall()
+            self.assertEqual(grocery_sources, [(owner_household, owner_household)])
 
     def test_untrusted_household_fields_never_choose_insert_scope(self):
         owner, foreign = self.client(), self.client()
