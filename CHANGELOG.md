@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-### Cross-household devotional reminder recovery coverage
+### Cross-household background worker recovery coverage
 
-- Added a two-household regression for global startup reconciliation. It checks that a missing reminder is backfilled for the correct household, recipient lists remain household-bound, and a stale job is canceled only in its owning household.
-- The local full suite passed 526 tests (460 passed, 66 skipped); the final focused test passed 1/1. Push #616 and PR #617 passed all four CI jobs. This is targeted evidence and does not close the broader runtime query/object-isolation audit.
+- Added two-household regressions for global devotional startup reconciliation and calendar-feed polling. They check reminder backfill, household-bound audiences, stale-job cancellation, and imported event ownership across two due subscriptions.
+- The exact-head local full suite passed 527 tests (461 passed, 66 skipped); the calendar-subscription module passed 48/48. Push #620 and PR #621 passed all four CI jobs. This is targeted evidence and does not close the broader runtime query/object-isolation audit.
 
 ### Bounded local document extraction
 
