@@ -2241,6 +2241,29 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual([(entry["note"], entry["amount_cents"]) for entry in owner_allowance["entries"]],
                          [("FirstHomeAllowanceLedgerSentinel", 725)])
 
+        owner_records = (
+            (f"/api/chores?date={date_value}", chore["id"]),
+            ("/api/rewards", reward["id"]), ("/api/recipes", recipe["id"]),
+            (f"/api/meals?date={date_value}", meal["id"]), ("/api/habits", habit["id"]),
+            ("/api/announcements", announcement["id"]), ("/api/allowance", schedule["id"]),
+        )
+        owner_snapshots = {}
+        for path, _record_id in owner_records:
+            status, payload = self.request(owner, path)
+            self.assertEqual(status, 200)
+            owner_snapshots.setdefault(path, json.dumps(payload, sort_keys=True))
+
+        rejected_mutations = []
+
+        def assert_foreign_mutation_denied(path, version, method):
+            mutation_id = str(uuid.uuid4())
+            status, _ = self.request(foreign, path, {
+                "csrf": foreign_auth["csrf"], "mutationId": mutation_id,
+                "expectedVersion": version,
+            }, method=method)
+            self.assertEqual(status, 404, f"foreign {method} was not hidden: {path}")
+            rejected_mutations.append(mutation_id)
+
         foreign_updates = (
             (f"/api/chores/{chore['id']}", chore["version"]),
             (f"/api/rewards/{reward['id']}", reward["version"]),
@@ -2251,13 +2274,9 @@ class RuntimeTest(unittest.TestCase):
         )
         for path, version in foreign_updates:
             with self.subTest(path=path, method="PUT"):
-                status, _ = self.request(foreign, path, {
-                    "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
-                    "expectedVersion": version,
-                }, method="PUT")
-                self.assertEqual(status, 404)
+                assert_foreign_mutation_denied(path, version, "PUT")
 
-        foreign_mutations = (
+        foreign_deletes = (
             (f"/api/chores/{chore['id']}", chore["version"]),
             (f"/api/rewards/{reward['id']}", reward["version"]),
             (f"/api/recipes/{recipe['id']}", recipe["version"]),
@@ -2266,25 +2285,25 @@ class RuntimeTest(unittest.TestCase):
             (f"/api/announcements/{announcement['id']}", announcement["version"]),
             (f"/api/allowance/schedules/{schedule['id']}", schedule["version"]),
         )
-        for path, version in foreign_mutations:
-            with self.subTest(path=path):
-                status, _ = self.request(foreign, path, {
-                    "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
-                    "expectedVersion": version,
-                }, method="DELETE")
-                self.assertEqual(status, 404)
+        for path, version in foreign_deletes:
+            with self.subTest(path=path, method="DELETE"):
+                assert_foreign_mutation_denied(path, version, "DELETE")
 
-        owner_records = (
-            (f"/api/chores?date={date_value}", chore["id"]),
-            ("/api/rewards", reward["id"]), ("/api/recipes", recipe["id"]),
-            (f"/api/meals?date={date_value}", meal["id"]), ("/api/habits", habit["id"]),
-            ("/api/announcements", announcement["id"]), ("/api/allowance", schedule["id"]),
-        )
+        with sqlite3.connect(self.database_path) as connection:
+            placeholders = ",".join("?" for _ in rejected_mutations)
+            receipts = connection.execute(
+                f"SELECT mutation_id FROM mutation_receipts WHERE mutation_id IN ({placeholders})",
+                rejected_mutations,
+            ).fetchall()
+        self.assertEqual(receipts, [], "denied foreign writes must not leave mutation receipts")
+
         for path, record_id in owner_records:
             with self.subTest(owner_path=path):
                 status, payload = self.request(owner, path)
                 self.assertEqual(status, 200)
                 self.assertIn(record_id, json.dumps(payload, sort_keys=True))
+                self.assertEqual(json.dumps(payload, sort_keys=True), owner_snapshots[path],
+                                 "foreign writes must leave the owner's full collection unchanged")
 
     def test_foreign_household_cannot_toggle_or_complete_chore_checklist_occurrence(self):
         owner, child, foreign = self.client(), self.client(), self.client()
