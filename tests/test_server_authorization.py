@@ -51,7 +51,9 @@ DIRECT_READ_SCOPE_TESTS = {
     "inventory_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
     "inventory_history_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
     "maintenance_templates_read": ("test_property_care_http_permissions_schedules_and_vehicle_history",),
-    "maintenance_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "maintenance_read": (
+        "test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",
+    ),
     "maintenance_history_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
     "vehicles_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
     "vehicle_history_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
@@ -131,6 +133,93 @@ def _scope_route_path_chunks(path):
     return tuple(chunk.rstrip("/") for chunk in re.split(r"\{[^{}]+\}", path) if chunk.strip("/"))
 
 
+def _scope_route_matches_http_path(route_path, request_path):
+    if not isinstance(route_path, str) or not isinstance(request_path, str):
+        return False
+    path = request_path.split("?", 1)[0].split("#", 1)[0]
+    pattern = re.sub(r"\\\{[^{}]+\\\}", r"[^/]+", re.escape(route_path))
+    return re.fullmatch(pattern, path) is not None
+
+
+def _scope_test_http_requests(function_node):
+    """Return (method, static path) pairs from a runtime test's HTTP calls."""
+    assignments = {}
+    loop_values = {}
+
+    def visit_scope(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            if isinstance(child, ast.Assign):
+                for target in child.targets:
+                    if isinstance(target, ast.Name):
+                        assignments.setdefault(target.id, []).append(child.value)
+            elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
+                assignments.setdefault(child.target.id, []).append(child.value)
+            elif isinstance(child, (ast.For, ast.AsyncFor)):
+                targets = child.target.elts if isinstance(child.target, (ast.Tuple, ast.List)) else [child.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        loop_values.setdefault(target.id, []).append(child.iter)
+            visit_scope(child)
+
+    visit_scope(function_node)
+
+    def static_paths(node, seen=frozenset()):
+        if node is None:
+            return []
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [node.value]
+        if isinstance(node, ast.JoinedStr):
+            return ["".join(
+                part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{value}"
+                for part in node.values
+            )]
+        if isinstance(node, ast.Name):
+            if node.id in seen:
+                return []
+            expressions = assignments.get(node.id, []) + loop_values.get(node.id, [])
+            return [path for expression in expressions for path in static_paths(expression, seen | {node.id})]
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return [path for item in node.elts for path in static_paths(item, seen)]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = static_paths(node.left, seen) or [""]
+            right = static_paths(node.right, seen) or [""]
+            return [first + second for first in left for second in right]
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {"format", "replace"}:
+                return static_paths(node.func.value, seen)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "Request" and node.args:
+                return static_paths(node.args[0], seen)
+        return []
+
+    def method_for_request(call, *, request_status=False):
+        explicit = next((keyword.value for keyword in call.keywords if keyword.arg == "method"), None)
+        if isinstance(explicit, ast.Constant) and isinstance(explicit.value, str):
+            return explicit.value.upper()
+        if request_status:
+            return "GET"
+        data = call.args[2] if len(call.args) > 2 else None
+        return "GET" if data is None or (isinstance(data, ast.Constant) and data.value is None) else "POST"
+
+    requests = []
+    for node in ast.walk(function_node):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                and func.value.id == "self" and func.attr in {"request", "request_status"}):
+            if len(node.args) > 1:
+                requests.extend((method_for_request(node, request_status=func.attr == "request_status"), path)
+                                for path in static_paths(node.args[1]))
+        elif isinstance(func, ast.Attribute) and func.attr == "open" and node.args:
+            requests.extend(("GET", path) for path in static_paths(node.args[0]))
+        elif isinstance(func, ast.Attribute) and func.attr == "Request" and node.args:
+            method = method_for_request(node)
+            requests.extend((method, path) for path in static_paths(node.args[0]))
+    return tuple(requests)
+
+
 class DomainWriteAuthorizationTest(unittest.TestCase):
     def test_route_path_chunks_require_all_static_segments(self):
         chunks = globals().get("_scope_route_path_chunks")
@@ -138,6 +227,29 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         self.assertEqual(chunks("/api/calendar/{event_id}/conflicts/{job_id}/resolve"),
                          ("/api/calendar", "/conflicts", "/resolve"))
         self.assertEqual(chunks("/api/notifications"), ("/api/notifications",))
+
+    def test_http_route_match_requires_exact_static_path_and_accepts_parameters(self):
+        matches = globals().get("_scope_route_matches_http_path")
+        self.assertIsNotNone(matches, "scope route path matcher is missing")
+        self.assertTrue(matches("/api/calendar", "/api/calendar?from=2035-04-01"))
+        self.assertFalse(matches("/api/calendar", "/api/calendar/export"))
+        self.assertTrue(matches("/api/calendar/{event_id}/conflicts/{job_id}/resolve",
+                                "/api/calendar/{value}/conflicts/{value}/resolve"))
+
+    def test_scope_http_paths_follow_get_path_loops_and_request_objects(self):
+        source = '''
+def test_scope(self):
+    paths = ("/api/chores", f"/api/chores/history?from={today}")
+    for path in paths:
+        self.request(client, path)
+    export = urllib.request.Request(self.base + "/api/calendar/export")
+    client.open(export)
+'''
+        function = ast.parse(source).body[0]
+        requests = _scope_test_http_requests(function)
+        self.assertIn(("GET", "/api/chores"), requests)
+        self.assertIn(("GET", "/api/chores/history?from={value}"), requests)
+        self.assertIn(("GET", "/api/calendar/export"), requests)
 
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
@@ -305,8 +417,8 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         runtime_test_class = next(
             node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
         )
-        runtime_test_sources = {
-            node.name: ast.get_source_segment(runtime_source, node)
+        runtime_test_nodes = {
+            node.name: node
             for node in runtime_test_class.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
         }
@@ -327,11 +439,12 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
                 ]
                 self.assertTrue(matching_routes, f"scope inventory route {name} is not registered")
                 for route in matching_routes:
-                    chunks = _scope_route_path_chunks(route.path)
                     linked_tests = [
                         test_name for test_name in test_names
-                        if "self.request(" in runtime_test_sources.get(test_name, "")
-                        and all(chunk in runtime_test_sources.get(test_name, "") for chunk in chunks)
+                        if any(
+                            method in methods and _scope_route_matches_http_path(route.path, path)
+                            for method, path in _scope_test_http_requests(runtime_test_nodes[test_name])
+                        )
                     ]
                     self.assertTrue(linked_tests,
                                     f"{name} ({route.path}) has no mapped live test referencing its HTTP path")
