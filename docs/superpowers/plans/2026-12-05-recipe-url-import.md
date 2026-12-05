@@ -66,4 +66,4 @@
 - [x] Run `npm run test:views` and the relevant browser journey; confirm the form remains usable at mobile widths and proposal approval still works.
 - [x] Update the feature matrix and limitations to describe safe HTTPS JSON-LD import and retain provider/format limits.
 - [x] Run `.venv/bin/python -m unittest discover -s tests -v`, `.venv/bin/python -m compileall -q app tests scripts`, `npm run test:views`, and `git diff --check`.
-- [ ] Commit as `docs: record safe recipe URL import`.
+- [x] Commit as `docs: record safe recipe URL import`.
