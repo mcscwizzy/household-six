@@ -4213,11 +4213,22 @@ class RuntimeTest(unittest.TestCase):
             ("vehicle", foreign_vehicle),
         ):
             with self.subTest(foreign_attachment_target=target_type):
+                document_root = self.database_path.parent / "documents"
+                files_before = {path.name for path in document_root.iterdir()}
+                with sqlite3.connect(self.database_path) as connection:
+                    documents_before = connection.execute("SELECT count(*) FROM documents").fetchone()[0]
+                    links_before = connection.execute("SELECT count(*) FROM document_links").fetchone()[0]
                 status, _ = upload(owner, owner_auth, title="Foreign target attachment", scope="household",
                                    name="foreign-target.png", target=(target_type, record["id"]))
                 self.assertEqual(status, 404)
                 owner_documents = self.request(owner, "/api/documents")[1]["documents"]
                 self.assertFalse(any(doc["title"] == "Foreign target attachment" for doc in owner_documents))
+                with sqlite3.connect(self.database_path) as connection:
+                    documents_after = connection.execute("SELECT count(*) FROM documents").fetchone()[0]
+                    links_after = connection.execute("SELECT count(*) FROM document_links").fetchone()[0]
+                self.assertEqual(documents_after, documents_before)
+                self.assertEqual(links_after, links_before)
+                self.assertEqual({path.name for path in document_root.iterdir()}, files_before)
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/download")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/documents/{family['id']}/preview")[0], 404)
         for method, fields in (
