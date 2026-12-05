@@ -289,6 +289,15 @@ class RuntimeTest(unittest.TestCase):
         }, method="DELETE")[0], 403)
 
         foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_create_status, _foreign_create = self.request(foreign, "/api/calendar/subscriptions", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "name": "Foreign feed on another household calendar",
+            "url": "https://calendar.example/foreign.ics", "calendarId": calendar_id,
+        })
+        self.assertEqual(foreign_create_status, 422)
+        self.assertEqual(self.request(foreign, "/api/calendar/subscriptions")[1]["subscriptions"], [])
+        self.assertEqual([item["id"] for item in
+                          self.request(owner, "/api/calendar/subscriptions")[1]["subscriptions"]], [created["id"]])
         self.assertEqual(self.request(foreign, sync_path, {"csrf": foreign_auth["csrf"]})[0], 404)
         self.assertEqual(self.request(foreign, delete_path, {
             "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
