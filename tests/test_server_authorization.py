@@ -1,0 +1,557 @@
+"""Fail-closed checks for shared and specialized write dispatchers."""
+import asyncio
+import ast
+import json
+import sqlite3
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import permissions, server
+from app.mutations import DomainError
+
+
+# Each direct API GET route is paired with the live HTTP regression that
+# exercises its tenant/member boundary or explicitly global/session-bound
+# behavior. This inventory makes new
+# direct reads require an explicit scope-test review alongside their role gate.
+DIRECT_READ_SCOPE_TESTS = {
+    "invitations_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "parent_pin_status_read": ("test_cross_household_profile_and_parent_pin_writes_stay_in_actor_home",),
+    "notifications_read": (
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+        "test_notification_read_and_reminder_cancel_are_scoped_to_the_member",
+    ),
+    "shopping_read": ("test_cross_household_api_cannot_read_or_modify_identified_records",),
+    "calendar_read": (
+        "test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+        "test_calendar_occurrence_and_future_edit_scopes",
+    ),
+    "calendars_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "calendar_export": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "calendar.subscription.list": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
+    "calendar.provider.callback": ("test_google_provider_oauth_is_adult_only_one_use_and_session_bound",),
+    "calendar.provider.calendars": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
+    "calendar.subscription.conflicts": ("test_bidirectional_caldav_creation_requires_a_separate_default_off_flag",),
+    "dashboard_read": (
+        "test_cross_household_planner_collection_reads_hide_all_foreign_records",
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+    ),
+    "dashboard_preferences_read": ("test_today_preferences_are_persistent_versioned_and_self_scoped",),
+    "wall_display_preferences_read": ("test_wall_display_preferences_are_shared_and_role_protected",),
+    "chores_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "chore_history_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "rewards_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "recipes_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "meals_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "six_read": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
+    "inventory_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "inventory_history_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "maintenance_templates_read": ("test_property_care_http_permissions_schedules_and_vehicle_history",),
+    "maintenance_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "maintenance_history_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "vehicles_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "vehicle_history_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "budget_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "budget_range_report": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "budget_export": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "devotional_read": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "emergency_read": ("test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",),
+    "document_targets_read": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "documents_read": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "document_preview": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "document_download": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "photos_read": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photos_display_read": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photo_thumbnail": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photo_image": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "announcements_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "habits_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "allowance_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+}
+
+
+DIRECT_POST_READ_SCOPE_TESTS = {
+    "budget_archive_search": ("test_budget_http_is_adult_only_and_csv_is_authorized",),
+    "documents_search": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "photos_search": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+}
+
+
+DIRECT_TARGET_WRITE_SCOPE_TESTS = {
+    "meal.groceries": ("test_foreign_household_cannot_generate_groceries_into_another_household_list",),
+    "recipe.favorite": ("test_foreign_household_cannot_change_recipe_favorite_over_http",),
+    "six.decision": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
+    "six.proposal.update": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
+    "members.profile.update": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "members.status.update": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "members.password.reset": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "sessions.revoke": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "invitations.revoke": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "profiles.switch": ("test_invitation_claim_and_parent_pin_managed_profile_switch",),
+    "devotional.update": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.archive": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.plan.update": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.plan.archive": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.plan.reminder": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.progress": ("test_cross_household_devotional_mutations_are_hidden",),
+    "devotional.note": ("test_cross_household_devotional_mutations_are_hidden",),
+    "prayer.update": ("test_cross_household_devotional_mutations_are_hidden",),
+    "prayer.archive": ("test_cross_household_devotional_mutations_are_hidden",),
+    "prayer.answer": ("test_cross_household_devotional_mutations_are_hidden",),
+}
+
+
+DIRECT_HANDLER_SCOPE_TESTS = {
+    "calendar.provider.connect": ("test_google_provider_oauth_is_adult_only_one_use_and_session_bound",),
+    "calendar.provider.disconnect": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
+    "calendar.subscription.create": (
+        "test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped",
+        "test_caldav_routes_require_explicit_enablement_and_hide_credentials",
+    ),
+    "calendar.subscription.discover": ("test_caldav_routes_require_explicit_enablement_and_hide_credentials",),
+    "calendar.subscription.sync": (
+        "test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped",
+        "test_caldav_routes_require_explicit_enablement_and_hide_credentials",
+    ),
+    "calendar.subscription.conflict.resolve": (
+        "test_bidirectional_caldav_creation_requires_a_separate_default_off_flag",
+    ),
+    "calendar.subscription.delete": ("test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped",),
+    "document.create": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "photo.preferences.update": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+    "photo.create": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+}
+
+
+class DomainWriteAuthorizationTest(unittest.TestCase):
+    def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
+        response = server.static("recipe-units.js")
+        self.assertEqual(response.media_type, "text/javascript")
+        self.assertEqual(Path(response.path).name, "recipe-units.js")
+
+    def test_specialized_write_routes_have_explicit_role_permission_gates(self):
+        specialized = {
+            "members.profile.update", "members.status.update", "members.password.reset",
+            "sessions.revoke", "sessions.list.household", "members.managed.create",
+            "invitations.create", "invitations.revoke", "parent-pin.update", "profiles.switch",
+            "reminders.create", "reminders.cancel", "reminders.update",
+            "notifications.preferences.update", "notifications.read",
+            "dashboard.preferences.update.self", "display.preferences.update",
+        }
+        general_dispatch_paths = {
+            "/api/setup", "/api/login", "/api/logout", "/api/items", "/api/items/{item_id}/complete",
+            "/api/members", "/api/password",
+        }
+        direct_routes = {
+            route.name for route in server.app.routes
+            if route.endpoint is server.write_api and route.name not in {"write_api", "invitations.redeem"}
+        }
+        unnamed_routes = {
+            route.path for route in server.app.routes
+            if route.endpoint is server.write_api and route.name == "write_api"
+        }
+        self.assertEqual(unnamed_routes, general_dispatch_paths)
+        self.assertEqual(direct_routes, specialized)
+
+    def test_specialized_write_permission_matrix_fails_closed_by_role(self):
+        cases = (
+            ("members.profile.update", "actor-id", {"targetId": "actor-id"}, {"owner", "admin", "adult", "child"}),
+            ("members.profile.update", "actor-id", {"targetId": "target-id"}, {"owner", "admin"}),
+            ("members.status.update", "child", {"targetId": "child", "disabled": True}, {"owner", "admin"}),
+            ("members.password.reset", "child", {"targetId": "child", "newPassword": "a sufficiently long test password"}, {"owner", "admin"}),
+            ("sessions.list.household", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("sessions.list.household", "actor-id", {"targetId": "target-id"}, {"owner", "admin"}),
+            ("sessions.revoke", "child", {"deviceId": "device"}, {"owner", "admin", "adult", "child"}),
+            ("members.managed.create", "owner", {}, {"owner", "admin"}),
+            ("invitations.create", "owner", {"role": "child"}, {"owner", "admin"}),
+            ("invitations.revoke", "owner", {}, {"owner", "admin"}),
+            ("parent-pin.update", "owner", {"pin": "539182"}, {"owner", "admin", "adult"}),
+            ("profiles.switch", "owner", {"targetId": "managed-child"}, {"owner", "admin", "adult"}),
+            ("profiles.switch", "actor-id", {"returnToParent": True}, {"child"}),
+            ("reminders.create", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("reminders.update", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("reminders.cancel", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("notifications.preferences.update", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("notifications.read", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("dashboard.preferences.update.self", "child", {}, {"owner", "admin", "adult", "child"}),
+            ("display.preferences.update", "owner", {}, {"owner", "admin", "adult"}),
+        )
+
+        for operation, actor_role, data, allowed_roles in cases:
+            for role in permissions.ROLE_PERMISSIONS:
+                actor = {"id": actor_role, "role": role}
+                with self.subTest(operation=operation, role=role, data=data):
+                    if role in allowed_roles:
+                        server.enforce_specialized_write_permission(operation, actor, data)
+                    else:
+                        with self.assertRaises(DomainError) as denied:
+                            server.enforce_specialized_write_permission(operation, actor, data)
+                        self.assertEqual(denied.exception.status, 403)
+
+        with self.assertRaises(DomainError) as unknown_role:
+            server.enforce_specialized_write_permission(
+                "notifications.read", {"id": "actor-id", "role": "unknown"}, {},
+            )
+        self.assertEqual(unknown_role.exception.status, 403)
+
+    def test_specialized_write_gate_accepts_the_authenticated_sqlite_row_shape(self):
+        connection = sqlite3.connect(":memory:")
+        self.addCleanup(connection.close)
+        connection.row_factory = sqlite3.Row
+        actor = connection.execute("SELECT 'member-id' AS id, 'child' AS role").fetchone()
+        server.enforce_specialized_write_permission("notifications.read", actor, {})
+
+    def test_unknown_specialized_write_operation_fails_closed(self):
+        for role in permissions.ROLE_PERMISSIONS:
+            with self.subTest(role=role):
+                with self.assertRaises(DomainError) as denied:
+                    server.enforce_specialized_write_permission(
+                        "future.unmapped.specialized.write", {"id": "actor", "role": role}, {},
+                    )
+                self.assertEqual(denied.exception.status, 403)
+
+        # The named shared dispatcher owns its own operation-level permission map.
+        server.enforce_specialized_write_permission("write_api", {"id": "actor", "role": "adult"}, {})
+
+    def test_every_non_public_api_route_uses_a_server_authentication_guard(self):
+        public_routes = {
+            ("GET", "/api/health"),
+            ("GET", "/api/setup-state"),
+            ("GET", "/api/me"),
+            ("POST", "/api/setup"),
+            ("POST", "/api/login"),
+            ("POST", "/api/invitations/redeem"),
+        }
+        protected_routes = []
+        for route in server.app.routes:
+            path = getattr(route, "path", "")
+            if not path.startswith("/api/"):
+                continue
+            for method in set(getattr(route, "methods", ()) or ()) & {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                if (method, path) in public_routes:
+                    continue
+                endpoint = route.endpoint
+                names = set(getattr(getattr(endpoint, "__code__", None), "co_names", ()))
+                guarded = endpoint in {server.read_api, server.write_api} or bool(
+                    names & {"authorized", "require_permission", "domain_write", "_subscription_write_context"}
+                )
+                self.assertTrue(guarded, f"{method} {path} ({route.name}) has no visible auth guard")
+                protected_routes.append((method, path))
+
+        self.assertGreater(len(protected_routes), 50)
+
+    def test_every_direct_api_read_handler_has_an_explicit_role_gate(self):
+        public = {("GET", "/api/health"), ("GET", "/api/setup-state"), ("GET", "/api/me")}
+        direct_reads = []
+        for route in server.app.routes:
+            path = getattr(route, "path", "")
+            if not path.startswith("/api/") or route.endpoint is server.read_api:
+                continue
+            if "GET" not in (getattr(route, "methods", ()) or ()) or ("GET", path) in public:
+                continue
+            names = set(getattr(getattr(route.endpoint, "__code__", None), "co_names", ()))
+            self.assertIn("require_permission", names, f"GET {path} ({route.name}) has no explicit role gate")
+            direct_reads.append(("GET", path))
+        self.assertGreater(len(direct_reads), 35)
+
+    def test_every_direct_api_read_route_has_runtime_scope_test_inventory(self):
+        direct_read_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and route.endpoint is not server.read_api
+            and "GET" in (getattr(route, "methods", ()) or ())
+            and ("GET", route.path) not in {
+                ("GET", "/api/health"), ("GET", "/api/setup-state"), ("GET", "/api/me"),
+            }
+        }
+        self.assertEqual(direct_read_names, set(DIRECT_READ_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_READ_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_READ_SCOPE_TESTS.values()))
+        self.assertTrue(assigned_tests)
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
+        direct_post_read_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and "POST" in (getattr(route, "methods", ()) or ())
+            and route.endpoint in {
+                server.budget_archive_search, server.documents_search, server.photos_search,
+            }
+        }
+        self.assertEqual(direct_post_read_names, {
+            "budget_archive_search", "documents_search", "photos_search",
+        })
+        self.assertEqual(direct_post_read_names, set(DIRECT_POST_READ_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_POST_READ_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_POST_READ_SCOPE_TESTS.values()))
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_direct_mutation_handler_has_runtime_scope_test_inventory(self):
+        dispatcher_handlers = {
+            server.write_api,
+            server.shopping_write,
+            server.calendar_write,
+            server.chores_write,
+            server.rewards_write,
+            server.meals_write,
+            server.six_write,
+            server.budget_write,
+            server.devotional_write,
+            server.emergency_write,
+            server.document_write,
+            server.photo_write,
+            server.property_care_write,
+            server.inventory_write,
+            server.announcements_write,
+            server.habits_write,
+            server.allowance_write,
+        }
+        read_handlers = {server.budget_archive_search, server.documents_search, server.photos_search}
+        direct_mutation_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and route.endpoint not in dispatcher_handlers
+            and route.endpoint not in read_handlers
+            and set(getattr(route, "methods", ()) or ()) & {"POST", "PUT", "PATCH", "DELETE"}
+        }
+        self.assertEqual(direct_mutation_names, set(DIRECT_HANDLER_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_HANDLER_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_HANDLER_SCOPE_TESTS.values()))
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_targeted_devotional_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/devotional")
+            and route.endpoint is server.devotional_write
+            and route.name not in {"devotional.create", "devotional.plan.create", "prayer.create"}
+        }
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name.startswith(("devotional.", "prayer."))
+        })
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_TARGET_WRITE_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_TARGET_WRITE_SCOPE_TESTS.values()))
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_targeted_six_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/six/")
+            and route.endpoint is server.six_write
+        }
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name.startswith("six.")
+        })
+
+    def test_targeted_recipe_favorite_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if route.endpoint is server.meals_write
+            and getattr(route, "path", "") == "/api/recipes/{target}/favorite"
+        }
+        self.assertEqual(target_write_names, {"recipe.favorite"})
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name == "recipe.favorite"
+        })
+
+    def test_meal_grocery_generation_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if route.endpoint is server.meals_write
+            and getattr(route, "path", "") == "/api/meals/groceries"
+        }
+        self.assertEqual(target_write_names, {"meal.groceries"})
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name == "meal.groceries"
+        })
+
+    def test_every_targeted_account_admin_write_has_runtime_household_scope_coverage(self):
+        targeted_paths = {
+            "/api/members/profile", "/api/members/status", "/api/members/password/reset",
+            "/api/sessions/revoke", "/api/invitations/{invitation_id}", "/api/profiles/switch",
+        }
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if route.endpoint is server.write_api and getattr(route, "path", "") in targeted_paths
+        }
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS
+            if name in {
+                "members.profile.update", "members.status.update", "members.password.reset",
+                "sessions.revoke", "invitations.revoke", "profiles.switch",
+            }
+        })
+
+    def test_every_shared_domain_write_route_has_a_permission_mapping(self):
+        shared_writers = {
+            server.shopping_write,
+            server.calendar_write,
+            server.chores_write,
+            server.rewards_write,
+            server.meals_write,
+            server.six_write,
+            server.budget_write,
+            server.devotional_write,
+            server.emergency_write,
+            server.document_write,
+            server.photo_write,
+            server.property_care_write,
+            server.inventory_write,
+            server.announcements_write,
+            server.habits_write,
+            server.allowance_write,
+        }
+        operations = {
+            route.name
+            for route in server.app.routes
+            if route.endpoint in shared_writers
+        }
+
+        self.assertTrue(operations)
+        self.assertEqual(
+            {operation for operation in operations if server.write_permission(operation, "adult") is None},
+            set(),
+        )
+
+    def test_unmapped_domain_write_is_denied_for_every_role(self):
+        for role in permissions.ROLE_PERMISSIONS:
+            with self.subTest(role=role), self.assertRaises(DomainError) as denied:
+                server.enforce_domain_write_permission("future.unmapped.operation", role)
+            self.assertEqual(denied.exception.status, 403)
+
+    def test_known_write_permission_is_enforced(self):
+        server.enforce_domain_write_permission("calendar.create", "adult")
+        with self.assertRaises(DomainError) as denied:
+            server.enforce_domain_write_permission("calendar.create", "child")
+        self.assertEqual(denied.exception.status, 403)
+
+    def test_shopping_list_management_is_adult_only_but_items_remain_child_writable(self):
+        self.assertEqual(server.write_permission("shopping.item.create", "child"), "shopping.write")
+        self.assertTrue(permissions.allowed("child", "shopping.write"))
+        self.assertEqual(server.write_permission("shopping.list.create", "child"), "shopping.lists.manage")
+        for role in ("owner", "admin", "adult"):
+            self.assertTrue(permissions.allowed(role, "shopping.lists.manage"), role)
+        for role in ("child", "display"):
+            self.assertFalse(permissions.allowed(role, "shopping.lists.manage"), role)
+
+    def test_calendar_subscription_routes_are_authenticated_and_use_calendar_permissions(self):
+        expected = {
+            ("GET", "/api/calendar/subscriptions"),
+            ("POST", "/api/calendar/subscriptions"),
+            ("POST", "/api/calendar/subscriptions/discover"),
+            ("POST", "/api/calendar/subscriptions/{subscription_id}/sync"),
+            ("GET", "/api/calendar/subscriptions/{subscription_id}/conflicts"),
+            ("POST", "/api/calendar/subscriptions/{subscription_id}/conflicts/{job_id}/resolve"),
+            ("DELETE", "/api/calendar/subscriptions/{subscription_id}"),
+        }
+        actual = {
+            (method, route.path)
+            for route in server.app.routes
+            for method in set(getattr(route, "methods", ()) or ())
+            if (method, route.path) in expected
+        }
+        self.assertEqual(actual, expected)
+        self.assertEqual(server.write_permission("calendar.subscription.create", "adult"), "calendar.write")
+        self.assertEqual(server.write_permission("calendar.subscription.discover", "adult"), "calendar.write")
+        self.assertEqual(server.write_permission("calendar.subscription.sync", "adult"), "calendar.write")
+        self.assertEqual(server.write_permission("calendar.subscription.delete", "adult"), "calendar.write")
+        conflicts_get = next(route.endpoint for route in server.app.routes
+            if route.path == "/api/calendar/subscriptions/{subscription_id}/conflicts" and "GET" in route.methods)
+        self.assertIn("require_permission", conflicts_get.__code__.co_names)
+        self.assertIn("authorized", conflicts_get.__code__.co_names)
+        conflicts_resolve = next(route.endpoint for route in server.app.routes
+            if route.path == "/api/calendar/subscriptions/{subscription_id}/conflicts/{job_id}/resolve"
+            and "POST" in route.methods)
+        self.assertIn("require_permission", conflicts_resolve.__code__.co_names)
+        self.assertIn("authorized", conflicts_resolve.__code__.co_names)
+        self.assertTrue(permissions.allowed("adult", "calendar.write"))
+        self.assertFalse(permissions.allowed("child", "calendar.write"))
+        self.assertFalse(permissions.allowed("display", "calendar.write"))
+
+    def test_caldav_discovery_handler_returns_private_non_cached_calendar_choices(self):
+        fields = {"url": "https://calendar.example/", "username": "adult@example.test",
+                  "appPassword": "private-value"}
+        calendars = [{"name": "Family", "url": "https://calendar.example/calendars/family/"}]
+
+        async def write_context(_request):
+            return None, fields, {"id": "adult-id", "household_id": "home-id", "role": "adult"}
+
+        async def immediate_threadpool(callback):
+            return callback()
+
+        with patch.object(server, "_subscription_write_context", write_context), \
+                patch.object(server, "_require_calendar_subscription_feature") as require_enabled, \
+                patch.object(server.calendar_subscriptions, "discover_caldav_calendars", return_value=calendars) as discover, \
+                patch.object(server, "run_in_threadpool", immediate_threadpool):
+            response = asyncio.run(server.calendar_subscription_discover(object()))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.body), {"calendars": calendars})
+        self.assertEqual(response.headers.get("cache-control"), "private, no-store")
+        self.assertEqual(response.headers.get("pragma"), "no-cache")
+        self.assertNotIn("private-value", response.body.decode())
+        require_enabled.assert_called_once_with("caldav")
+        discover.assert_called_once_with(fields["url"], fields["username"], fields["appPassword"])
+
+
+if __name__ == "__main__":
+    unittest.main()

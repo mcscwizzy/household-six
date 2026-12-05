@@ -53,8 +53,12 @@ class HouseholdServiceTest(unittest.TestCase):
         self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)", (s.digest("old"),))
         self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)", (s.digest("new"),))
         self.con.commit()
-        self.assertTrue(s.valid_csrf(self.con,"session-hash","old"))
-        self.assertTrue(s.valid_csrf(self.con,"session-hash","new"))
+        self.assertTrue(s.valid_csrf(self.con,"session-hash","old","home"))
+        self.assertTrue(s.valid_csrf(self.con,"session-hash","new","home"))
+        self.assertFalse(s.valid_csrf(self.con,"session-hash","old","other"))
+        s.store_csrf(self.con,"session-hash","foreign-household-token","other")
+        count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
+        self.assertEqual(count, 2)
 
     def test_household_queries_do_not_leak_other_household(self):
         s=self.service
@@ -63,6 +67,24 @@ class HouseholdServiceTest(unittest.TestCase):
         self.con.commit()
         self.assertEqual([row["id"] for row in s.list_items(self.con,"home","task")],["mine"])
         self.assertEqual(s.complete_item(self.con,"private","home","parent","owner"),None)
+
+    def test_household_revision_advances_with_data_and_rolls_back_atomically(self):
+        before = {row["household_id"]: row["revision"] for row in self.con.execute(
+            "SELECT household_id,revision FROM household_revisions")}
+        self.con.execute("BEGIN IMMEDIATE")
+        self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('rolled-back','home','task','Temporary','parent')")
+        during = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        self.assertGreater(during, before["home"])
+        self.con.rollback()
+        after_rollback = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        self.assertEqual(after_rollback, before["home"])
+
+        self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('committed','home','task','Saved','parent')")
+        self.con.commit()
+        after_commit = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        other_after = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='other'").fetchone()[0]
+        self.assertGreater(after_commit, before["home"])
+        self.assertEqual(other_after, before["other"])
 
     def test_repeated_completion_awards_points_once(self):
         s=self.service
@@ -116,6 +138,32 @@ class HouseholdServiceTest(unittest.TestCase):
         self.assertFalse(s.can_create_item("child", "reward"))
         self.assertFalse(s.can_create_item("child", "event"))
         self.assertFalse(s.can_create_item("display", "task"))
+
+    def test_write_routes_use_the_explicit_role_permission_matrix(self):
+        s=self.service
+        self.assertEqual(s.write_permission("chore.complete", "child"), "chore.complete.assigned")
+        self.assertEqual(s.write_permission("shopping.item.create", "child"), "shopping.write")
+        self.assertEqual(s.write_permission("reward.request", "child"), "reward.request")
+        self.assertEqual(s.write_permission("calendar.create", "adult"), "calendar.write")
+        self.assertEqual(s.write_permission("maintenance.create", "owner"), "maintenance.manage")
+        self.assertEqual(s.write_permission("vehicle.service.create", "adult"), "vehicles.manage")
+        self.assertEqual(s.write_permission("budget.expense.create", "adult"), "budget.manage")
+        self.assertEqual(s.write_permission("recipe.favorite", "child"), "recipe.favorite.self")
+        self.assertFalse(s.permissions.allowed("child", "budget.read"))
+        self.assertFalse(s.permissions.allowed("display", "private.document.read"))
+
+    def test_notification_permissions_are_explicit_by_role(self):
+        from app.permissions import allowed
+
+        for role in ("owner", "admin", "adult", "child"):
+            self.assertTrue(allowed(role, "notifications.read.self"))
+            self.assertTrue(allowed(role, "notifications.preferences.self"))
+        for role in ("owner", "admin", "adult"):
+            self.assertTrue(allowed(role, "reminders.manage"))
+        self.assertTrue(allowed("child", "reminder.create.self"))
+        for permission in ("reminders.manage", "reminder.create.self", "notifications.read.self",
+                           "notifications.preferences.self"):
+            self.assertFalse(allowed("display", permission))
 
     def test_completion_rejects_a_stale_entity_version(self):
         s=self.service
@@ -173,8 +221,51 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 13)))
+                self.assertEqual(versions, set(range(1, 51)))
+                self.assertIn("auth_rate_limits", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("allowance_schedules", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("dashboard_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("mcp_http_rate_limits", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("calendar_subscriptions", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("calendar_subscription_events", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("calendar_occurrence_overrides", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("wall_display_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("photos", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("household_revisions", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertGreater(upgraded.execute(
+                    "SELECT revision FROM household_revisions WHERE household_id='legacy-home'").fetchone()[0], 0)
+                self.assertIn("photo_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("morning_reminder_time", {
+                    row[1] for row in upgraded.execute("PRAGMA table_info(household_chore_preferences)")
+                })
+                self.assertIn("interval_days", {row[1] for row in upgraded.execute("PRAGMA table_info(habits)")})
+                self.assertIn("barcode", {row[1] for row in upgraded.execute("PRAGMA table_info(inventory_stock)")})
+                self.assertIn("source_key", {row[1] for row in upgraded.execute("PRAGMA table_info(scheduled_reminders)")})
+                self.assertIn("reminder_time", {row[1] for row in upgraded.execute("PRAGMA table_info(reading_plans)")})
                 self.assertIn("disabled_at", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
+                self.assertIn("avatar_key", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
                 upgraded.close()
             finally:
                 s.DATA_DIR, s.DB_PATH=original_dir, original_path

@@ -6,4 +6,4 @@
 - **Backup restore refuses the target:** restore into a new empty directory and stop the app before swapping data.
 - **Caddy certificate warning:** install and fully trust the Caddy internal CA on the device, or use a certificate trusted by that device.
 - **Port already in use:** choose a different `HOST_PORT` or `CADDY_HTTPS_PORT`; do not change existing NAS services automatically.
-- **Feature not found:** consult the status and parity docs; many of the requested modules are not yet implemented.
+- **Feature not found:** check the current [feature parity matrix](FEATURE_PARITY.md) and [known limitations](KNOWN_LIMITATIONS.md) for its status, required role, and any opt-in configuration. The matrix distinguishes tested workflows from partial or externally unverified features.
