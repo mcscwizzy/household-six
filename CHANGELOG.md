@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Documentation-head browser retry
+
+- Push run #482 passed all four CI jobs. PR run #483 had one initial WebKit timeout while waiting for More during the profile-replay flow; the failed browser job passed on retry. Both final run states are green, with 66 screenshots in the push and successful PR retry artifacts. Independent local Chromium and WebKit E2E runs also passed 32 screenshots each. The application code did not change.
+
 ### Independent tenant override field coverage
 
 - Updated the authenticated insert-scope regression to test `householdId` independently across its create/update cases and `household_id` separately on task creation. A rejected snake-case request is checked for side effects. No application behavior or schema changed.
