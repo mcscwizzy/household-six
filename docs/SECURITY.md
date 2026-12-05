@@ -1,5 +1,7 @@
 # Security
 
+December 5, 2026 PR review-thread status (PR #2 head `1638c7cf9e794617c08b9d06dda09945beed65e3`): the historical `app/static/photos.js:118` DOM-XSS review thread is resolved by GitHub Advanced Security. The two current non-outdated open threads concern RFC 7636 PKCE S256 and the keyed lookup digest for a high-entropy OAuth state token, not password verification; neither was dismissed. The current photo view escapes dynamic fields through `escapeHtml`, with hostile-markup coverage in `tests/test_photos_view.mjs`.
+
 December 5, 2026 planner object-isolation regressions (test head `ebda1eb4611a2b831ae9adfcddbbbd78ce58d30d`, schema 50): live HTTP checks deny foreign recipe-favorite and grocery-list targets, then verify no favorite, grocery-source or shopping-item rows were written. Both focused tests passed; push #576 and PR #577 passed all four jobs, including Python/JavaScript CodeQL. This narrows tested paths and does not replace the broader runtime query/object-isolation audit.
 
 December 5, 2026 document attachment rollback verification (test head `1db893b0578c3464ccd93507db0c18180fd2aab7`, schema 50): live Uvicorn tests reject cross-household attachment targets for events, maintenance schedules and vehicles, then assert document and link row counts plus private storage contents are unchanged. The focused test passed 1/1; push #568 and PR #569 passed all four CI jobs. This narrows one object-association risk and does not replace the broader runtime query/object-isolation audit.
