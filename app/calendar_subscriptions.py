@@ -86,7 +86,7 @@ def _resolved_addresses(host, resolver):
 
 
 def _is_public_address(address):
-    return (address.is_global and not (isinstance(address, ipaddress.IPv6Address)
+    return (address.is_global and not address.is_multicast and not (isinstance(address, ipaddress.IPv6Address)
             and any(address in prefix for prefix in IPV4_TRANSLATION_PREFIXES)))
 
 
@@ -816,13 +816,20 @@ def write_caldav_resource(base_url, href, username, password, *, method, body=No
     return result
 
 
-def _abort_connection(connection):
-    sock = getattr(connection, "sock", None)
+def _abort_socket(sock):
     if sock is not None:
         try:
             sock.shutdown(socket.SHUT_RDWR)
         except (OSError, AttributeError):
             pass
+        try:
+            sock.close()
+        except (OSError, AttributeError):
+            pass
+
+
+def _abort_connection(connection):
+    _abort_socket(getattr(connection, "sock", None))
     try:
         connection.close()
     except Exception:
@@ -838,6 +845,7 @@ def _fetch_public_page(url, *, resolver, connection_factory, timeout, max_bytes,
                "Accept-Encoding": "identity", "User-Agent": "HouseholdSix-Recipe-Import/1.0"}
     factory = connection_factory or _PinnedHTTPSConnection
     connection = None
+    response = None
     try:
         connection = factory(host, address, timeout, ssl.create_default_context())
         with connection_lock:
@@ -845,7 +853,13 @@ def _fetch_public_page(url, *, resolver, connection_factory, timeout, max_bytes,
         if cancelled.is_set():
             raise FeedFetchError("network_error")
         connection.request("GET", target, headers=headers)
+        with connection_lock:
+            connection_state["socket"] = getattr(connection, "sock", None)
         response = connection.getresponse()
+        with connection_lock:
+            connection_state["response"] = response
+        if cancelled.is_set():
+            raise FeedFetchError("network_error")
         status = int(response.status)
         if 300 <= status < 400:
             raise FeedFetchError("redirect")
@@ -876,6 +890,12 @@ def _fetch_public_page(url, *, resolver, connection_factory, timeout, max_bytes,
     except Exception:
         raise FeedFetchError("network_error") from None
     finally:
+        close_response = getattr(response, "close", None)
+        if callable(close_response):
+            try:
+                close_response()
+            except Exception:
+                pass
         if connection is not None:
             _abort_connection(connection)
 
@@ -891,7 +911,7 @@ def fetch_public_page(url, *, resolver=_system_resolver, connection_factory=None
         raise FeedFetchError("network_error")
     completion = queue.Queue(maxsize=1)
     cancelled = threading.Event()
-    connection_state = {"connection": None}
+    connection_state = {"connection": None, "socket": None, "response": None}
     connection_lock = threading.Lock()
 
     def run_fetch():
@@ -916,6 +936,15 @@ def fetch_public_page(url, *, resolver=_system_resolver, connection_factory=None
         cancelled.set()
         with connection_lock:
             connection = connection_state["connection"]
+            sock = connection_state["socket"]
+            response = connection_state["response"]
+        _abort_socket(sock)
+        close_response = getattr(response, "close", None)
+        if callable(close_response):
+            try:
+                close_response()
+            except Exception:
+                pass
         if connection is not None:
             _abort_connection(connection)
         raise FeedFetchError("network_error") from None

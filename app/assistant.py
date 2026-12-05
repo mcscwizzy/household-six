@@ -17,6 +17,7 @@ import tempfile
 from threading import Event, Thread
 from typing import Literal
 import uuid
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -750,17 +751,23 @@ def parse_recipe_import_ingredient(raw):
     return {"name": clean(name, 120, required=True), "quantity": quantity, "unit": unit, "category": ""}
 
 
-def recipe_jsonld_object(value):
-    candidates = value if isinstance(value, list) else value.get("@graph", [value]) if isinstance(value, dict) else []
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        recipe_type = candidate.get("@type", [])
+def recipe_jsonld_objects(value):
+    if isinstance(value, list):
+        for child in value:
+            yield from recipe_jsonld_objects(child)
+    elif isinstance(value, dict):
+        recipe_type = value.get("@type", [])
         recipe_types = [recipe_type] if isinstance(recipe_type, str) else recipe_type if isinstance(recipe_type, list) else []
         if any(isinstance(kind, str) and kind.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1] == "Recipe"
                for kind in recipe_types):
-            return candidate
-    return None
+            yield value
+        graph = value.get("@graph")
+        if isinstance(graph, (dict, list)):
+            yield from recipe_jsonld_objects(graph)
+
+
+def recipe_jsonld_object(value):
+    return next(recipe_jsonld_objects(value), None)
 
 
 def recipe_jsonld_steps(value):
@@ -805,30 +812,47 @@ def recipe_tags(values):
     return normalized
 
 
-def recipe_from_jsonld(text):
+def recipe_jsonld_candidates(text):
     try:
-        parsed_json = recipe_jsonld_object(json.loads(text))
-    except (TypeError, ValueError):
-        return None
-    if not parsed_json:
-        return None
-    title = parsed_json.get("name")
-    servings = parsed_json.get("recipeYield")
-    if isinstance(servings, int) and not isinstance(servings, bool):
-        serving_count = servings
-    elif isinstance(servings, str) and re.fullmatch(r"\s*[0-9]{1,4}(?:\s+servings?)?\s*", servings, re.IGNORECASE):
-        serving_count = int(re.search(r"[0-9]+", servings).group())
-    else:
-        return None
-    raw_ingredients = parsed_json.get("recipeIngredient")
-    if not isinstance(title, str) or not isinstance(raw_ingredients, list) or not 1 <= len(raw_ingredients) <= 20:
-        return None
-    ingredients = [parse_recipe_import_ingredient(value) for value in raw_ingredients if isinstance(value, str)]
-    instructions = recipe_jsonld_steps(parsed_json.get("recipeInstructions"))
-    if len(ingredients) != len(raw_ingredients) or not ingredients or any(item is None for item in ingredients) or not instructions:
-        return None
-    tags = recipe_tags([parsed_json.get("recipeCategory", []), parsed_json.get("keywords", [])])
-    return title, serving_count, ingredients, instructions, tags
+        root = json.loads(text)
+        candidates = recipe_jsonld_objects(root)
+        result = []
+        for parsed_json in candidates:
+            try:
+                title = parsed_json.get("name")
+                servings = parsed_json.get("recipeYield")
+                if isinstance(servings, int) and not isinstance(servings, bool):
+                    serving_count = servings
+                elif isinstance(servings, str) and re.fullmatch(
+                        r"\s*[0-9]{1,4}(?:\s+servings?)?\s*", servings, re.IGNORECASE):
+                    serving_count = int(re.search(r"[0-9]+", servings).group())
+                else:
+                    continue
+                raw_ingredients = parsed_json.get("recipeIngredient")
+                if (not isinstance(title, str) or not 1 <= serving_count <= 1000
+                        or not isinstance(raw_ingredients, list) or not 1 <= len(raw_ingredients) <= 20):
+                    continue
+                ingredients = [parse_recipe_import_ingredient(value)
+                               for value in raw_ingredients if isinstance(value, str)]
+                instructions = recipe_jsonld_steps(parsed_json.get("recipeInstructions"))
+                if (len(ingredients) != len(raw_ingredients) or not ingredients
+                        or any(item is None for item in ingredients) or not instructions):
+                    continue
+                tags = recipe_tags([parsed_json.get("recipeCategory", []), parsed_json.get("keywords", [])])
+                imported = title, serving_count, ingredients, instructions, tags
+                RecipeOutput(title=clean(title, 120, required=True), servings=serving_count,
+                             ingredients=ingredients, instructions=instructions)
+            except (DomainError, TypeError, ValueError, RecursionError):
+                continue
+            result.append(imported)
+        return result
+    except (TypeError, ValueError, RecursionError):
+        return []
+
+
+def recipe_from_jsonld(text):
+    candidates = recipe_jsonld_candidates(text)
+    return candidates[0] if candidates else None
 
 
 def recipe_from_labeled_text(text):
@@ -891,10 +915,39 @@ def recipe_from_labeled_text(text):
     return title, servings, parsed_ingredients, instruction_text, recipe_tags([tags])
 
 
-def deterministic_recipe(text):
+def recipe_import_fields_safe(imported, source_url):
+    title, _servings, ingredients, instructions, tags = imported
+    host = (urlsplit(source_url).hostname or "").casefold()
+    values = [title, instructions, *tags]
+    for ingredient in ingredients:
+        values.extend(value for value in ingredient.values() if isinstance(value, str))
+    for value in values:
+        lowered = value.casefold()
+        if "<" in value or ">" in value or re.search(r"(?:https?://|www\.)\S+", value, re.IGNORECASE):
+            return False
+        if source_url.casefold() in lowered or (host and host in lowered):
+            return False
+    return True
+
+
+def recipe_proposal_from_import(imported):
+    title, servings, ingredients, instructions, tags = imported
+    try:
+        parsed = RecipeOutput(title=clean(title, 120, required=True), servings=servings,
+                              ingredients=ingredients, instructions=instructions)
+        proposal = prepare("recipe", parsed, {})
+    except (DomainError, TypeError, ValueError):
+        return None
+    proposal["data"]["tags"] = tags
+    return {"state": "proposal", "result": proposal, "processingMode": "deterministic"}
+
+
+def deterministic_recipe(text, *, allow_url=True):
     source = text.strip()
     imported = None
     if re.match(r"^[a-z][a-z0-9+.-]*://", source, re.IGNORECASE):
+        if not allow_url:
+            return clarification("Enter a public HTTPS recipe URL in the request field to import that page.")
         from app import recipe_import
         from app.calendar_subscriptions import FeedFetchError
 
@@ -903,11 +956,13 @@ def deterministic_recipe(text):
         except FeedFetchError:
             return clarification("I couldn't import a recipe from that page. Try a public HTTPS recipe page or paste the recipe text.")
         for script in scripts:
-            imported = recipe_from_jsonld(script)
-            if imported is not None:
-                break
-        if imported is None:
-            return clarification("I couldn't find a complete recipe on that page. Try another public HTTPS recipe page or paste the recipe text.")
+            for imported in recipe_jsonld_candidates(script):
+                if not recipe_import_fields_safe(imported, source):
+                    continue
+                proposal = recipe_proposal_from_import(imported)
+                if proposal is not None:
+                    return proposal
+        return clarification("I couldn't find a complete recipe on that page. Try another public HTTPS recipe page or paste the recipe text.")
     if source.startswith(("{", "[")) and len(source) <= 20_000:
         imported = imported or recipe_from_jsonld(source)
     if imported is None:
@@ -927,18 +982,10 @@ def deterministic_recipe(text):
         imported = recipe_from_labeled_text(source)
     if imported is None:
         return None
-    title, servings, ingredients, instructions, tags = imported
-    try:
-        parsed = RecipeOutput(title=clean(title, 120, required=True), servings=servings,
-                              ingredients=ingredients, instructions=instructions)
-    except Exception:
-        return None
-    proposal = prepare("recipe", parsed, {})
-    proposal["data"]["tags"] = tags
-    return {"state": "proposal", "result": proposal, "processingMode": "deterministic"}
+    return recipe_proposal_from_import(imported)
 
 
-def deterministic_interpret(kind, text, user, image=None, source_text=None):
+def deterministic_interpret(kind, text, user, image=None, source_text=None, request_text=None):
     if kind == "document" and not image:
         source = (source_text or text).strip()
         first_line = next((line.strip() for line in source.splitlines() if line.strip()), "")
@@ -959,7 +1006,14 @@ def deterministic_interpret(kind, text, user, image=None, source_text=None):
     if kind == "chore":
         return deterministic_chore(text, user)
     if kind == "recipe":
-        return deterministic_recipe(source_text or text)
+        if request_text is None:
+            allow_url = not source_text and image is None
+            source = source_text or text
+        else:
+            request = request_text.strip()
+            allow_url = bool(re.match(r"^[a-z][a-z0-9+.-]*://", request, re.IGNORECASE))
+            source = request if allow_url else source_text or text
+        return deterministic_recipe(source, allow_url=allow_url)
     if kind == "question":
         intent = deterministic_question(text, user)
         if intent:
@@ -1303,7 +1357,8 @@ def write(database, user, operation, target, data):
             raise DomainError(422, "Choose recipe or document extraction to attach a file.")
         extracted, image = decode_attachment(data)
         source_text = extracted
-        prompt = "\n".join(filter(None, [prompt.strip(), source_text]))[:6000]
+        request_text = prompt.strip()
+        prompt = "\n".join(filter(None, [request_text, source_text]))[:6000]
         if not prompt and not image:
             raise DomainError(422, "Enter a request or attach a file.")
     with database.connect() as connection:
@@ -1315,7 +1370,8 @@ def write(database, user, operation, target, data):
             entity = str(uuid.uuid4())
             statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
                 VALUES(:id,:h,:actor,:kind,'queued',:payload,datetime('now','+1 day'))""", id=entity, h=household,
-                      actor=actor, kind=kind, payload=json.dumps({"text": prompt, "source_text": source_text, "image": image}))
+                      actor=actor, kind=kind, payload=json.dumps({"text": prompt, "request_text": request_text,
+                                                                  "source_text": source_text, "image": image}))
             mutation.finish(entity, 1)
         elif not entity and operation == "six.proposal.update":
             entity = target
@@ -1384,7 +1440,8 @@ def run_once(database, client=None):
             raise DomainError(403, "This account is disabled.")
         kind = job["kind"]
         payload = json.loads(job["payload"])
-        routed = deterministic_interpret(kind, payload["text"], context, payload["image"], payload.get("source_text"))
+        routed = deterministic_interpret(kind, payload["text"], context, payload["image"],
+                                         payload.get("source_text"), payload.get("request_text"))
         if routed:
             processing_mode = routed["processingMode"]
             if routed["state"] == "route":

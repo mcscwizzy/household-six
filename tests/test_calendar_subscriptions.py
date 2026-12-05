@@ -480,6 +480,18 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(rejected.exception.code, "unsafe_destination")
         self.assertEqual(created, [])
 
+    def test_public_page_fetch_rejects_mixed_multicast_dns_before_connecting(self):
+        created = []
+
+        with self.assertRaises(FeedFetchError) as rejected:
+            calendar_subscriptions.fetch_public_page(
+                "https://recipes.example/dinner", resolver=self.resolve("8.8.8.8", "224.0.0.1"),
+                connection_factory=lambda *_args: created.append(True),
+            )
+
+        self.assertEqual(rejected.exception.code, "unsafe_destination")
+        self.assertEqual(created, [])
+
     def test_public_page_fetch_rejects_redirects_non_html_encodings_and_oversized_bodies(self):
         cases = (
             (FakeResponse(status=302, headers={"content-type": "text/html"}), "redirect"),
@@ -519,6 +531,66 @@ class CalendarSubscriptionTransportTest(unittest.TestCase):
         self.assertEqual(created, [])
         self.assertTrue(finished.wait(0.3))
         self.wait_for_fetch_slot()
+
+    def test_public_page_timeout_interrupts_close_delimited_body_and_releases_slot(self):
+        finished = threading.Event()
+        reader_started = threading.Event()
+
+        class InterruptSocket:
+            def shutdown(self, *_args):
+                finished.set()
+
+            def close(self):
+                finished.set()
+
+        class CloseDelimitedResponse(FakeResponse):
+            def read(self, _limit=-1):
+                reader_started.set()
+                try:
+                    if not finished.wait(1):
+                        raise TimeoutError("body remained blocked")
+                    return b""
+                finally:
+                    self.reader_finished.set()
+
+            def __init__(self):
+                super().__init__(headers={"content-type": "text/html", "connection": "close"})
+                self.reader_finished = threading.Event()
+
+            def close(self):
+                finished.set()
+
+        class CloseDelimitedConnection(FakeConnection):
+            def __init__(self, response):
+                super().__init__(response)
+                self.sock = InterruptSocket()
+
+            def getresponse(self):
+                response = self.response
+                self.sock = None  # HTTPConnection transfers a close-delimited response socket.
+                return response
+
+            def close(self):
+                self.closed = True
+                if self.sock is not None:
+                    self.sock.close()
+
+        slow = CloseDelimitedResponse()
+        with self.assertRaises(FeedFetchError) as rejected:
+            calendar_subscriptions.fetch_public_page(
+                "https://recipes.example/slow", resolver=self.resolve("8.8.4.4"),
+                connection_factory=lambda *_args: CloseDelimitedConnection(slow), timeout=0.15,
+            )
+
+        self.assertEqual(rejected.exception.code, "network_error")
+        self.assertTrue(reader_started.is_set(), "test must reach the close-delimited body reader")
+        self.assertTrue(slow.reader_finished.wait(0.3), "timed-out response reader should stop")
+        self.wait_for_fetch_slot()
+        good = FakeResponse(body=b"<html>ok</html>", headers={"content-type": "text/html"})
+        self.assertEqual(calendar_subscriptions.fetch_public_page(
+            "https://recipes.example/next", resolver=self.resolve("8.8.4.4"),
+            connection_factory=lambda *_args: FakeConnection(good), timeout=0.2,
+        ), b"<html>ok</html>")
 
     def test_slow_dns_resolution_expires_at_the_fetch_deadline_before_connecting(self):
         finished = threading.Event()

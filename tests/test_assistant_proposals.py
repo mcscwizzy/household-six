@@ -1,4 +1,5 @@
 """Assistant proposals can be edited safely before their single confirmation."""
+import base64
 import json
 import tempfile
 import unittest
@@ -387,6 +388,111 @@ Instructions
         self.assertEqual(job["state"], "clarification")
         self.assertNotIn(url, json.dumps(job["result"]))
         self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
+    def test_recipe_url_invalid_yield_clarifies_without_model_fallback(self):
+        url = "https://recipes.example/out-of-range"
+        job_id = str(uuid.uuid4())
+        body = (b'<script type="application/ld+json">'
+                b'{"@type":"Recipe","name":"Soup","recipeYield":"1001",'
+                b'"recipeIngredient":["1 cup beans"],"recipeInstructions":["Heat the beans."]}'
+                b'</script>')
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("invalid page recipes must not reach Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "request_text": url,
+                                                     "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=body):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual(job["state"], "clarification")
+        self.assertNotIn(url, json.dumps(job["result"]))
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
+    def test_recipe_url_uses_a_later_valid_recipe_in_jsonld_graph(self):
+        url = "https://recipes.example/graph"
+        job_id = str(uuid.uuid4())
+        body = (b'<script type="application/ld+json">{"@graph":['
+                b'{"@type":"Recipe","name":"Invalid","recipeYield":"0",'
+                b'"recipeIngredient":["1 cup beans"],"recipeInstructions":["Heat."]},'
+                b'{"@type":"Recipe","name":"Valid skillet","recipeYield":"2",'
+                b'"recipeIngredient":["1 cup beans"],"recipeInstructions":["Heat the beans."]}'
+                b']}</script>')
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("JSON-LD candidates must remain deterministic")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "request_text": url,
+                                                     "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=body):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual((job["state"], job["result"]["data"]["title"]), ("proposal", "Valid skillet"))
+        self.assertNotIn(url, json.dumps(job["result"]))
+
+    def test_recipe_url_rejects_html_and_links_in_recipe_fields(self):
+        url = "https://recipes.example/markup"
+        job_id = str(uuid.uuid4())
+        body = (b'<script type="application/ld+json">'
+                b'{"@type":"Recipe","name":"Soup","recipeYield":"2",'
+                b'"recipeIngredient":["1 cup beans"],'
+                b'"recipeInstructions":["<p>Visit https://recipes.example/markup</p>"]}'
+                b'</script>')
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("page fields containing markup must not reach Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "request_text": url,
+                                                     "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=body):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual(job["state"], "clarification")
+        serialized = json.dumps(job["result"])
+        self.assertNotIn(url, serialized)
+        self.assertNotIn("<p>", serialized)
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
+    def test_recipe_url_in_an_attachment_does_not_trigger_public_fetch(self):
+        url = "https://recipes.example/from-a-text-file"
+        with patch.object(assistant, "enabled", return_value=True):
+            _, queued, _ = assistant.write(
+                self.engine, self.owner, "six.enqueue", None,
+                self.mutation(kind="recipe", text="", attachment=base64.b64encode(url.encode()).decode(),
+                              fileType="text/plain"),
+            )
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("an attachment URL must clarify instead of being fetched or inferred")
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", side_effect=AssertionError("unexpected fetch")) as fetch:
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        fetch.assert_not_called()
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == queued["id"])
+        self.assertEqual(job["state"], "clarification")
 
     def test_recipe_import_refuses_non_recipe_json_and_ambiguous_yields(self):
         self.assertIsNone(assistant.deterministic_recipe(json.dumps({"@type": "Article", "name": "Not a recipe"})))
