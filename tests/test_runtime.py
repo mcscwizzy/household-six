@@ -2776,8 +2776,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(owner, "/api/announcements")[1]["items"][0]["ackCount"], 1)
 
     def test_targeted_announcements_are_scoped_and_display_sees_only_household_wide(self):
-        owner, first_client, second_client, display_client = (self.client() for _ in range(4))
+        owner, first_client, second_client, display_client, foreign_client = (self.client() for _ in range(5))
         owner_auth = self.setup_owner(owner)
+        self.setup_foreign_owner(foreign_client)
 
         def add_member(name, username, role):
             return self.request(owner, "/api/members", {
@@ -2822,6 +2823,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(visible_ids(second_client), {global_note["id"]})
         self.assertEqual(visible_ids(display_client), {global_note["id"]})
         self.assertEqual(visible_ids(owner), {targeted["id"], global_note["id"]})
+        self.assertEqual(visible_ids(foreign_client), set())
+        with sqlite3.connect(self.database_path) as connection:
+            target_scope = connection.execute(
+                "SELECT household_id FROM announcement_targets WHERE announcement_id=?",
+                (targeted["id"],),
+            ).fetchall()
+        self.assertEqual(target_scope, [(owner_auth["user"]["householdId"],)])
         self.assertEqual(visible_generic_ids(second_client), {global_note["id"]})
         self.assertEqual(visible_generic_ids(display_client), {global_note["id"]})
         self.assertEqual(self.request(display_client, f"/api/announcements/{global_note['id']}/ack", {
@@ -2841,6 +2849,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(first_client, f"/api/announcements/{targeted['id']}/ack", {
             "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
         })[0], 200)
+        with sqlite3.connect(self.database_path) as connection:
+            read_scope = connection.execute(
+                "SELECT household_id FROM announcement_reads WHERE announcement_id=? AND member_id=?",
+                (targeted["id"], first["id"]),
+            ).fetchall()
+        self.assertEqual(read_scope, [(owner_auth["user"]["householdId"],)])
+        self.assertNotIn(targeted["id"], json.dumps(self.request(foreign_client, "/api/announcements")[1]))
         self.assertEqual(write({"title": "Invalid audience", "details": "Do not save.", "pinned": False,
                                 "expiresOn": "", "memberIds": ["unknown-member"]})[0], 422)
         self.assertEqual(self.request(owner, "/api/members/status", {

@@ -100,6 +100,38 @@ class NotificationSchedulerTest(unittest.TestCase):
             self.assertEqual(con.exec_driver_sql("SELECT state FROM scheduled_reminders WHERE source_key=?",
                                                  (f"announcement:{pending['id']}",)).scalar_one(), "cancelled")
 
+    def test_announcement_target_and_read_rows_stay_in_the_authenticated_household(self):
+        owner = self.inventory_actor("owner")
+        child = self.inventory_actor("child")
+        foreign = self.inventory_actor("foreign")
+        status, note, _ = self.announcements.write(self.engine, owner, "announcement.create", None, {
+            "mutationId": str(uuid.uuid4()), "title": "Scoped audience", "details": "Owner household only.",
+            "pinned": False, "expiresOn": "", "memberIds": [child["id"]],
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual([item["id"] for item in self.announcements.load(self.engine, owner)["items"]], [note["id"]])
+        self.assertEqual(self.announcements.load(self.engine, foreign)["items"], [])
+        with self.engine.connect() as con:
+            target_scope = con.exec_driver_sql(
+                "SELECT household_id FROM announcement_targets WHERE announcement_id=?", (note["id"],)
+            ).all()
+        self.assertEqual(target_scope, [(owner["household_id"],)])
+
+        with self.assertRaises(self.announcements.DomainError):
+            self.announcements.write(self.engine, foreign, "announcement.ack", note["id"], {
+                "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+            })
+        status, _, _ = self.announcements.write(self.engine, child, "announcement.ack", note["id"], {
+            "mutationId": str(uuid.uuid4()), "expectedVersion": 1,
+        })
+        self.assertEqual(status, 200)
+        with self.engine.connect() as con:
+            read_scope = con.exec_driver_sql(
+                "SELECT household_id FROM announcement_reads WHERE announcement_id=? AND member_id=?",
+                (note["id"], child["id"]),
+            ).all()
+        self.assertEqual(read_scope, [(owner["household_id"],)])
+
     def test_inventory_expiration_uses_household_local_time_and_archive_cancels_job(self):
         with self.engine.begin() as con:
             con.exec_driver_sql("UPDATE households SET timezone='America/Chicago' WHERE id='home'")
