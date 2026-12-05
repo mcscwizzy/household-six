@@ -2428,6 +2428,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201)
         checks.append(("/api/members", member["id"]))
 
+        status, snake_member = write("/api/members", {
+            "displayName": "Scope snake child", "username": "scope-snake-child", "role": "child",
+            "password": "A disposable child password",
+        }, scope_field="household_id")
+        self.assertEqual(status, 201)
+        checks.append(("/api/members", snake_member["id"]))
+
         status, task = write("/api/items", {"kind": "task", "title": "Scope task"})
         self.assertEqual(status, 201)
         checks.append(("/api/items?kind=task", task["id"]))
@@ -2561,6 +2568,26 @@ class RuntimeTest(unittest.TestCase):
             })
         self.assertEqual(status, 201)
         checks.append(("/api/invitations", invitation["id"]))
+
+        with sqlite3.connect(self.database_path) as connection:
+            invitation_count = connection.execute(
+                "SELECT COUNT(*) FROM household_invitations WHERE household_id=?",
+                (owner_auth["user"]["householdId"],),
+            ).fetchone()[0]
+        snake_invitation_status, snake_invitation = self.request(owner, "/api/invitations", {
+            "csrf": owner_auth["csrf"], "role": "adult", "household_id": foreign_household,
+        })
+        if snake_invitation_status == 422:
+            with sqlite3.connect(self.database_path) as connection:
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM household_invitations WHERE household_id=?",
+                    (owner_auth["user"]["householdId"],),
+                ).fetchone()[0], invitation_count, "a rejected tenant override must not create an invitation")
+            snake_invitation_status, snake_invitation = self.request(owner, "/api/invitations", {
+                "csrf": owner_auth["csrf"], "role": "adult",
+            })
+        self.assertEqual(snake_invitation_status, 201)
+        checks.append(("/api/invitations", snake_invitation["id"]))
 
         status, reminder = write("/api/reminders", {
             "title": "Scope reminder", "category": "routine", "dueAt": "2035-04-06T09:00:00-05:00",
