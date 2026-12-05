@@ -87,6 +87,7 @@ DIRECT_TARGET_WRITE_SCOPE_TESTS = {
     "members.password.reset": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
     "sessions.revoke": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
     "invitations.revoke": ("test_account_management_write_routes_enforce_role_and_household_scope_over_http",),
+    "profiles.switch": ("test_invitation_claim_and_parent_pin_managed_profile_switch",),
     "devotional.update": ("test_cross_household_devotional_mutations_are_hidden",),
     "devotional.archive": ("test_cross_household_devotional_mutations_are_hidden",),
     "devotional.plan.update": ("test_cross_household_devotional_mutations_are_hidden",),
@@ -331,7 +332,7 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
     def test_every_targeted_account_admin_write_has_runtime_household_scope_coverage(self):
         targeted_paths = {
             "/api/members/profile", "/api/members/status", "/api/members/password/reset",
-            "/api/sessions/revoke", "/api/invitations/{invitation_id}",
+            "/api/sessions/revoke", "/api/invitations/{invitation_id}", "/api/profiles/switch",
         }
         target_write_names = {
             route.name
@@ -342,7 +343,7 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS
             if name in {
                 "members.profile.update", "members.status.update", "members.password.reset",
-                "sessions.revoke", "invitations.revoke",
+                "sessions.revoke", "invitations.revoke", "profiles.switch",
             }
         })
 

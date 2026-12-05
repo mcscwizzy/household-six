@@ -4458,6 +4458,19 @@ class RuntimeTest(unittest.TestCase):
             "csrf": login["csrf"], "targetId": managed["id"], "pin": "000000",
         })
         self.assertEqual(status, 403)
+        foreign = self.client()
+        foreign_login = self.setup_foreign_owner(foreign)
+        self.assertEqual(self.request(foreign, "/api/parent-pin", {
+            "csrf": foreign_login["csrf"], "pin": "864209",
+        }, method="PUT")[0], 200)
+        status, foreign_managed = self.request(foreign, "/api/members/managed-child", {
+            "csrf": foreign_login["csrf"], "displayName": "Foreign Managed Sam",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request(owner, "/api/profiles/switch", {
+            "csrf": login["csrf"], "targetId": foreign_managed["id"], "pin": "539182",
+        })[0], 404)
+        self.assertEqual(self.request(owner, "/api/me")[1]["user"]["id"], login["user"]["id"])
         status, switched = self.request(owner, "/api/profiles/switch", {
             "csrf": login["csrf"], "targetId": managed["id"], "pin": "539182",
         })
