@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### CalDAV outbound household isolation
+
+- The CalDAV outbox now validates the event item's household, calendar-event row and external UID against the job before claiming it. A corrupted cross-household job is skipped before credential decryption or provider I/O. The regression disables migration integrity triggers to exercise inconsistent persisted state.
+- Focused regression passed 1/1. The standard suite passed 521 tests (455 passed, 66 skipped) in 253.450 seconds; compileall, all 12 JavaScript view checks, Compose config and diff checks passed. Push #604 and PR #605 passed all four jobs, including 521 live-enabled tests (517 passed, 4 skipped), Compose restart/separate-volume restore, dependency audits, CodeQL, Chromium and WebKit. Their browser artifacts contain 66 screenshots each: [push](https://github.com/mcscwizzy/household-six/actions/runs/47537261605/artifacts/15940320938) and [PR](https://github.com/mcscwizzy/household-six/actions/runs/47537265600/artifacts/15940046342).
+
 ### Global-worker household-scope regressions
 
 - Added regressions for a corrupted persistent Six job whose actor and household disagree, global bill reminder reconciliation across two households, and an allowance schedule whose member belongs to another household. Valid work still completes in each household, and foreign records remain inaccessible. No application behavior or schema changed.
