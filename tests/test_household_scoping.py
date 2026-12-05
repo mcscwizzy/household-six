@@ -468,6 +468,262 @@ def insert_household_value_is_bound(sql):
     return rows > 0
 
 
+def binding_expression_uses_request_body(expression, assignments, body_names, depth=0, visited=None):
+    """Follow simple local aliases and detect request-body-derived SQL bindings."""
+    if expression is None or depth > 12:
+        return False
+    if isinstance(expression, (list, tuple)):
+        return any(binding_expression_uses_request_body(item, assignments, body_names, depth + 1, visited)
+                   for item in expression)
+    visited = visited or set()
+    if isinstance(expression, ast.Name):
+        if expression.id in body_names:
+            return True
+        if expression.id in visited or expression.id not in assignments:
+            return False
+        return binding_expression_uses_request_body(
+            assignments[expression.id], assignments, body_names, depth + 1,
+            visited | {expression.id},
+        )
+    return any(binding_expression_uses_request_body(child, assignments, body_names, depth + 1, visited)
+               for child in ast.iter_child_nodes(expression))
+
+
+def _assignments_before_call(call, parents):
+    scope = call
+    while scope in parents:
+        scope = parents[scope]
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            break
+    else:
+        return {}
+
+    assignments = {}
+
+    def scoped_nodes(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            yield child
+            yield from scoped_nodes(child)
+
+    nodes = sorted(scoped_nodes(scope), key=lambda item: (getattr(item, "lineno", 0),
+                                                           getattr(item, "col_offset", 0)))
+
+    def conditional_assignment(node):
+        parent = node
+        while parent in parents:
+            parent = parents[parent]
+            if parent is scope:
+                return False
+            if isinstance(parent, (ast.If, ast.Try, ast.TryStar, ast.For, ast.AsyncFor, ast.While, ast.Match)):
+                return True
+        return False
+
+    def save_assignment(name, value, conditional):
+        if not isinstance(name, ast.Name):
+            return
+        if not conditional:
+            assignments[name.id] = value
+            return
+        previous = assignments.get(name.id)
+        options = list(previous) if isinstance(previous, list) else ([previous] if previous is not None else [])
+        options.append(value)
+        assignments[name.id] = options
+
+    for node in nodes:
+        if getattr(node, "lineno", 0) >= call.lineno:
+            continue
+        if isinstance(node, ast.Assign):
+            conditional = conditional_assignment(node)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    save_assignment(target, node.value, conditional)
+                elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
+                    if len(target.elts) == len(node.value.elts):
+                        for name, value in zip(target.elts, node.value.elts):
+                            save_assignment(name, value, conditional)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            save_assignment(node.target, node.value, conditional_assignment(node))
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            assignments.pop(node.target.id, None)
+    return assignments
+
+
+def _mapping_value_expression(expression, key, assignments, depth=0, visited=None):
+    if expression is None or depth > 12:
+        return None
+    if isinstance(expression, (list, tuple)):
+        candidates = [_mapping_value_expression(item, key, assignments, depth + 1, visited)
+                      for item in expression]
+        candidates = [candidate for candidate in candidates if candidate is not None]
+        return candidates or None
+    visited = visited or set()
+    if isinstance(expression, ast.Name):
+        if expression.id in visited or expression.id not in assignments:
+            return None
+        return _mapping_value_expression(assignments[expression.id], key, assignments, depth + 1,
+                                         visited | {expression.id})
+    if isinstance(expression, ast.Dict):
+        result = None
+        for candidate, value in zip(expression.keys, expression.values):
+            if candidate is None:
+                expanded = _mapping_value_expression(value, key, assignments, depth + 1, visited)
+                if expanded is not None:
+                    result = expanded
+            elif isinstance(candidate, ast.Constant) and candidate.value == key:
+                result = value
+        return result
+    if isinstance(expression, ast.Call) and isinstance(expression.func, ast.Name) and expression.func.id == "dict":
+        for keyword in expression.keywords:
+            if keyword.arg is None:
+                expanded = _mapping_value_expression(keyword.value, key, assignments, depth + 1, visited)
+                if expanded is not None:
+                    return expanded
+            elif keyword.arg == key:
+                return keyword.value
+        if expression.args:
+            return _mapping_value_expression(expression.args[0], key, assignments, depth + 1, visited)
+    return None
+
+
+def _anonymous_positional_placeholder_count(expression):
+    masked = _mask_sql_literals(expression)
+    if re.search(r":[A-Za-z_]\w*", masked):
+        return None
+    placeholders = re.findall(r"\?(?:\d+)?", masked)
+    if any(placeholder != "?" for placeholder in placeholders):
+        return None
+    return len(placeholders)
+
+
+def _insert_household_binding_keys(sql):
+    target = re.match(
+        r"\s*INSERT(?:\s+OR\s+\w+)?\s+INTO\s+[\"`]?([A-Za-z_]\w*)[\"`]?\s*\(",
+        sql, re.IGNORECASE,
+    )
+    if not target:
+        return []
+    columns_sql, columns_end = _parenthesized_sql_content(sql, target.end() - 1)
+    if columns_sql is None:
+        return []
+    columns = [column.strip().strip("\"`").lower() for column in _split_sql_items(columns_sql)]
+    try:
+        household_index = columns.index("household_id")
+    except ValueError:
+        return []
+    values = re.match(r"\s*VALUES\s*\(", sql[columns_end + 1:], re.IGNORECASE)
+    if not values:
+        return []
+    opening_index = columns_end + 1 + values.end() - 1
+    bindings = []
+    positional_offset = 0
+    while True:
+        values_sql, row_end = _parenthesized_sql_content(sql, opening_index)
+        if values_sql is None:
+            return []
+        row = _split_sql_items(values_sql)
+        if len(row) != len(columns) or household_index >= len(row):
+            return []
+        value = row[household_index].strip()
+        named = re.fullmatch(r":([A-Za-z_]\w*)", value)
+        if named:
+            bindings.append(("named", named.group(1)))
+        elif re.fullmatch(r"\?(?:\d+)?", value):
+            numbered = re.fullmatch(r"\?(\d+)", value)
+            if numbered:
+                bindings.append(("positional", int(numbered.group(1)) - 1))
+            else:
+                before_household = 0
+                for previous_value in row[:household_index]:
+                    count = _anonymous_positional_placeholder_count(previous_value)
+                    if count is None:
+                        return []
+                    before_household += count
+                row_counts = [_anonymous_positional_placeholder_count(item) for item in row]
+                if any(count is None for count in row_counts):
+                    return []
+                row_count = sum(row_counts)
+                bindings.append(("positional", positional_offset + before_household))
+                positional_offset += row_count
+        else:
+            return []
+        next_row = re.match(r"\s*,\s*\(", sql[row_end + 1:])
+        if not next_row:
+            break
+        opening_index = row_end + 1 + next_row.end() - 1
+    return bindings
+
+
+def _insert_binding_expression(call, binding, assignments):
+    mode, key = binding
+    if mode == "named":
+        expression = None
+        for keyword in call.keywords:
+            if keyword.arg == key:
+                expression = keyword.value
+            elif keyword.arg is None:
+                expanded = _mapping_value_expression(keyword.value, key, assignments)
+                if expanded is not None:
+                    expression = expanded
+        if expression is not None:
+            return expression
+        for parameter in call.args[1:]:
+            expression = _mapping_value_expression(parameter, key, assignments)
+            if expression is not None:
+                return expression
+        return None
+
+    for parameter in call.args[1:]:
+        if isinstance(parameter, (ast.Tuple, ast.List)) and key < len(parameter.elts):
+            return parameter.elts[key]
+        if isinstance(parameter, ast.Name) and parameter.id in assignments:
+            assigned = assignments[parameter.id]
+            if isinstance(assigned, (ast.Tuple, ast.List)) and key < len(assigned.elts):
+                return assigned.elts[key]
+    return None
+
+
+def literal_tenant_inserts_using_request_body():
+    """Find tenant inserts whose household binding aliases a request body field."""
+    tenant_tables = household_tables()
+    unresolved, body_derived = set(), set()
+    observed = 0
+    body_names = {"data", "payload", "body", "request_data", "request_body"}
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        constants = module_sql_constants(tree, source)
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            function = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
+            if function in {"row", "statement"} and len(call.args) >= 2:
+                query_node = call.args[1]
+            elif function in {"execute", "exec_driver_sql"} and call.args:
+                query_node = call.args[0]
+            else:
+                continue
+            sql = sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache)
+            target = re.match(r"\s*INSERT(?:\s+OR\s+\w+)?\s+INTO\s+[\"`]?([A-Za-z_]\w*)",
+                              sql, re.IGNORECASE)
+            if not target or target.group(1).lower() not in tenant_tables:
+                continue
+            observed += 1
+            assignments = _assignments_before_call(call, parents)
+            for binding in _insert_household_binding_keys(sql):
+                expression = _insert_binding_expression(call, binding, assignments)
+                item = (str(source.relative_to(ROOT)), call.lineno, target.group(1), " ".join(sql.split()))
+                if expression is None:
+                    unresolved.add(item)
+                elif binding_expression_uses_request_body(expression, assignments, body_names):
+                    body_derived.add(item)
+    return observed, unresolved, body_derived
+
+
 def _top_level_sql_constants(tree):
     constants = {}
     for node in tree.body:
@@ -698,6 +954,57 @@ class HouseholdScopingTest(unittest.TestCase):
         self.assertFalse(insert_household_value_is_bound(
             "INSERT INTO chores(id,household_id,title) VALUES(:id,NULL,:title)"
         ))
+
+    def test_positional_household_bind_index_skips_literal_values(self):
+        bindings = _insert_household_binding_keys(
+            "INSERT INTO chores(id,household_id,kind) VALUES('fixed-id',?,'task')"
+        )
+        self.assertEqual(bindings, [("positional", 0)])
+
+    def test_household_binding_origin_detector_follows_request_body_aliases(self):
+        source = ast.parse('''
+def save(user, data):
+    requested_household = data.get("household_id")
+    household = requested_household
+    trusted_household = user["household_id"]
+''')
+        function = source.body[0]
+        assignments = {
+            node.targets[0].id: node.value
+            for node in function.body
+            if isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        }
+        detector = globals().get("binding_expression_uses_request_body")
+        self.assertIsNotNone(detector, "tenant binding request-body origin analysis is missing")
+        self.assertTrue(detector(ast.Name(id="household", ctx=ast.Load()), assignments, {"data"}))
+        self.assertFalse(detector(ast.Name(id="trusted_household", ctx=ast.Load()), assignments, {"data"}))
+
+    def test_household_binding_origin_detector_checks_both_conditional_assignments(self):
+        source = ast.parse('''
+def save(user, data, choose_request_value, connection):
+    if choose_request_value:
+        household = data.get("household_id")
+    else:
+        household = user["household_id"]
+    statement(connection, "INSERT INTO chores(id,household_id) VALUES(:id,:h)", h=household)
+''')
+        function = source.body[0]
+        call = next(node for node in ast.walk(function) if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name) and node.func.id == "statement")
+        parents = {child: parent for parent in ast.walk(source) for child in ast.iter_child_nodes(parent)}
+        assignments = _assignments_before_call(call, parents)
+        self.assertTrue(binding_expression_uses_request_body(
+            assignments["household"], assignments, {"data"},
+        ))
+
+    def test_tenant_inserts_do_not_bind_household_from_request_body(self):
+        scanner = globals().get("literal_tenant_inserts_using_request_body")
+        self.assertIsNotNone(scanner, "tenant insert request-body origin inventory is missing")
+        observed, unresolved, body_derived = scanner()
+        self.assertGreater(observed, 0)
+        self.assertEqual(unresolved, set())
+        self.assertEqual(body_derived, set())
 
     def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
         statements = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")

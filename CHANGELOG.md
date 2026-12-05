@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Tenant insert request-body binding audit
+
+- Added an AST data-flow guard that follows simple local aliases, expanded parameter dictionaries and conditional assignments to the `household_id` bind in tenant-table inserts. All 103 resolved insert bindings are understood; none derive from recognized request-body variables. The focused scope module passed 32/32, and the standard local suite passed 489 tests (427 passed, 62 skipped) in 237.904 seconds. `compileall` and `git diff --check` passed. CI is pending, and the static check does not prove full authenticated-session provenance or finish the broader runtime isolation audit.
+
 ### Account tenant override coverage
 
 - Added snake-case household override probes for member and invitation creation. The live sweep now covers account, planner, property, budget, shopping and calendar creation paths; invitation rejection is checked for no inserted invitation. The local suite passed 485 tests (423 passed, 62 skipped); both live-enabled CI runs passed all four jobs with 485 tests (481 passed, 4 skipped). No application behavior or schema changed.
