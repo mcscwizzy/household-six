@@ -25,7 +25,7 @@ DIRECT_READ_SCOPE_TESTS = {
     "shopping_read": ("test_cross_household_api_cannot_read_or_modify_identified_records",),
     "calendar_read": (
         "test_cross_household_http_scopes_calendar_property_budget_and_emergency_records",
-        "test_foreign_household_cannot_edit_calendar_occurrences_or_future_series",
+        "test_foreign_household_cannot_mutate_recurring_calendar_objects",
         "test_cross_household_specialized_collections_and_aggregates_are_scoped",
         "test_calendar_occurrence_and_future_edit_scopes",
     ),
