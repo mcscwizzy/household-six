@@ -4248,8 +4248,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(child, "/api/photos/preferences", {
             **settings, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
         }, method="PUT")[0], 403)
-        self.assertEqual(self.request(owner, "/api/photos/search", {"q": "Park", "album": "Family"},
-            headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")[0], 200)
+        owner_search = self.request(owner, "/api/photos/search", {"q": "Park", "album": "Family"},
+            headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")
+        self.assertEqual((owner_search[0], {photo["id"] for photo in owner_search[1]["photos"]}),
+                         (200, {family["id"], private["id"]}))
+        foreign_search = self.request(foreign, "/api/photos/search", {"q": "Park", "album": "Family"},
+            headers={"X-CSRF-Token": foreign_auth["csrf"]}, method="POST")
+        self.assertEqual((foreign_search[0], foreign_search[1]["photos"]), (200, []))
         self.assertEqual(self.request(owner, "/api/photos/search", {"q": "Park", "extra": "bad"},
             headers={"X-CSRF-Token": owner_auth["csrf"]}, method="POST")[0], 422)
         for field_name in ("householdId", "household_id"):

@@ -72,6 +72,13 @@ DIRECT_READ_SCOPE_TESTS = {
 }
 
 
+DIRECT_POST_READ_SCOPE_TESTS = {
+    "budget_archive_search": ("test_budget_http_is_adult_only_and_csv_is_authorized",),
+    "documents_search": ("test_document_record_and_file_access_are_household_and_role_scoped",),
+    "photos_search": ("test_photo_record_and_file_access_are_household_and_role_scoped",),
+}
+
+
 class DomainWriteAuthorizationTest(unittest.TestCase):
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
@@ -230,6 +237,36 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         }
         self.assertTrue(all(DIRECT_READ_SCOPE_TESTS.values()))
         self.assertTrue(assigned_tests)
+        self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
+        direct_post_read_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and "POST" in (getattr(route, "methods", ()) or ())
+            and route.endpoint in {
+                server.budget_archive_search, server.documents_search, server.photos_search,
+            }
+        }
+        self.assertEqual(direct_post_read_names, {
+            "budget_archive_search", "documents_search", "photos_search",
+        })
+        self.assertEqual(direct_post_read_names, set(DIRECT_POST_READ_SCOPE_TESTS))
+
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
+        runtime_test_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_test_names = {
+            node.name for node in runtime_test_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        assigned_tests = {
+            name for test_names in DIRECT_POST_READ_SCOPE_TESTS.values() for name in test_names
+        }
+        self.assertTrue(all(DIRECT_POST_READ_SCOPE_TESTS.values()))
         self.assertLessEqual(assigned_tests, runtime_test_names)
 
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):
