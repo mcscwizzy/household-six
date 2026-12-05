@@ -1,6 +1,6 @@
 # Private MCP
 
-Proposed v1.0-rc.11 (schema 50; application head `652bcd3f829557144abc83af4d1db702e44c8ca2`; test head `753e11250e8f09d4f729e36a41a56c58d6a21fc4`): no MCP code or protocol behavior changed in this continuation. The latest dedicated MCP interoperability CI evidence remains the earlier schema-48 run below; test-head CI #522/#523 is summarized in the [README](../README.md). MCP remains disabled by default. No third-party client or reverse-proxy acceptance was performed for this candidate.
+Proposed v1.0-rc.12 (schema 50; application head `652bcd3f829557144abc83af4d1db702e44c8ca2`; latest test head `c374ef6fce08ca738f820c503b1a3632beec1407`): no MCP code or protocol behavior changed in this continuation. The latest dedicated MCP interoperability CI evidence remains the earlier schema-48 run below; latest test-head CI is summarized in the [README](../README.md). MCP remains disabled by default. No third-party client or reverse-proxy acceptance was performed for this candidate.
 
 MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 
