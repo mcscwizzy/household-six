@@ -175,6 +175,31 @@ class AllowanceScheduleTest(unittest.TestCase):
             posted = connection.exec_driver_sql("SELECT count(*) FROM allowance_entries WHERE member_id='child'").scalar_one()
         self.assertEqual((result["processed"], result["credited"], posted), (1, 1, 1))
 
+    def test_global_worker_skips_schedule_with_member_from_another_household(self):
+        today = self.today()
+        self.create_schedule(suffix=32, start=today.isoformat())
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""INSERT INTO allowance_schedules
+                (id,household_id,member_id,created_by,amount_cents,note,recurrence,anchor_date,anchor_day,next_due)
+                VALUES('00-mismatched','home','foreign','owner',725,'Mismatched household','weekly',?,?,?)""",
+                (today.isoformat(), today.day, today.isoformat()))
+
+        result = self.allowance.process_due(self.engine, today=today, limit=10)
+
+        with self.engine.connect() as connection:
+            entries = connection.exec_driver_sql("""SELECT household_id,member_id,amount_cents
+                FROM allowance_entries ORDER BY household_id,member_id""").all()
+            mismatched = connection.exec_driver_sql("""SELECT state,next_due FROM allowance_schedules
+                WHERE id='00-mismatched' AND household_id='home' AND member_id='foreign'""").one()
+            mismatch_runs = connection.exec_driver_sql("""SELECT COUNT(*) FROM allowance_schedule_runs
+                WHERE schedule_id='00-mismatched' AND household_id='home'""").scalar_one()
+
+        self.assertEqual((result["processed"], result["credited"]), (1, 1))
+        self.assertEqual(entries, [("home", "child", 325)])
+        self.assertEqual(tuple(mismatched), ("active", today.isoformat()))
+        self.assertEqual(mismatch_runs, 0)
+        self.assertEqual(self.allowance.load(self.engine, self.actor("foreign"))["entries"], [])
+
     def test_disabled_beneficiary_skips_past_credits_without_backpay(self):
         today = self.today()
         self.create_schedule(suffix=20, recurrence="monthly", start=today.isoformat())
