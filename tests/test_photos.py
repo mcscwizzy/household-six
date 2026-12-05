@@ -1,15 +1,23 @@
 """Private local photo albums and wall-display photo access."""
 import importlib
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
+from PIL import Image
 
 from app import database
 
-PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
-       + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
-# Minimal JPEG framing with a 1x1 SOF segment; the service never decodes uploaded pixels.
-JPEG = (b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9")
+def image_bytes(format_name):
+    image = BytesIO()
+    mode = "RGB" if format_name == "JPEG" else "RGBA"
+    pixel = (35, 90, 60) if mode == "RGB" else (35, 90, 60, 255)
+    Image.new(mode, (1, 1), pixel).save(image, format=format_name)
+    return image.getvalue()
+
+
+PNG = image_bytes("PNG")
+JPEG = image_bytes("JPEG")
 MP4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
 
 

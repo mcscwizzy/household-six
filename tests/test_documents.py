@@ -1,14 +1,23 @@
 """Local authenticated document storage, visibility and attachment controls."""
 import importlib
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
+from PIL import Image
 from sqlalchemy.exc import IntegrityError
 
 from app import database
 
-PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
-       + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+def image_bytes(format_name):
+    image = BytesIO()
+    mode = "RGB" if format_name == "JPEG" else "RGBA"
+    Image.new(mode, (1, 1), (35, 90, 60) if mode == "RGB" else (35, 90, 60, 255)).save(
+        image, format=format_name)
+    return image.getvalue()
+
+
+PNG = image_bytes("PNG")
 PDF = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
 
 
@@ -95,6 +104,59 @@ class DocumentsTest(unittest.TestCase):
         with self.assertRaises(self.service.DomainError):
             self.service.write(self.engine, self.actor(), "document.create", None, mismatched,
                 file_bytes=b"not image", file_root=self.files)
+
+    def test_image_upload_rejects_invalid_encoded_content_with_matching_headers(self):
+        malformed_png = bytearray(PNG)
+        malformed_png[PNG.index(b"IDAT") + 4] ^= 0xff
+        malformed = (
+            ("image/png", "invalid.png", bytes(malformed_png)),
+            ("image/jpeg", "invalid.jpg", b"\xff\xd8\xff\x01\x00\x00\xff\xd9"),
+            ("image/webp", "invalid.webp", b"RIFF\x08\x00\x00\x00WEBPVP8 \x00\x00\x00\x00"),
+        )
+        for index, (content_type, filename, content) in enumerate(malformed, 20):
+            with self.subTest(content_type=content_type):
+                fields = self.mutation(index, title="Malformed image", description="", category="other",
+                    accessScope="household", originalName=filename, contentType=content_type,
+                    fileSize=len(content))
+                with self.assertRaises(self.service.DomainError) as rejected:
+                    self.service.write(self.engine, self.actor(), "document.create", None, fields,
+                        file_bytes=content, file_root=self.files)
+                self.assertEqual(rejected.exception.status, 422)
+
+    def test_image_upload_enforces_edge_and_animated_frame_limits(self):
+        oversized = BytesIO()
+        Image.new("RGB", (10_001, 1), (35, 90, 60)).save(oversized, format="PNG")
+        frames = [Image.new("RGB", (2, 2), (index, 20, 30)) for index in range(101)]
+        animated = BytesIO()
+        frames[0].save(animated, format="WEBP", save_all=True, append_images=frames[1:],
+            duration=100, loop=0, lossless=True)
+        cases = (("image/png", "oversized.png", oversized.getvalue()),
+                 ("image/webp", "too-many-frames.webp", animated.getvalue()))
+        for index, (content_type, filename, content) in enumerate(cases, 30):
+            with self.subTest(filename=filename):
+                fields = self.mutation(index, title="Oversized image", description="", category="other",
+                    accessScope="household", originalName=filename, contentType=content_type,
+                    fileSize=len(content))
+                with self.assertRaises(self.service.DomainError) as rejected:
+                    self.service.write(self.engine, self.actor(), "document.create", None, fields,
+                        file_bytes=content, file_root=self.files)
+                self.assertEqual(rejected.exception.status, 422)
+
+    def test_valid_static_png_jpeg_and_webp_uploads_are_decoded(self):
+        for index, (format_name, content_type, extension) in enumerate((
+                ("PNG", "image/png", ".png"), ("JPEG", "image/jpeg", ".jpg"),
+                ("WEBP", "image/webp", ".webp")), 23):
+            with self.subTest(format=format_name):
+                content = image_bytes(format_name)
+                fields = self.mutation(index, title="Valid image", description="", category="other",
+                    accessScope="household", originalName=f"valid{extension}", contentType=content_type,
+                    fileSize=len(content))
+                status, document, _ = self.service.write(self.engine, self.actor(), "document.create", None,
+                    fields, file_bytes=content, file_root=self.files)
+                self.assertEqual(status, 201)
+                preview = self.service.read_file(self.engine, self.actor(), document["id"], self.files,
+                    preview=True)
+                self.assertEqual(preview["contentType"], content_type)
 
     def test_pdf_is_available_to_authorized_members_as_a_preview(self):
         fields = self.mutation(14, title="School record", description="", category="school",

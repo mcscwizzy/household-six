@@ -1,20 +1,26 @@
 """Authenticated local document metadata and opaque file storage."""
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import re
-import struct
 import uuid
-import zlib
+import warnings
 from datetime import datetime, timezone
+
+from PIL import Image
 
 from app import permissions
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 
 MAX_SIZE = 10 * 1024 * 1024
+MAX_IMAGE_EDGE = 10_000
+MAX_IMAGE_PIXELS = 20_000_000
+MAX_IMAGE_FRAMES = 100
 ADULT_ROLES = {"owner", "admin", "adult"}
 CATEGORIES = {"identity", "insurance", "medical", "home", "vehicle", "school", "other"}
 MIME_EXTENSIONS = {"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 STORAGE_KEY = re.compile(r"^[0-9a-f]{32}\.(?:pdf|png|jpg|webp)$")
 
 
@@ -48,23 +54,40 @@ def _filename(value):
     return base
 
 
+def _validate_image(content_type, content):
+    expected_format = IMAGE_FORMATS[content_type]
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(content), formats=(expected_format,)) as image:
+                width, height = image.size
+                frame_count = getattr(image, "n_frames", 1)
+                if (image.format != expected_format or not 1 <= width <= MAX_IMAGE_EDGE
+                        or not 1 <= height <= MAX_IMAGE_EDGE or width * height > MAX_IMAGE_PIXELS
+                        or not 1 <= frame_count <= MAX_IMAGE_FRAMES
+                        or width * height * frame_count > MAX_IMAGE_PIXELS):
+                    raise ValueError("Unsupported image dimensions or frame count")
+                image.verify()
+            with Image.open(BytesIO(content), formats=(expected_format,)) as image:
+                if (image.format != expected_format or image.size != (width, height)
+                        or getattr(image, "n_frames", 1) != frame_count):
+                    raise ValueError("Image metadata changed during verification")
+                for frame_index in range(frame_count):
+                    image.seek(frame_index)
+                    image.load()
+    except Exception:
+        raise DomainError(422, "The selected file type does not match its content.") from None
+
+
 def _detected_type(content_type, content):
     if not isinstance(content_type, str) or content_type not in MIME_EXTENSIONS or not isinstance(content, bytes) or not content or len(content) > MAX_SIZE:
         raise DomainError(422, "Choose a supported PDF or image up to 10 MB.")
     detected = None
     if content.startswith(b"%PDF-") and b"%%EOF" in content[-2048:]:
         detected = "application/pdf"
-    elif content.startswith(b"\x89PNG\r\n\x1a\n") and len(content) >= 45:
-        width, height = struct.unpack(">II", content[16:24])
-        if (content[12:16] == b"IHDR" and 1 <= width <= 10000 and 1 <= height <= 10000
-                and width * height <= 20000000 and b"IEND\xaeB`\x82" in content[-16:]):
-            detected = "image/png"
-    elif content.startswith(b"\xff\xd8\xff") and content.rstrip(b"\x00").endswith(b"\xff\xd9"):
-        detected = "image/jpeg"
-    elif len(content) >= 16 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
-        declared = struct.unpack("<I", content[4:8])[0] + 8
-        if declared <= len(content) and content[12:16] in {b"VP8 ", b"VP8L", b"VP8X"}:
-            detected = "image/webp"
+    elif content_type in IMAGE_FORMATS:
+        _validate_image(content_type, content)
+        detected = content_type
     if detected != content_type:
         raise DomainError(422, "The selected file type does not match its content.")
     return detected

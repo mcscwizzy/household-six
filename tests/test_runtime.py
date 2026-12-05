@@ -1,5 +1,6 @@
 """Run against Uvicorn with HOUSEHOLD_SIX_LIVE=1 and a disposable DB."""
 import http.cookiejar
+from io import BytesIO
 import json
 import os
 import re
@@ -18,10 +19,18 @@ import urllib.request
 import uuid
 from datetime import date, timedelta
 
+from PIL import Image
+
 from app.security import hash_password
 
 VIDEO_MP4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
 THUMBNAIL_JPEG = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9"
+
+
+def small_valid_png():
+    image = BytesIO()
+    Image.new("RGBA", (1, 1), (35, 90, 60, 255)).save(image, format="PNG")
+    return image.getvalue()
 
 
 @unittest.skipUnless(os.environ.get("HOUSEHOLD_SIX_LIVE") == "1", "requires loopback sockets")
@@ -3780,8 +3789,7 @@ class RuntimeTest(unittest.TestCase):
             })[0], 201)
         _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
         self.request(display, "/api/login", {"username": "display", "password": password})
-        image = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
-                 + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+        image = small_valid_png()
         pdf = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
         event_status, event = self.request(owner, "/api/calendar", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "School visit",
@@ -3924,8 +3932,10 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("sandbox", response.headers["Content-Security-Policy"])
             self.assertIn("frame-ancestors 'self'", response.headers["Content-Security-Policy"])
             self.assertEqual(response.read(), pdf)
+        corrupt_image = bytearray(image)
+        corrupt_image[image.index(b"IDAT") + 4] ^= 0xff
         bad = upload(owner, owner_auth, title="Bad content", scope="household", name="bad.png",
-                     content=b"not a PNG", content_type="image/png")
+                     content=bytes(corrupt_image), content_type="image/png")
         self.assertEqual(bad[0], 422)
         for field_name in ("householdId", "household_id"):
             status, result = upload(owner, owner_auth, title="Scope probe", scope="adults",
@@ -3951,8 +3961,7 @@ class RuntimeTest(unittest.TestCase):
             })[0], 201)
         _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
         self.request(display, "/api/login", {"username": "display", "password": password})
-        image = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01"
-                 + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00" + b"IDAT\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
+        image = small_valid_png()
         thumbnail = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x03\x01\x11\x00\x02\xff\xd9"
 
         def upload(*, scope="household", display_allowed=False, name="family.png", content=image,
