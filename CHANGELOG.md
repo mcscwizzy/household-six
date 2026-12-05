@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Six query household isolation
+
+- Added a live regression that processes deterministic inventory, maintenance, vehicle-history and schedule questions through durable Six jobs and verifies that foreign household answers do not contain another household's records.
+- The focused live test passed 1/1; the standard Python suite passed 480 tests (419 passed, 61 skipped), and all 12 JavaScript view checks, `compileall`, and `git diff --check` passed. Push #456 and PR #457 passed all four CI jobs, including 480 live-enabled tests (476 passed, 4 skipped), Compose persistence, dependency audits, CodeQL, Chromium and WebKit. Browser artifacts contain 66 screenshots each.
+
 ### Chore checklist isolation coverage
 
 - Added a live two-household regression for foreign checklist-step toggles and occurrence completion. Foreign operations return 404, the foreign board stays empty, and the assigned child can still check off the step under the owner household.
