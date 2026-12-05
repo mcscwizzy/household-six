@@ -1,6 +1,8 @@
 # AI evaluation
 
-## December 5, 2026 v1.0-rc.17 candidate evaluation
+## December 5, 2026 v1.0-rc.19 candidate evaluation
+
+No new model inference evaluation was run for the rc.19 authorization-route test changes. The latest actual local model evaluation below remains on application/test commit `1b91c29`.
 
 On application/test commit `1b91c29` (schema 50), the actual local `qwen3.5:0.8b` fixture run passed 112/112 (100%): 106 deterministic, 6 model calls, and zero evaluator-confirmed fixture mutations. Overall latency was 1.150 s median and 5.064 s p95; deterministic latency was 1.148/1.171 s median/p95, and local model latency was 5.447/11.586 s median/p95. The checked-in fixture set covers ambiguous, missing and invalid dates, multiple events, unknown members, injection-shaped text, pantry/maintenance/vehicle questions, recipes and document text; most cases use deterministic application logic. The three batches used fresh disposable SQLite databases and a loopback app per batch. The merged local report and the three batch reports are in ignored `artifacts/ai-evaluation/homefront-rc17-20261205-{complete,batch-1,batch-2,batch-3}.json`.
 

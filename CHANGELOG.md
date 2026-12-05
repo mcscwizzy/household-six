@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Authorization route-scope inventory
+
+- The direct API authorization inventory now links each scope test to an exact registered HTTP path and method, including path parameters, query strings, loop-driven paths and request objects. Corrected the maintenance collection inventory to point at its two-household HTTP read regression.
+- The local 553-test suite passed (486 passed, 67 skipped); focused authorization and household-scope suites passed 25/25 and 40/40. Local Chromium/WebKit passed with 64 screenshots. PR CI #657 passed all four jobs. Push CI #656 had one non-reproduced timeout at the “More” heading; the same commit passed browser E2E in PR CI and locally.
+
 ### Opt-in public recipe JSON-LD import
 
 - Six can fetch one public HTTPS page after an adult selects Recipe extraction and submits the URL. The bounded transport validates and pins public DNS answers, rejects redirects, and caps time and response size. Extraction reads only valid `application/ld+json` script blocks; unsafe or incomplete pages clarify without Ollama fallback. The returned recipe remains editable and is not saved until the adult confirms the exact proposal version.
