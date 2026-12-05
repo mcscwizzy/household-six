@@ -260,6 +260,52 @@ class DevotionalTest(unittest.TestCase):
         self.assertEqual(reminder["state"], "cancelled")
         self.assertIsNone(reminder["source_signature"])
 
+    def test_global_startup_reconciliation_keeps_plan_jobs_and_recipients_household_scoped(self):
+        home_plan = self.service.write(self.engine, self.actor(), "devotional.plan.create", None,
+            self.mutation(23, title="Home plan", visibility="private", startOn="2035-04-06",
+                reminderTime="07:15", days=[{"scriptureReference": "Psalm 4", "content": "Home reading."}]))[1]
+        foreign_plan = self.service.write(self.engine, self.actor("foreign"), "devotional.plan.create", None,
+            self.mutation(24, title="Other plan", visibility="family", startOn="2035-04-07",
+                reminderTime="08:20", days=[{"scriptureReference": "Psalm 5", "content": "Other reading."}]))[1]
+        foreign_actor = self.actor("foreign")
+
+        with self.engine.begin() as con:
+            con.exec_driver_sql("DELETE FROM scheduled_reminders WHERE household_id='home' AND source_key=?",
+                                (f"devotional.plan:{home_plan['id']}",))
+        with self.engine.begin() as con:
+            self.service.notifications.sync_source_reminder(
+                con, {**foreign_actor, "timezone": "UTC"}, key="devotional.plan:stale-foreign-plan",
+                category="announcement", signature="stale", title="Reading time", body="",
+                due_at="2035-04-06T08:00:00+00:00", recurrence="daily", interval=1,
+            )
+
+        self.service.reconcile_plan_reminders(self.engine)
+
+        with self.engine.connect() as con:
+            jobs = con.exec_driver_sql("""SELECT household_id,source_key,created_by,member_ids,state,source_signature
+                FROM scheduled_reminders WHERE source_key LIKE 'devotional.plan:%'
+                ORDER BY household_id,source_key""").mappings().all()
+        by_key = {job["source_key"]: dict(job) for job in jobs}
+        self.assertEqual(set(by_key), {
+            f"devotional.plan:{home_plan['id']}",
+            f"devotional.plan:{foreign_plan['id']}",
+            "devotional.plan:stale-foreign-plan",
+        })
+        self.assertEqual((by_key[f"devotional.plan:{home_plan['id']}"]["household_id"],
+                          by_key[f"devotional.plan:{home_plan['id']}"]["created_by"],
+                          by_key[f"devotional.plan:{home_plan['id']}"]["member_ids"],
+                          by_key[f"devotional.plan:{home_plan['id']}"]["state"]),
+                         ("home", "owner", '["owner"]', "active"))
+        self.assertEqual((by_key[f"devotional.plan:{foreign_plan['id']}"]["household_id"],
+                          by_key[f"devotional.plan:{foreign_plan['id']}"]["created_by"],
+                          by_key[f"devotional.plan:{foreign_plan['id']}"]["member_ids"],
+                          by_key[f"devotional.plan:{foreign_plan['id']}"]["state"]),
+                         ("other", "foreign", '["foreign"]', "active"))
+        self.assertEqual((by_key["devotional.plan:stale-foreign-plan"]["household_id"],
+                          by_key["devotional.plan:stale-foreign-plan"]["state"],
+                          by_key["devotional.plan:stale-foreign-plan"]["source_signature"]),
+                         ("other", "cancelled", None))
+
 
 if __name__ == "__main__":
     unittest.main()
