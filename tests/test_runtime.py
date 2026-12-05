@@ -2313,6 +2313,55 @@ class RuntimeTest(unittest.TestCase):
                 WHERE occurrence_id=? AND step_id=?""", (occurrence["id"], step["id"])).fetchone()
         self.assertEqual(stored, (owner_auth["user"]["householdId"], 1))
 
+    def test_nested_records_inherit_authenticated_household_scope(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        owner_household = owner_auth["user"]["householdId"]
+        foreign_household = foreign_auth["user"]["householdId"]
+        self.assertNotEqual(owner_household, foreign_household)
+        future_date = "2035-04-06"
+
+        status, recipe = self.request(owner, "/api/recipes", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Nested scope recipe", "servings": 2, "instructions": "Mix and bake.",
+            "ingredients": [{"name": "Flour", "quantity": "1", "unit": "cup",
+                             "householdId": foreign_household, "household_id": foreign_household}],
+            "tags": ["nested-scope"],
+        })
+        self.assertEqual(status, 201)
+
+        status, chore = self.request(owner, "/api/chores", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Nested scope chore", "start": future_date, "repeat": "once",
+            "routine": "anytime", "assignees": [], "points": 1,
+            "checklist": ["First nested step", "Second nested step"],
+        })
+        self.assertEqual(status, 201)
+
+        status, plan = self.request(owner, "/api/devotional/plans", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Nested scope plan", "startOn": future_date, "visibility": "family",
+            "days": [{"scriptureReference": "Psalm 1", "content": "First day."},
+                     {"scriptureReference": "Psalm 2", "content": "Second day."}],
+        })
+        self.assertEqual(status, 201)
+
+        nested_records = (
+            ("recipe_ingredients", "recipe_id", recipe["id"], 1),
+            ("recipe_tags", "recipe_id", recipe["id"], 1),
+            ("chore_checklist_steps", "chore_id", chore["id"], 2),
+            ("reading_plan_days", "plan_id", plan["id"], 2),
+        )
+        with sqlite3.connect(self.database_path) as connection:
+            for table, owner_column, parent_id, expected_count in nested_records:
+                with self.subTest(table=table):
+                    rows = connection.execute(
+                        f"SELECT household_id FROM {table} WHERE {owner_column}=?", (parent_id,)
+                    ).fetchall()
+                    self.assertEqual(len(rows), expected_count)
+                    self.assertEqual({row[0] for row in rows}, {owner_household})
+
     def test_untrusted_household_fields_never_choose_insert_scope(self):
         owner, foreign = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
