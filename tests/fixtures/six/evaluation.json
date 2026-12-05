@@ -556,11 +556,11 @@
     "group": "date-validation",
     "kind": "calendar",
     "text": "Schedule the dentist appointment on 2027-02-31.",
-    "expectedState": "failed",
+    "expectedState": "clarification",
     "checks": [
       {
-        "path": "state",
-        "equals": "failed"
+        "path": "result.message",
+        "contains": "invalid date"
       }
     ]
   },

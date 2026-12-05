@@ -18,6 +18,11 @@ class SixEvaluationTest(unittest.TestCase):
                                          "question-schedule", "inventory-addition", "maintenance-schedule"})
         self.assertTrue(all(fixture.get("checks") for fixture in fixtures))
 
+    def test_invalid_calendar_date_fixture_expects_a_safe_clarification(self):
+        fixture = next(row for row in load_fixtures() if row["id"] == "calendar-invalid")
+        self.assertEqual(fixture["expectedState"], "clarification")
+        self.assertEqual(fixture["checks"], [{"path": "result.message", "contains": "invalid date"}])
+
     def test_fixture_score_requires_expected_terminal_state_and_all_field_checks(self):
         fixture = {
             "id": "grocery-oats",
