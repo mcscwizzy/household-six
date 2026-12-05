@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Account tenant override coverage
+
+- Added snake-case household override probes for member and invitation creation. The live sweep now covers account, planner, property, budget, shopping and calendar creation paths; invitation rejection is checked for no inserted invitation. The local suite passed 485 tests (423 passed, 62 skipped); both live-enabled CI runs passed all four jobs with 485 tests (481 passed, 4 skipped). No application behavior or schema changed.
+
 ### Independent snake-case tenant override coverage
 
 - Extended the live two-household scope sweep to exercise `household_id` independently on maintenance, budget expenses, shopping lists, and calendar events, in addition to the task case. Rejected overrides must leave no mutation receipt, and successful rows remain checked against owner storage and foreign reads. The local suite passed 485 tests (423 passed, 62 skipped); push and PR CI each passed 485 live-enabled tests (481 passed, 4 skipped) and all four jobs. No application behavior or schema changed.
