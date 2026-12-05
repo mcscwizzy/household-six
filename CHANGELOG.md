@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### OAuth state hashing regression guard
+
+- Added a fixed test vector for the domain-separated HMAC-SHA-256 OAuth state lookup. The existing RFC 7636 PKCE vector pins the protocol-required S256 transform. A mutation that replaced the keyed state digest with unkeyed SHA-256 made the new test fail. No application code or schema changed.
+- The provider suite passed 15/15 tests (2.316 seconds); the standard local suite passed 505 tests (441 passed, 64 skipped) in 239.089 seconds. All 12 JavaScript view tests, compileall, Compose configuration and `git diff --check` passed.
+- Push #550 and PR #551 passed all four jobs. Each live-enabled suite ran 505 tests (501 passed, 4 skipped); Compose persistence, dependency audits, Python and JavaScript CodeQL, Chromium and WebKit passed. Their browser artifacts contain 66 screenshots each.
+- Two CodeQL weak-sensitive-data-hashing findings remain open for maintainer triage. They concern RFC-required PKCE S256 and a keyed digest of random OAuth state, not human-password verification; neither finding was dismissed.
+
 ### Direct mutation and calendar target scope
 
 - Added a fail-closed inventory mapping all ten standalone write-method handlers to existing live HTTP scope regressions. A two-household calendar subscription regression rejects a foreign calendar ID with HTTP 422, creates no row and preserves the owner's subscription; a temporary missing-predicate mutation made the test fail with HTTP 500. The focused live test passed 1/1 in 7.088 seconds. The local suite passed 504 tests (440 passed, 64 skipped) in 241.417 seconds. Push [#546](https://github.com/mcscwizzy/household-six/actions/runs/47506904606) and PR [#547](https://github.com/mcscwizzy/household-six/actions/runs/47506908172) passed all four jobs, including 504 live-enabled tests each (500 passed, 4 skipped), Compose persistence, audits, workflow CodeQL, Chromium and WebKit. Browser artifacts contain 66 screenshots: [push 15926759314](https://github.com/mcscwizzy/household-six/actions/runs/47506904606/artifacts/15926759314) and [PR 15926699712](https://github.com/mcscwizzy/household-six/actions/runs/47506908172/artifacts/15926699712). The broader runtime query/object-isolation audit remains incomplete.
