@@ -143,80 +143,188 @@ def _scope_route_matches_http_path(route_path, request_path):
 
 def _scope_test_http_requests(function_node):
     """Return (method, static path) pairs from a runtime test's HTTP calls."""
-    assignments = {}
-    loop_values = {}
+    scopes = []
+    scope_parents = {}
+    scope_values = {}
 
-    def visit_scope(node):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+    def collect_scope(scope, parent=None):
+        scopes.append(scope)
+        scope_parents[scope] = parent
+        scope_values[scope] = {"assignments": {}, "loops": {}}
+        values = scope_values[scope]
+
+        def visit(node):
+            if node is not scope and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    collect_scope(node, scope)
+                return
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        values["assignments"].setdefault(target.id, []).append(node.value)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                values["assignments"].setdefault(node.target.id, []).append(node.value)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                targets = node.target.elts if isinstance(node.target, (ast.Tuple, ast.List)) else [node.target]
+                iterable = node.iter
+                if isinstance(node.target, (ast.Tuple, ast.List)) and isinstance(iterable, (ast.Tuple, ast.List)):
+                    columns = [[] for _ in targets]
+                    for row_index, row in enumerate(iterable.elts):
+                        if isinstance(row, (ast.Tuple, ast.List)) and len(row.elts) == len(targets):
+                            for index, cell in enumerate(row.elts):
+                                columns[index].append((cell, ((id(node), row_index),)))
+                    for index, target in enumerate(targets):
+                        if isinstance(target, ast.Name) and columns[index]:
+                            values["loops"].setdefault(target.id, []).extend(columns[index])
+                else:
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            expressions = iterable.elts if isinstance(iterable, (ast.Tuple, ast.List)) else (iterable,)
+                            values["loops"].setdefault(target.id, []).extend(
+                                (expression, ((id(node), row_index),))
+                                for row_index, expression in enumerate(expressions)
+                            )
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        collect_scope(child, scope)
+                    continue
+                visit(child)
+
+        for statement_node in scope.body:
+            visit(statement_node)
+
+    collect_scope(function_node)
+
+    def nodes_in_scope(scope):
+        yield scope
+        for child in ast.iter_child_nodes(scope):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
                 continue
-            if isinstance(child, ast.Assign):
-                for target in child.targets:
-                    if isinstance(target, ast.Name):
-                        assignments.setdefault(target.id, []).append(child.value)
-            elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
-                assignments.setdefault(child.target.id, []).append(child.value)
-            elif isinstance(child, (ast.For, ast.AsyncFor)):
-                targets = child.target.elts if isinstance(child.target, (ast.Tuple, ast.List)) else [child.target]
-                for target in targets:
-                    if isinstance(target, ast.Name):
-                        loop_values.setdefault(target.id, []).append(child.iter)
-            visit_scope(child)
+            yield from nodes_in_scope(child)
 
-    visit_scope(function_node)
+    def _function_parameter(scope, name):
+        arguments = (scope.args.posonlyargs + scope.args.args + scope.args.kwonlyargs)
+        for index, argument in enumerate(arguments):
+            if argument.arg == name:
+                return index, argument
+        return None
 
-    def static_paths(node, seen=frozenset()):
+    def _local_call_arguments(scope, function_name, index, parameter_name):
+        for node in nodes_in_scope(scope):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            if node.func.id != function_name:
+                continue
+            argument = node.args[index] if index < len(node.args) else None
+            for keyword in node.keywords:
+                if keyword.arg == parameter_name:
+                    argument = keyword.value
+            if argument is not None:
+                yield argument
+
+    def merge_contexts(left, right):
+        merged = dict(left)
+        for loop_id, row_index in right:
+            if loop_id in merged and merged[loop_id] != row_index:
+                return None
+            merged[loop_id] = row_index
+        return tuple(sorted(merged.items()))
+
+    def static_paths(node, scope, seen=frozenset()):
         if node is None:
             return []
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return [node.value]
+            return [(node.value, ())]
         if isinstance(node, ast.JoinedStr):
-            return ["".join(
-                part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{value}"
-                for part in node.values
-            )]
+            combinations = [("", ())]
+            for part in node.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    choices = [(part.value, ())]
+                elif isinstance(part, ast.FormattedValue):
+                    choices = static_paths(part.value, scope, seen) or [("{value}", ())]
+                else:
+                    choices = [("{value}", ())]
+                combinations = [
+                    (prefix + choice, merged)
+                    for prefix, left_context in combinations
+                    for choice, right_context in choices
+                    if (merged := merge_contexts(left_context, right_context)) is not None
+                ]
+            return combinations
         if isinstance(node, ast.Name):
-            if node.id in seen:
+            key = (id(scope), node.id)
+            if key in seen:
                 return []
-            expressions = assignments.get(node.id, []) + loop_values.get(node.id, [])
-            return [path for expression in expressions for path in static_paths(expression, seen | {node.id})]
+            local = scope_values[scope]
+            expressions = [(expression, ()) for expression in local["assignments"].get(node.id, [])]
+            expressions.extend(local["loops"].get(node.id, []))
+            if expressions:
+                return [
+                    (path, merged)
+                    for expression, binding_context in expressions
+                    for path, value_context in static_paths(expression, scope, seen | {key})
+                    if (merged := merge_contexts(binding_context, value_context)) is not None
+                ]
+            parameter = _function_parameter(scope, node.id)
+            parent = scope_parents[scope]
+            if parameter and parent:
+                index, _argument = parameter
+                return [path for expression in _local_call_arguments(parent, scope.name, index, node.id)
+                        for path in static_paths(expression, parent, seen | {key})]
+            return []
         if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-            return [path for item in node.elts for path in static_paths(item, seen)]
+            return [path for item in node.elts for path in static_paths(item, scope, seen)]
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left = static_paths(node.left, seen) or [""]
-            right = static_paths(node.right, seen) or [""]
-            return [first + second for first in left for second in right]
+            left = static_paths(node.left, scope, seen) or [("", ())]
+            right = static_paths(node.right, scope, seen) or [("", ())]
+            return [
+                (first + second, merged)
+                for first, left_context in left
+                for second, right_context in right
+                if (merged := merge_contexts(left_context, right_context)) is not None
+            ]
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and node.func.attr in {"format", "replace"}:
-                return static_paths(node.func.value, seen)
+                return static_paths(node.func.value, scope, seen)
             if isinstance(node.func, ast.Attribute) and node.func.attr == "Request" and node.args:
-                return static_paths(node.args[0], seen)
+                return static_paths(node.args[0], scope, seen)
         return []
 
-    def method_for_request(call, *, request_status=False):
+    def method_for_request(call, scope, *, request_status=False):
         explicit = next((keyword.value for keyword in call.keywords if keyword.arg == "method"), None)
-        if isinstance(explicit, ast.Constant) and isinstance(explicit.value, str):
-            return explicit.value.upper()
+        if explicit is not None:
+            methods = static_paths(explicit, scope)
+            if methods:
+                return [(method.upper(), context) for method, context in methods if isinstance(method, str)]
         if request_status:
-            return "GET"
+            return [("GET", ())]
         data = call.args[2] if len(call.args) > 2 else None
-        return "GET" if data is None or (isinstance(data, ast.Constant) and data.value is None) else "POST"
+        if data is None or (isinstance(data, ast.Constant) and data.value is None):
+            return [("GET", ())]
+        return [("POST", ())]
 
     requests = []
-    for node in ast.walk(function_node):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                and func.value.id == "self" and func.attr in {"request", "request_status"}):
-            if len(node.args) > 1:
-                requests.extend((method_for_request(node, request_status=func.attr == "request_status"), path)
-                                for path in static_paths(node.args[1]))
-        elif isinstance(func, ast.Attribute) and func.attr == "open" and node.args:
-            requests.extend(("GET", path) for path in static_paths(node.args[0]))
-        elif isinstance(func, ast.Attribute) and func.attr == "Request" and node.args:
-            method = method_for_request(node)
-            requests.extend((method, path) for path in static_paths(node.args[0]))
+    for scope in scopes:
+        for node in nodes_in_scope(scope):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                    and func.value.id == "self" and func.attr in {"request", "request_status"}):
+                if len(node.args) > 1:
+                    requests.extend((method, path)
+                                    for method, method_context in method_for_request(
+                                        node, scope, request_status=func.attr == "request_status")
+                                    for path, path_context in static_paths(node.args[1], scope)
+                                    if merge_contexts(method_context, path_context) is not None)
+            elif isinstance(func, ast.Attribute) and func.attr == "open" and node.args:
+                requests.extend(("GET", path) for path, _context in static_paths(node.args[0], scope))
+            elif isinstance(func, ast.Attribute) and func.attr == "Request" and node.args:
+                requests.extend((method, path)
+                                for method, method_context in method_for_request(node, scope)
+                                for path, path_context in static_paths(node.args[0], scope)
+                                if merge_contexts(method_context, path_context) is not None)
     return tuple(requests)
 
 
@@ -250,6 +358,41 @@ def test_scope(self):
         self.assertIn(("GET", "/api/chores"), requests)
         self.assertIn(("GET", "/api/chores/history?from={value}"), requests)
         self.assertIn(("GET", "/api/calendar/export"), requests)
+
+    def test_scope_http_paths_follow_nested_request_helper_arguments(self):
+        source = '''
+def test_scope(self):
+    invitations_path = "/api/invitations"
+    def write(client, path, fields, method="POST"):
+        return self.request(client, path, fields, method=method)
+    for path, fields, method in (
+        (f"/api/devotional/{entry_id}", {}, "PUT"),
+        (f"{invitations_path}/{invitation_id}", {}, "DELETE"),
+    ):
+        write(client, path, fields, method)
+'''
+        function = ast.parse(source).body[0]
+        requests = _scope_test_http_requests(function)
+        self.assertIn(("PUT", "/api/devotional/{value}"), requests)
+        self.assertIn(("DELETE", "/api/invitations/{value}"), requests)
+
+    def test_scope_http_paths_do_not_cross_pair_methods_from_other_loop_rows(self):
+        source = '''
+def test_scope(self):
+    def write(client, path, fields, method):
+        return self.request(client, path, fields, method=method)
+    for path, fields, method in (
+        ("/api/only-get", {}, "GET"),
+        ("/api/only-post", {}, "POST"),
+    ):
+        write(client, path, fields, method)
+'''
+        function = ast.parse(source).body[0]
+        requests = _scope_test_http_requests(function)
+        self.assertIn(("GET", "/api/only-get"), requests)
+        self.assertIn(("POST", "/api/only-post"), requests)
+        self.assertNotIn(("POST", "/api/only-get"), requests)
+        self.assertNotIn(("GET", "/api/only-post"), requests)
 
     def test_recipe_unit_module_is_available_through_the_static_allowlist(self):
         response = server.static("recipe-units.js")
@@ -430,6 +573,7 @@ def test_scope(self):
             ({"GET"}, DIRECT_READ_SCOPE_TESTS),
             ({"POST"}, DIRECT_POST_READ_SCOPE_TESTS),
             ({"POST", "PUT", "PATCH", "DELETE"}, DIRECT_HANDLER_SCOPE_TESTS),
+            ({"POST", "PUT", "PATCH", "DELETE"}, DIRECT_TARGET_WRITE_SCOPE_TESTS),
         )
         for methods, inventory in inventories:
             for name, test_names in inventory.items():
