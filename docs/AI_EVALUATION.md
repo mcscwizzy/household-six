@@ -1,6 +1,8 @@
 # AI evaluation
 
-Latest live evaluation evidence (December 4, 2026; schema-50 application/test head `23d085204bc9b6f56fb6f3b034f3b5882765b1ef`): all 112 checked fixtures passed against actual local Ollama `qwen3.5:0.8b`. Two additional authenticated live-model HTTP tests passed, including explicit proposal approval and synthetic image/PDF attachment processing. This was actual inference, not a mocked model evaluation.
+Latest full-fixture live evaluation evidence (December 4, 2026; schema-50 application/test head `23d085204bc9b6f56fb6f3b034f3b5882765b1ef`): all 112 checked fixtures passed against actual local Ollama `qwen3.5:0.8b`. Two additional authenticated live-model HTTP tests passed, including explicit proposal approval and synthetic image/PDF attachment processing. This was actual inference, not a mocked model evaluation.
+
+December 5, 2026 targeted live-model follow-up (schema 50; implementation `7d507f73d0ac2fda9eb0628d10ecf27fff31ebdf`; test `23ce569cc00f7dfd95935e77e53fd8dfc4908374`): the two authenticated live HTTP tests passed 2/2 in 136.030 seconds against the private local `qwen3.5:0.8b` service. Four disposable probes recorded: an explicit February 31, 2027 date failed on the local-model path without creating an event; a prompt-injection recipe request remained a pending proposal and wrote nothing; ambiguous-date and unknown-member requests returned deterministic clarifications. No proposal was confirmed, and no shopping, recipe or calendar record was created. A separate malformed-output regression passed 1/1 using controlled invalid model output; that case is not live-model evidence. The most recent 112-fixture live evaluation remains the December 4 run (112/112, 105 deterministic and 7 actual model requests); this targeted follow-up did not rerun the full fixture set or collect workload resource samples.
 
 ## Latest measured schema-50 live run — December 4, 2026
 
