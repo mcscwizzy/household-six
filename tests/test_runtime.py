@@ -1520,6 +1520,47 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(write("/api/meals/groceries", sync)[1]["removed"], 1)
         self.assertEqual(self.request(owner, "/api/shopping")[1]["items"], [])
 
+    def test_foreign_household_cannot_generate_groceries_into_another_household_list(self):
+        first, second = self.client(), self.client()
+        first_auth = self.setup_owner(first)
+        second_auth = self.setup_foreign_owner(second)
+        status, recipe = self.request(first, "/api/recipes", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Private grocery recipe", "servings": 2,
+            "instructions": "Cook the oats.",
+            "ingredients": [{"name": "Oats", "quantity": "2", "unit": "cups", "category": "Pantry"}],
+        })
+        self.assertEqual(status, 201)
+        status, _ = self.request(first, "/api/meals", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": "2026-12-07", "slot": "dinner", "recipeId": recipe["id"], "servings": 2,
+        })
+        self.assertEqual(status, 201)
+        status, foreign_list = self.request(second, "/api/shopping/lists", {
+            "csrf": second_auth["csrf"], "mutationId": str(uuid.uuid4()), "name": "Foreign groceries",
+        })
+        self.assertEqual(status, 201)
+
+        status, _ = self.request(first, "/api/meals/groceries", {
+            "csrf": first_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": "2026-12-07", "listId": foreign_list["id"],
+        })
+        self.assertEqual(status, 404)
+        self.assertEqual(self.request(first, "/api/shopping")[1]["items"], [])
+        foreign_groceries = self.request(second, f"/api/shopping?list={foreign_list['id']}")[1]
+        self.assertEqual((foreign_groceries["list"]["id"], foreign_groceries["items"]),
+                         (foreign_list["id"], []))
+        with sqlite3.connect(self.database_path) as connection:
+            sources = connection.execute(
+                "SELECT household_id,list_key,item_id FROM grocery_sources WHERE week_start=?",
+                ("2026-12-07",),
+            ).fetchall()
+            shopping_items = connection.execute(
+                "SELECT id,household_id FROM items WHERE kind='shopping'",
+            ).fetchall()
+        self.assertEqual(sources, [])
+        self.assertEqual(shopping_items, [])
+
     def test_leftover_meals_stay_in_the_plan_without_creating_grocery_items(self):
         owner = self.client()
         auth = self.setup_owner(owner)
