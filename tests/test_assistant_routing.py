@@ -347,7 +347,8 @@ March 15, 2027 | Spring Music Night"""
         self.assertNotIn("APP_SECRET", child_environment)
 
     def test_local_file_extractors_run_through_resource_limited_exec(self):
-        with patch("app.assistant.subprocess.run") as run:
+        with patch("app.assistant.shutil.which", return_value="/usr/bin/pdftotext"), \
+                patch("app.assistant.subprocess.run") as run:
             self.assertEqual(assistant.extract_file(b"synthetic-pdf", "pdf"), "")
 
         command = run.call_args.args[0]
