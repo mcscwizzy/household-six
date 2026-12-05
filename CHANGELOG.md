@@ -4,7 +4,7 @@
 
 ### Alternate SQL execution API audit guard
 
-- Added a static inventory that fails if application modules start using SQLite `executemany` or `executescript` without extending tenant-query review. No such calls currently exist outside migrations. The focused household-scope module passed 33/33; the full suite passed 490 tests (428 passed, 62 skipped) in 238.046 seconds. Compileall and diff checks passed. CI is pending for this test-only addition.
+- Added a static inventory that fails if application modules start using SQLite `executemany` or `executescript` without extending tenant-query review. No such calls currently exist outside migrations. The focused household-scope module passed 33/33; the full suite passed 490 tests (428 passed, 62 skipped) in 238.046 seconds. Compileall and diff checks passed. Live-enabled CI on test commit `a76c8b1` passed all four jobs: push [47483256031](https://github.com/mcscwizzy/household-six/actions/runs/47483256031) and PR [47483260196](https://github.com/mcscwizzy/household-six/actions/runs/47483260196). Each unit/static job ran 490 tests (486 passed, 4 skipped; 168.277 seconds push / 143.543 seconds PR); Compose restart/persistence, audits, CodeQL, Chromium and WebKit passed. Each browser artifact contains 66 screenshots: [push 15917620227](https://github.com/mcscwizzy/household-six/actions/runs/47483256031/artifacts/15917620227) and [PR 15917262658](https://github.com/mcscwizzy/household-six/actions/runs/47483260196/artifacts/15917262658).
 
 ### Tenant insert request-body binding audit
 
