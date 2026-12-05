@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Global-worker household-scope regressions
+
+- Added regressions for a corrupted persistent Six job whose actor and household disagree, global bill reminder reconciliation across two households, and an allowance schedule whose member belongs to another household. Valid work still completes in each household, and foreign records remain inaccessible. No application behavior or schema changed.
+- Three focused tests passed. The local suite passed 520 tests (454 passed, 66 skipped). Push [#594](https://github.com/mcscwizzy/household-six/actions/runs/47531934100) and PR [#595](https://github.com/mcscwizzy/household-six/actions/runs/47531940286) passed all four CI jobs with 520 live-enabled tests (516 passed, 4 skipped), Compose restart/separate-volume restore, audits, CodeQL, Chromium and WebKit. Browser artifacts: [push 15937661937](https://github.com/mcscwizzy/household-six/actions/runs/47531934100/artifacts/15937661937) and [PR 15937447796](https://github.com/mcscwizzy/household-six/actions/runs/47531940286/artifacts/15937447796).
+- The broader runtime query/object-isolation audit and physical acceptance remain open.
+
 ### Cross-household recipe favorite and grocery-list isolation
 
 - Added live HTTP regressions proving that a member cannot favorite a foreign household's recipe or generate groceries into a foreign household's shopping list. Both requests return 404, create no foreign mutation receipt, and leave the relevant favorite, grocery-source and shopping-item records unchanged. No application behavior or schema changed.
