@@ -2588,6 +2588,77 @@ class RuntimeTest(unittest.TestCase):
                 self.assertTrue(recorded_scopes.get(record_id), "created record must be persisted in a tenant table")
                 self.assertEqual(set(recorded_scopes[record_id]), {owner_auth["user"]["householdId"]})
 
+    def test_six_deterministic_queries_are_isolated_to_the_job_household(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import patch
+
+        from app import assistant, database
+
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        owner_id = owner_auth["user"]["id"]
+        owner_household = owner_auth["user"]["householdId"]
+        foreign_id = foreign_auth["user"]["id"]
+        foreign_household = foreign_auth["user"]["householdId"]
+
+        today = datetime.now(ZoneInfo(owner_auth["user"]["timezone"])).date()
+        day = today.isoformat()
+        tomorrow = (today + timedelta(days=1)).isoformat()
+        writes = (
+            ("/api/inventory", {"title": "Owner pantry sentinel", "location": "pantry",
+             "quantity": "2", "unit": "cans", "threshold": "0"}),
+            ("/api/maintenance", {"title": "Owner HVAC sentinel", "category": "hvac",
+             "dueOn": day, "frequency": "once"}),
+            ("/api/vehicles", {"make": "Subaru", "model": "Outback", "year": 2024,
+             "fuel": "gasoline", "nickname": "Owner vehicle sentinel", "odometer": 12000}),
+            ("/api/calendar", {"title": "Owner schedule sentinel", "start": day, "end": tomorrow,
+             "allDay": True, "timezone": owner_auth["user"]["timezone"]}),
+        )
+        created = {}
+        for path, payload in writes:
+            status, record = self.request(owner, path, {
+                **payload, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+            self.assertEqual(status, 201, path)
+            created[path] = record
+        status, service = self.request(owner, "/api/vehicles/services", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "vehicleId": created["/api/vehicles"]["id"], "serviceType": "Owner service sentinel",
+            "performedOn": day, "odometer": 12000, "costCents": 0,
+        })
+        self.assertEqual(status, 201)
+
+        engine = database.engine(self.database_path)
+        contexts = {
+            owner_id: {"id": owner_id, "household_id": owner_household, "role": "owner",
+                       "timezone": owner_auth["user"]["timezone"]},
+            foreign_id: {"id": foreign_id, "household_id": foreign_household, "role": "owner",
+                         "timezone": foreign_auth["user"]["timezone"]},
+        }
+        questions = (
+            ("What is in the pantry?", "inventory", "Owner pantry sentinel"),
+            ("Show home maintenance", "maintenance", "Owner HVAC sentinel"),
+            ("Show vehicle service history", "vehicles", "Owner service sentinel"),
+            ("What's on our schedule?", "schedule", "Owner schedule sentinel"),
+        )
+        for prompt, expected_topic, sentinel in questions:
+            answers = {}
+            with patch.dict(os.environ, {"AI_ENABLED": "true"}):
+                for user_id, context in contexts.items():
+                    status, queued, _ = assistant.write(engine, context, "six.enqueue", None, {
+                        "mutationId": str(uuid.uuid4()), "kind": "question", "text": prompt,
+                    })
+                    self.assertEqual(status, 202)
+                    self.assertTrue(assistant.run_once(engine), "the deterministic question should be processed")
+                    jobs = assistant.list_jobs(engine, context)["jobs"]
+                    result = next(job for job in jobs if job["id"] == queued["id"])
+                    self.assertEqual((result["state"], result["result"]["topic"]), ("result", expected_topic))
+                    answers[user_id] = json.dumps(result["result"], sort_keys=True)
+            self.assertIn(sentinel, answers[owner_id])
+            self.assertNotIn(sentinel, answers[foreign_id])
+
     def test_announcements_expire_and_acknowledge_per_member(self):
         owner, child = self.client(), self.client()
         auth = self.setup_owner(owner)
