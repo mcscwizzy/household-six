@@ -2401,13 +2401,19 @@ class RuntimeTest(unittest.TestCase):
         foreign_auth = self.setup_foreign_owner(foreign)
         foreign_household = foreign_auth["user"]["householdId"]
 
-        def write(path, values, method="POST"):
+        def write(path, values, method="POST", scope_field="householdId"):
             request_id = str(uuid.uuid4())
             spoofed = self.request(owner, path, {
-                **values, "householdId": foreign_household,
+                **values, scope_field: foreign_household,
                 "csrf": owner_auth["csrf"], "mutationId": request_id,
             }, method=method)
             if spoofed[0] == 422:
+                with sqlite3.connect(self.database_path) as connection:
+                    receipt = connection.execute(
+                        "SELECT 1 FROM mutation_receipts WHERE household_id=? AND mutation_id=?",
+                        (owner_auth["user"]["householdId"], request_id),
+                    ).fetchone()
+                self.assertIsNone(receipt, "a rejected tenant override must not leave a mutation receipt")
                 return self.request(owner, path, {
                     **values, "csrf": owner_auth["csrf"], "mutationId": request_id,
                 }, method=method)
@@ -2492,6 +2498,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201)
         checks.append(("/api/maintenance", schedule["id"]))
 
+        status, snake_maintenance = write("/api/maintenance", {
+            "title": "Scope snake maintenance", "category": "hvac", "dueOn": future_date,
+            "frequency": "once",
+        }, scope_field="household_id")
+        self.assertEqual(status, 201)
+        checks.append(("/api/maintenance", snake_maintenance["id"]))
+
         status, vehicle = write("/api/vehicles", {
             "make": "Toyota", "model": "Prius", "year": 2022, "fuel": "hybrid", "odometer": 28000,
         })
@@ -2516,6 +2529,13 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         checks.append(("/api/budget?month=2035-04", expense["id"]))
+
+        status, snake_expense = write("/api/budget/expenses", {
+            "date": future_date, "category": "Utilities", "description": "Scope snake expense",
+            "amount": "19.42",
+        }, scope_field="household_id")
+        self.assertEqual(status, 201)
+        checks.append(("/api/budget?month=2035-04", snake_expense["id"]))
 
         status, devotional = write("/api/devotional", {
             "title": "Scope devotional", "scriptureReference": "Psalm 23:1",
@@ -2552,6 +2572,13 @@ class RuntimeTest(unittest.TestCase):
         status, grocery_list = write("/api/shopping/lists", {"name": "Scope list"})
         self.assertEqual(status, 201)
         checks.append(("/api/shopping", grocery_list["id"]))
+
+        status, snake_list = write("/api/shopping/lists", {
+            "name": "Scope snake list",
+        }, scope_field="household_id")
+        self.assertEqual(status, 201)
+        checks.append(("/api/shopping", snake_list["id"]))
+
         status, grocery_item = write(f"/api/shopping/lists/{grocery_list['id']}/items", {
             "title": "Scope grocery", "quantity": "1 box", "category": "Pantry",
         })
@@ -2569,6 +2596,13 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201)
         checks.append((f"/api/calendar?from={future_date}&to={event_end}", event["id"]))
+
+        status, snake_event = write("/api/calendar", {
+            "title": "Scope snake event", "start": future_date, "end": event_end,
+            "allDay": True, "calendarId": calendar["id"],
+        }, scope_field="household_id")
+        self.assertEqual(status, 201)
+        checks.append((f"/api/calendar?from={future_date}&to={event_end}", snake_event["id"]))
 
         status, series = write("/api/calendar", {
             "title": "Scope series", "start": f"{future_date}T09:00", "end": f"{future_date}T10:00",
