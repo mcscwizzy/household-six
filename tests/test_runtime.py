@@ -103,7 +103,7 @@ class RuntimeTest(unittest.TestCase):
             return response.status
 
     def start_subscription_server(self, *, caldav_enabled=False, caldav_bidirectional_enabled=False,
-                                  google_enabled=False, microsoft_enabled=False):
+                                  google_enabled=False, microsoft_enabled=False, trusted_proxy_ips=""):
         directory = tempfile.TemporaryDirectory(prefix="household-six-ics-runtime-")
         self.addCleanup(directory.cleanup)
         with socket.socket() as probe:
@@ -115,7 +115,8 @@ class RuntimeTest(unittest.TestCase):
         process = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("inline_server.py"))],
             env={**os.environ, "BIND_ADDRESS": "127.0.0.1", "APP_PORT": str(port), "DATA_DIR": directory.name,
-                 "APP_URL": base, "HOUSEHOLD_TIMEZONE": "America/Chicago", "REMINDER_POLL_SECONDS": "1",
+                 "APP_URL": base, "TRUSTED_PROXY_IPS": trusted_proxy_ips,
+                 "HOUSEHOLD_TIMEZONE": "America/Chicago", "REMINDER_POLL_SECONDS": "1",
                  "CALENDAR_ICS_SUBSCRIPTIONS_ENABLED": "true",
                  "CALENDAR_CALDAV_ENABLED": "true" if caldav_enabled else "false",
                  "CALENDAR_CALDAV_BIDIRECTIONAL_ENABLED": "true" if caldav_bidirectional_enabled else "false",
@@ -179,6 +180,30 @@ class RuntimeTest(unittest.TestCase):
                 protected += 1
 
         self.assertGreater(protected, 50)
+
+    def test_auth_throttle_uses_forwarded_ip_only_for_explicitly_trusted_proxy(self):
+        from app import auth_limits
+
+        forwarded_address = "203.0.113.9"
+
+        def failed_login_and_buckets(trusted_proxy_ips):
+            self.start_subscription_server(trusted_proxy_ips=trusted_proxy_ips)
+            status, _ = self.request(
+                self.client(), "/api/login", {"username": "unknown-proxy-test", "password": "invalid"},
+                headers={"X-Forwarded-For": forwarded_address},
+            )
+            self.assertEqual(status, 401)
+            with sqlite3.connect(self.database_path) as connection:
+                return {row[0] for row in connection.execute(
+                    "SELECT bucket_hash FROM auth_rate_limits").fetchall()}
+
+        untrusted_buckets = failed_login_and_buckets("")
+        self.assertIn(auth_limits._bucket_hash("ip:127.0.0.1"), untrusted_buckets)
+        self.assertNotIn(auth_limits._bucket_hash(f"ip:{forwarded_address}"), untrusted_buckets)
+
+        trusted_buckets = failed_login_and_buckets("127.0.0.1/32")
+        self.assertIn(auth_limits._bucket_hash(f"ip:{forwarded_address}"), trusted_buckets)
+        self.assertNotIn(auth_limits._bucket_hash("ip:127.0.0.1"), trusted_buckets)
 
     def test_calendar_subscriptions_are_default_off_and_feature_enabled_routes_are_scoped(self):
         owner, child, display, foreign = (self.client() for _ in range(4))
