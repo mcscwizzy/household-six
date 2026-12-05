@@ -330,6 +330,50 @@ class CalendarEventRemindersTest(unittest.TestCase):
                 WHERE subscription_id='caldav-write' AND event_id=?""", (event["id"],)).scalar_one()
         self.assertEqual(mappings, 0)
 
+    def test_outbound_worker_skips_job_linked_to_another_household_event(self):
+        import importlib
+        from unittest.mock import patch
+
+        subscriptions = importlib.import_module("app.calendar_subscriptions")
+        self.enable_bidirectional_caldav()
+        with self.engine.connect() as connection:
+            foreign_calendar_id = connection.exec_driver_sql(
+                "SELECT id FROM calendars WHERE household_id='other' AND is_default=1").scalar_one()
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(days=6)
+        local_start, local_end = self.event_times(start)
+        _status, foreign_event, _receipt = self.calendar.write(
+            self.engine, self.actor("foreign"), "calendar.create", None,
+            self.mutation(117, title="Foreign household event secret", start=local_start, end=local_end,
+                          timezone="America/Chicago", calendarId=foreign_calendar_id))
+        moment = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=3)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DROP TRIGGER calendar_outbound_job_insert")
+            connection.exec_driver_sql("DROP TRIGGER calendar_outbound_job_update")
+            connection.exec_driver_sql("""INSERT INTO calendar_outbound_jobs
+                (id,subscription_id,household_id,event_id,external_uid,operation,resource_href,payload,
+                 next_attempt_at)
+                VALUES('corrupt-foreign-event','caldav-write','home',?,'foreign-event@example.test',
+                       'put','/dav/foreign-event.ics',?,?)""",
+                (foreign_event["id"],
+                 b"BEGIN:VCALENDAR\r\nSUMMARY:Foreign household event secret\r\nEND:VCALENDAR\r\n",
+                 moment.isoformat()))
+
+        writes = []
+
+        def writer(base, href, username, password, *, method, body, etag):
+            writes.append((base, href, username, password, method, bytes(body), etag))
+            return subscriptions.FeedResponse(201, b"", '"server-v1"', None)
+
+        with patch.object(subscriptions, "decrypt_caldav_credentials", return_value=("family", "app-password")):
+            result = subscriptions.process_outbound_due(self.engine, now=moment, writer=writer)
+
+        with self.engine.connect() as connection:
+            job = connection.exec_driver_sql("""SELECT household_id,event_id,status,attempt_count
+                FROM calendar_outbound_jobs WHERE id='corrupt-foreign-event'""").one()
+        self.assertEqual(result, [])
+        self.assertEqual(writes, [])
+        self.assertEqual(tuple(job), ("home", foreign_event["id"], "pending", 0))
+
     def test_bidirectional_caldav_worker_persists_success_etag_and_conflicts(self):
         import importlib
         from unittest.mock import patch

@@ -1885,8 +1885,11 @@ def process_outbound_due(database, *, now=None, max_jobs=2, writer=write_caldav_
             due = statement(connection, """SELECT j.*,s.source_url,s.credentials_ciphertext
                 FROM calendar_outbound_jobs j
                 JOIN calendar_subscriptions s ON s.id=j.subscription_id AND s.household_id=j.household_id
+                JOIN items i ON i.id=j.event_id AND i.household_id=j.household_id AND i.kind='event'
+                JOIN calendar_events e ON e.item_id=i.id AND e.household_id=i.household_id
                 WHERE j.status IN ('pending','retrying') AND j.next_attempt_at<=:now
                   AND s.source_type='caldav' AND s.sync_mode='bidirectional' AND s.archived_at IS NULL
+                  AND COALESCE(NULLIF(e.ics_uid,''),e.item_id || '@household-six.local')=j.external_uid
                 ORDER BY j.next_attempt_at,j.id LIMIT :limit""",
                 now=_iso(moment), limit=limit).mappings().all()
             claimed = []
