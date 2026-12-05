@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Cross-household Six, account and devotional target writes
+
+- Added live scope coverage for foreign Six proposal confirmation and account-administration target writes, and expanded the route inventory to 17 target-based operations. Foreign requests cannot confirm another household's edited proposal, change member access, reset a child's password, revoke its session or cancel its invitation. The live tests preserve the pending Six proposal and owner-held invitation; the child's original password and session remain valid. The local suite passed 503 tests (439 passed, 64 skipped); focused Six, account and devotional live tests passed. Push #536 and PR #537 passed all four CI jobs with 503 tests each (499 passed, 4 skipped), Compose persistence, dependency audits, CodeQL and Chromium/WebKit; browser artifacts contain 66 screenshots each. This adds targeted evidence only; the broad runtime query/object-isolation audit remains open.
+
 ### Devotional and prayer household-scope regression coverage
 
 - Added a route inventory for ten target-based devotional and prayer writes and a live two-household HTTP regression. Foreign edits, archives, answers, reminder changes, progress and notes are denied; owner records remain unchanged and denied writes create no mutation receipts. Local standard suite: 501 tests (437 passed, 64 skipped). Push #530 and PR #531 passed all four CI jobs with 501 tests each (497 passed, 4 skipped), Compose persistence, audits, CodeQL and Chromium/WebKit. Browser artifacts each contain 66 screenshots. This adds targeted scope evidence; the broader runtime query/object-isolation audit remains open.
