@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Devotional and prayer household-scope regression coverage
+
+- Added a route inventory for ten target-based devotional and prayer writes and a live two-household HTTP regression. Foreign edits, archives, answers, reminder changes, progress and notes are denied; owner records remain unchanged and denied writes create no mutation receipts. Local standard suite: 501 tests (437 passed, 64 skipped). Push #530 and PR #531 passed all four CI jobs with 501 tests each (497 passed, 4 skipped), Compose persistence, audits, CodeQL and Chromium/WebKit. Browser artifacts each contain 66 screenshots. This adds targeted scope evidence; the broader runtime query/object-isolation audit remains open.
+
 ### Cross-household POST search coverage
 
 - Added an explicit route-to-regression inventory for the archived-budget, document and photo POST search handlers. A live HTTP regression verifies that a household photo search cannot return another household's records. This adds coverage only; the broader runtime query/object-isolation audit remains open. Push #526 and PR #527 passed all four CI jobs with 499 tests (495 passed, 4 skipped), Compose persistence, audits, CodeQL and Chromium/WebKit, with 66 screenshots per browser artifact.
