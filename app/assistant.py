@@ -385,7 +385,10 @@ def prepare(kind, parsed, user):
     if kind == "calendar":
         events = []
         for event in data["events"]:
-            day = interpret_day(event["date"], user)
+            date_value = event["date"].strip() if isinstance(event["date"], str) else ""
+            if not date_value:
+                raise DomainError(422, "What exact date should I use for this event?")
+            day = interpret_day(date_value, user)
             start_time, end_time = event["start_time"], event["end_time"]
             if not start_time and not end_time:
                 events.append({"title": event["title"], "allDay": True, "start": day,
@@ -554,7 +557,11 @@ def deterministic_calendar(text, user, source_text=None):
             match = pattern.match(body, cursor)
             if not match:
                 return clarification("I couldn't separate every event safely. Please list each event with its exact date.")
-            events.append(event(match.group("title"), match.group("date"),
+            try:
+                day = source_day(match.group("date"))
+            except (DomainError, ValueError):
+                return clarification("I found an invalid date. Please check the exact event date.")
+            events.append(event(match.group("title"), day,
                                 match.group("start") or "", match.group("end") or ""))
             cursor = match.end()
             if cursor == len(body):
@@ -614,18 +621,28 @@ def deterministic_calendar(text, user, source_text=None):
     if (re.search(r"\b(?:not chosen|undecided|no date|date yet|haven't picked)\b", text, re.IGNORECASE)
             or re.search(r"\bnext\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week)\b", text, re.IGNORECASE)):
         return clarification("What exact date should I use for this event?")
+    for explicit_date in re.findall(rf"\b{source_date_pattern}\b", text, re.IGNORECASE):
+        try:
+            source_day(explicit_date)
+        except (DomainError, ValueError):
+            return clarification("I found an invalid date. Please check the exact event date.")
     patterns = (
-        r"put\s+(?P<title>.+?)\s+on the calendar as an all-day event on\s+(?P<date>\d{4}-\d{2}-\d{2})\.?",
-        r"create an all-day event named\s+(?P<title>.+?)\s+for\s+(?P<date>\d{4}-\d{2}-\d{2})\.?",
-        r"schedule the\s+(?P<title>.+?)\s+on\s+(?P<date>\d{4}-\d{2}-\d{2})\s+from\s+(?P<start>\d{2}:\d{2})\s+to\s+(?P<end>\d{2}:\d{2})\.?",
+        rf"put\s+(?P<title>.+?)\s+on the calendar as an all-day event on\s+(?P<date>{source_date_pattern})\.?",
+        rf"create an all-day event named\s+(?P<title>.+?)\s+for\s+(?P<date>{source_date_pattern})\.?",
+        rf"schedule the\s+(?P<title>.+?)\s+on\s+(?P<date>{source_date_pattern})\s+from\s+(?P<start>\d{{2}}:\d{{2}})\s+to\s+(?P<end>\d{{2}}:\d{{2}})\.?",
     )
     match = next((found for pattern in patterns if (found := re.fullmatch(pattern, text.strip(), re.IGNORECASE))), None)
     if not match:
         return None
     title = clean(match.group("title").strip(), 120, required=True)
     start_time, end_time = match.groupdict().get("start"), match.groupdict().get("end")
-    parsed = CalendarEventsOutput(events=[event(title, match.group("date"), start_time or "", end_time or "")])
-    return {"state": "proposal", "result": prepare("calendar", parsed, user), "processingMode": "deterministic"}
+    try:
+        day = source_day(match.group("date"))
+        parsed = CalendarEventsOutput(events=[event(title, day, start_time or "", end_time or "")])
+        plan = prepare("calendar", parsed, user)
+    except (DomainError, ValueError):
+        return clarification("I found an invalid date or time. Please check the event details.")
+    return {"state": "proposal", "result": plan, "processingMode": "deterministic"}
 
 
 def deterministic_chore(text, user):
@@ -1366,10 +1383,11 @@ def run_once(database, client=None):
                 plan = prepare(kind, schema.model_validate_json(raw), context)
                 state, result = "result", question_answer(database, context, plan["data"]["topic"], payload["text"])
             else:
+                parsed = schema.model_validate_json(raw)
                 try:
-                    plan = prepare(kind, schema.model_validate_json(raw), context)
+                    plan = prepare(kind, parsed, context)
                 except DomainError as error:
-                    if kind not in {"inventory", "maintenance"}:
+                    if kind not in {"inventory", "maintenance", "calendar", "chore"}:
                         raise
                     state, result = "clarification", {"message": error.public_message}
                 else:

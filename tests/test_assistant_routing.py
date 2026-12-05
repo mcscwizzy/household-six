@@ -183,6 +183,44 @@ class AssistantDeterministicRoutingTest(unittest.TestCase):
             with engine.connect() as connection:
                 self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM recipes").scalar_one(), 0)
 
+    def test_model_calendar_date_validation_returns_clarification_without_proposal(self):
+        for date_value, expected_message in (("", "date"), ("2027-02-31", "date")):
+            with self.subTest(date=date_value), tempfile.TemporaryDirectory() as directory:
+                class CalendarModel:
+                    def generate(self, *_args, **_kwargs):
+                        return json.dumps({"events": [{"title": "annual meeting", "date": date_value,
+                            "start_time": "09:00", "end_time": "10:00"}]})
+
+                path = Path(directory, "household.sqlite3")
+                database.migrate(path)
+                engine = database.engine(path)
+                with engine.begin() as connection:
+                    statement(connection, "INSERT INTO households(id,name) VALUES('home','Home')")
+                    statement(connection, """INSERT INTO users(id,household_id,username,password_hash,display_name,role)
+                        VALUES('owner','home','owner','unused','Owner','owner')""")
+                    statement(connection, """INSERT INTO assistant_jobs(id,household_id,actor_id,kind,state,payload,expires_at)
+                        VALUES('calendar-job','home','owner','calendar','queued',:payload,datetime('now','+1 day'))""",
+                        payload=json.dumps({"text": "Schedule the annual meeting at 9 AM.", "image": None}))
+
+                self.assertTrue(assistant.run_once(engine, CalendarModel()))
+                job = assistant.list_jobs(engine, {**USER, "id": "owner", "household_id": "home"})["jobs"][0]
+                self.assertEqual(job["state"], "clarification")
+                self.assertIn(expected_message, job["result"]["message"].casefold())
+                with engine.connect() as connection:
+                    self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM items WHERE kind='event'").scalar_one(), 0)
+
+    def test_explicit_month_name_calendar_date_is_parsed_and_invalid_date_clarifies(self):
+        valid = assistant.deterministic_interpret(
+            "calendar", "Schedule the annual meeting on February 28, 2027 from 09:00 to 10:00.", USER)
+        self.assertEqual(valid["state"], "proposal")
+        self.assertEqual(valid["processingMode"], "deterministic")
+        self.assertEqual(valid["result"]["data"]["events"][0]["start"], "2027-02-28T09:00")
+
+        invalid = assistant.deterministic_interpret(
+            "calendar", "Schedule the annual meeting on February 31, 2027 from 09:00 to 10:00.", USER)
+        self.assertEqual(invalid["state"], "clarification")
+        self.assertIn("invalid date", invalid["result"]["message"].casefold())
+
     def test_explicit_calendar_date_and_time_are_parsed_exactly(self):
         routed = assistant.deterministic_interpret(
             "calendar", "Schedule the dentist appointment on 2027-02-11 from 15:30 to 16:15.", USER)
