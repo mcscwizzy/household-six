@@ -1097,6 +1097,24 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 404)
         status, edited = self.request(owner, path, {**payload, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4())})
         self.assertEqual((status, edited["state"], edited["version"]), (200, "proposal", 2))
+        foreign_decision_id = str(uuid.uuid4())
+        status, _ = self.request(other, f"/api/six/{job_id}/decision", {
+            "csrf": other_auth["csrf"], "mutationId": foreign_decision_id,
+            "expectedVersion": edited["version"], "confirm": True,
+        })
+        self.assertEqual(status, 404)
+        with sqlite3.connect(self.database_path) as connection:
+            unchanged = connection.execute(
+                "SELECT state,version,result FROM assistant_jobs WHERE id=? AND household_id=?",
+                (job_id, household_id),
+            ).fetchone()
+            foreign_receipt = connection.execute(
+                "SELECT COUNT(*) FROM mutation_receipts WHERE household_id=? AND mutation_id=?",
+                (other_auth["user"]["householdId"], foreign_decision_id),
+            ).fetchone()[0]
+        self.assertEqual(unchanged[:2], ("proposal", 2))
+        self.assertIn("Updated concert", unchanged[2])
+        self.assertEqual(foreign_receipt, 0)
         status, _ = self.request(owner, f"/api/six/{job_id}/decision", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 1, "confirm": True,
         })

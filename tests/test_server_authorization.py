@@ -80,6 +80,8 @@ DIRECT_POST_READ_SCOPE_TESTS = {
 
 
 DIRECT_TARGET_WRITE_SCOPE_TESTS = {
+    "six.decision": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
+    "six.proposal.update": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),
     "devotional.update": ("test_cross_household_devotional_mutations_are_hidden",),
     "devotional.archive": ("test_cross_household_devotional_mutations_are_hidden",),
     "devotional.plan.update": ("test_cross_household_devotional_mutations_are_hidden",),
@@ -291,7 +293,9 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
             and route.endpoint is server.devotional_write
             and route.name not in {"devotional.create", "devotional.plan.create", "prayer.create"}
         }
-        self.assertEqual(target_write_names, set(DIRECT_TARGET_WRITE_SCOPE_TESTS))
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name.startswith(("devotional.", "prayer."))
+        })
 
         runtime_test_path = Path(__file__).with_name("test_runtime.py")
         runtime_tree = ast.parse(runtime_test_path.read_text(encoding="utf-8"))
@@ -307,6 +311,17 @@ class DomainWriteAuthorizationTest(unittest.TestCase):
         }
         self.assertTrue(all(DIRECT_TARGET_WRITE_SCOPE_TESTS.values()))
         self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_targeted_six_write_has_runtime_household_scope_coverage(self):
+        target_write_names = {
+            route.name
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/six/")
+            and route.endpoint is server.six_write
+        }
+        self.assertEqual(target_write_names, {
+            name for name in DIRECT_TARGET_WRITE_SCOPE_TESTS if name.startswith("six.")
+        })
 
     def test_every_shared_domain_write_route_has_a_permission_mapping(self):
         shared_writers = {
