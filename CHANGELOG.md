@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Bounded raster decoding for private files
+
+- Added hash-locked Pillow 13.0.0 validation for PNG/JPEG/WebP document and photo originals. Uploads must fully decode within 10,000-pixel edge, 20-megapixel aggregate and 100-frame limits; malformed rasters receive a generic 422 response. PDF checks remain signature-based.
+- Replaced invalid header-only image fixtures with actual encoded images. Focused document/photo tests passed 26/26, including edge and animated-frame limit cases; two live upload/access HTTP regressions passed. The full local Python suite passed 483 tests (422 passed, 61 skipped); all 12 JavaScript view checks, `compileall`, `git diff --check`, Chromium and WebKit passed, with 64 populated screenshots. A disposable Compose build reached healthy status and verified synthetic records and uploaded files after restart; disposable resources were removed. CI has not yet run on this continuation.
+- This validation does not add antivirus scanning, PDF structural parsing, file sanitization or thumbnail processing. Physical NAS compatibility and device acceptance remain unverified.
+
 ### Six query household isolation
 
 - Added a live regression that processes deterministic inventory, maintenance, vehicle-history and schedule questions through durable Six jobs and verifies that foreign household answers do not contain another household's records.
