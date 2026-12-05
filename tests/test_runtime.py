@@ -2347,11 +2347,26 @@ class RuntimeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201)
 
+        maintenance_fields = {
+            "title": "Nested scope maintenance", "assetTitle": "Nested scope asset",
+            "category": "hvac", "dueOn": future_date, "frequency": "once",
+        }
+        status, maintenance = self.request(owner, "/api/maintenance", {
+            **maintenance_fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "householdId": foreign_household, "household_id": foreign_household,
+        })
+        if status == 422:
+            status, maintenance = self.request(owner, "/api/maintenance", {
+                **maintenance_fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+        self.assertEqual(status, 201)
+
         nested_records = (
             ("recipe_ingredients", "recipe_id", recipe["id"], 1),
             ("recipe_tags", "recipe_id", recipe["id"], 1),
             ("chore_checklist_steps", "chore_id", chore["id"], 2),
             ("reading_plan_days", "plan_id", plan["id"], 2),
+            ("maintenance_assets", "id", maintenance["assetId"], 1),
         )
         with sqlite3.connect(self.database_path) as connection:
             for table, owner_column, parent_id, expected_count in nested_records:
