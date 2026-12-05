@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### CI archive restore acceptance
+
+- Added a Compose integration workflow that archives its populated synthetic household and restores the archive into a separate disposable project and named volume, then authenticates with the original owner session to verify restored household data and private media. No existing user data or physical NAS is involved.
+- Push #556 and PR #557 passed all four jobs on workflow/test head `18633c773e82ac4228f2c3266f11de30dd6ccfcd`; each live-enabled Python suite ran 505 tests (501 passed, 4 skipped). Compose restore, dependency audits, CodeQL and Chromium/WebKit passed; each browser artifact contains 66 screenshots.
+- This does not replace physical Synology recovery or household device acceptance.
+
 ### OAuth state hashing regression guard
 
 - Added a fixed test vector for the domain-separated HMAC-SHA-256 OAuth state lookup. The existing RFC 7636 PKCE vector pins the protocol-required S256 transform. A mutation that replaced the keyed state digest with unkeyed SHA-256 made the new test fail. No application code or schema changed.
