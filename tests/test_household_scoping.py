@@ -190,10 +190,294 @@ def has_household_predicate(sql):
     return required_in_every_path(expression)
 
 
+def _top_level_table_aliases(sql):
+    """Resolve simple top-level FROM/JOIN/UPDATE aliases for the static guard."""
+    masked = _mask_sql_literals(sql)
+    aliases = {}
+    unsupported = False
+    reserved = {
+        "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL",
+        "ON", "SET", "GROUP", "ORDER", "LIMIT", "OFFSET", "UNION", "EXCEPT",
+        "INTERSECT", "RETURNING", "INDEXED", "NOT",
+    }
+    depth = 0
+    index = 0
+    while index < len(masked):
+        char = masked[index]
+        if char == "(":
+            depth += 1
+            index += 1
+            continue
+        if char == ")":
+            depth = max(0, depth - 1)
+            index += 1
+            continue
+        if depth:
+            index += 1
+            continue
+        word_match = re.match(r"[A-Za-z_]\w*", masked[index:])
+        if not word_match:
+            index += 1
+            continue
+        word = word_match.group(0)
+        word_end = index + len(word)
+        if word.upper() not in {"FROM", "JOIN", "UPDATE"}:
+            index = word_end
+            continue
+        table_match = re.match(r"\s+[\"`]?([A-Za-z_]\w*)[\"`]?", masked[word_end:])
+        if not table_match:
+            unsupported = True
+            index = word_end
+            continue
+        table = table_match.group(1)
+        base_end = word_end + table_match.end()
+        alias = table
+        consumed_end = base_end
+        alias_match = re.match(r"\s+(?:AS\s+)?([A-Za-z_]\w*)", masked[base_end:], re.IGNORECASE)
+        if alias_match and alias_match.group(1).upper() not in reserved:
+            alias = alias_match.group(1)
+            consumed_end += alias_match.end()
+        aliases[alias.lower()] = table.lower()
+        index = consumed_end
+    return aliases, unsupported
+
+
+def _top_level_predicate_expressions(sql):
+    """Return simple top-level ON and WHERE clauses, excluding nested queries."""
+    masked = _mask_sql_literals(sql)
+    tokens = []
+    depth = 0
+    for match in re.finditer(r"\(|\)|[A-Za-z_]+", masked):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            tokens.append((match.start(), match.end(), token.upper()))
+
+    starts = [(start, end, word) for start, end, word in tokens if word in {"ON", "WHERE"}]
+    clauses = []
+    stop_words = {"JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL",
+                  "WHERE", "GROUP", "ORDER", "LIMIT", "OFFSET", "UNION", "EXCEPT",
+                  "INTERSECT", "RETURNING", "SET"}
+    for start, end, word in starts:
+        stop = next((token_start for token_start, _token_end, token in tokens
+                     if token_start > end and token in stop_words), len(masked))
+        clauses.append(masked[end:stop].strip())
+    return clauses
+
+
+def _guaranteed_predicates(expression):
+    """Return atomic predicates required on every boolean path in an expression."""
+    expression = _strip_outer_parentheses(expression)
+    disjunction = _top_level_boolean_parts(expression, "OR")
+    if disjunction:
+        branches = [_guaranteed_predicates(part) for part in disjunction]
+        return set.intersection(*branches) if branches else set()
+    conjunction = _top_level_boolean_parts(expression, "AND")
+    if conjunction:
+        return set().union(*(_guaranteed_predicates(part) for part in conjunction))
+    return {expression.strip()} if expression.strip() else set()
+
+
+def _name_positional_parameters(sql):
+    """Give each positional placeholder a distinct name for scope comparison."""
+    masked = _mask_sql_literals(sql)
+    placeholders = list(re.finditer(r"\?\d*", masked))
+    result = sql
+    for index, match in reversed(list(enumerate(placeholders, start=1))):
+        result = result[:match.start()] + f":__pos_{index}" + result[match.end():]
+    return result
+
+
+def tenant_join_scope_gaps(sql, tenant_tables):
+    """Find simple top-level tenant aliases not tied to the query's household."""
+    sql = _name_positional_parameters(sql)
+    aliases, unsupported = _top_level_table_aliases(sql)
+    if unsupported:
+        return {"<unresolved>"}
+    tenant_aliases = {alias for alias, table in aliases.items() if table in tenant_tables}
+    if len(tenant_aliases) < 2:
+        return set()
+
+    graph = {alias: set() for alias in aliases}
+    bound_parameters = {}
+    root = _top_level_query_source(sql)
+    default_alias = (root[1] if root and root[1] and root[1].upper() not in {
+        "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "ON", "SET"
+    } else root[0] if root else None)
+    if not default_alias or default_alias.lower() not in graph:
+        return {"<unresolved>"}
+    alias_pattern = r"[A-Za-z_]\w*"
+    for clause in _top_level_predicate_expressions(sql):
+        for predicate in _guaranteed_predicates(clause):
+            match = re.fullmatch(
+                rf"\s*(?:(?P<alias>{alias_pattern})\s*\.\s*)?household_id\s*=\s*(?P<parameter>:[A-Za-z_]\w*)\s*",
+                predicate, re.IGNORECASE,
+            )
+            if match:
+                alias = match.group("alias") or default_alias
+                if alias and alias.lower() in graph:
+                    bound_parameters.setdefault(alias.lower(), set()).add(match.group("parameter").lower())
+                continue
+            match = re.fullmatch(
+                rf"\s*(?P<left>{alias_pattern})\s*\.\s*household_id\s*=\s*"
+                rf"(?P<right>{alias_pattern})\s*\.\s*(?P<right_column>household_id|id)\s*|"
+                rf"\s*(?P<right2>{alias_pattern})\s*\.\s*(?P<right_column2>household_id|id)\s*=\s*"
+                rf"(?P<left2>{alias_pattern})\s*\.\s*household_id\s*",
+                predicate, re.IGNORECASE,
+            )
+            if match:
+                left = (match.group("left") or match.group("left2")).lower()
+                right = (match.group("right") or match.group("right2")).lower()
+                right_column = (match.group("right_column") or match.group("right_column2")).lower()
+                if (left in graph and right in graph and
+                        ((right_column == "household_id" and left in tenant_aliases
+                          and right in tenant_aliases) or
+                         (right_column == "id" and aliases[right] == "households"
+                          and left in tenant_aliases))):
+                    graph[left].add(right)
+                    graph[right].add(left)
+
+    by_parameter = {}
+    for alias, parameters in bound_parameters.items():
+        for parameter in parameters:
+            by_parameter.setdefault(parameter, set()).add(alias)
+    for scoped_aliases in by_parameter.values():
+        for alias in scoped_aliases:
+            graph[alias].update(scoped_aliases - {alias})
+
+    connected = {default_alias.lower()}
+    pending = [default_alias.lower()]
+    while pending:
+        current = pending.pop()
+        for neighbor in graph[current] - connected:
+            connected.add(neighbor)
+            pending.append(neighbor)
+    return tenant_aliases - connected
+
+
+def _resolved_query_segments(sql):
+    """Split dictionary-resolved SQL alternatives concatenated by the AST reader."""
+    masked = _mask_sql_literals(sql)
+    selects = []
+    depth = 0
+    for match in re.finditer(r"\(|\)|\bSELECT\b", masked, re.IGNORECASE):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            selects.append(match.start())
+    if len(selects) < 2:
+        return [sql]
+    boundaries = [selects[0]]
+    for position in selects[1:]:
+        before = masked[boundaries[-1]:position]
+        if not re.search(r"\bUNION\s+(?:ALL\s+)?$", before, re.IGNORECASE):
+            boundaries.append(position)
+    if len(boundaries) == 1:
+        return [sql]
+    return [sql[start:end].strip() for start, end in zip(boundaries, boundaries[1:] + [len(sql)])]
+
+
+def _select_query_block_records(sql):
+    """Extract SELECT blocks and nesting depth without executing SQL."""
+    masked = _mask_sql_literals(sql)
+    selects = []
+    closes = []
+    depth = 0
+    for match in re.finditer(r"\(|\)|\bSELECT\b|;", masked, re.IGNORECASE):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            closes.append((match.start(), depth))
+            depth = max(0, depth - 1)
+        elif token.upper() == "SELECT":
+            selects.append((match.start(), depth))
+        elif token == ";":
+            closes.append((match.start(), depth))
+
+    blocks = []
+    for index, (start, select_depth) in enumerate(selects):
+        end = len(sql)
+        for close_position, close_depth in closes:
+            if close_position > start and close_depth == select_depth:
+                end = min(end, close_position)
+                break
+        for next_start, next_depth in selects[index + 1:]:
+            if next_start > start and next_depth == select_depth:
+                end = min(end, next_start)
+                break
+        block = sql[start:end].strip()
+        if block:
+            blocks.append((block, select_depth))
+    return blocks
+
+
+def _select_query_blocks(sql):
+    return [block for block, _depth in _select_query_block_records(sql)]
+
+
+def unscoped_tenant_query_blocks(sql, tenant_tables):
+    """Return query blocks with tenant tables but no direct household predicate."""
+    unscoped = []
+    records = _select_query_block_records(sql)
+    if re.match(r"\s*WITH\b", sql, re.IGNORECASE):
+        candidates = [block for block, depth in records if depth <= 1]
+    else:
+        candidates = [block for block, depth in records if depth == 0]
+    candidates = candidates or [sql]
+    table_reference = re.compile(r"\b(?:FROM|JOIN|UPDATE)\s+[\"`]?([A-Za-z_]\w*)", re.IGNORECASE)
+    for block in candidates:
+        referenced = {match.group(1).lower() for match in table_reference.finditer(block)}
+        if referenced & tenant_tables and not has_household_predicate(block):
+            unscoped.append(" ".join(block.split()))
+    return unscoped
+
+
+def literal_unscoped_tenant_join_queries():
+    """Inventory literal tenant joins not tied to the root household alias."""
+    tenant_tables = household_tables()
+    gaps = set()
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        constants = module_sql_constants(tree, source)
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        scope_nodes_cache = {}
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            function = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
+            if function in {"row", "statement"} and len(call.args) >= 2:
+                query_node = call.args[1]
+            elif function in {"execute", "exec_driver_sql"} and call.args:
+                query_node = call.args[0]
+            else:
+                continue
+            sql = sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache)
+            for segment in _resolved_query_segments(sql):
+                if not re.match(r"\s*(?:SELECT|UPDATE|DELETE|WITH)\b", segment, re.IGNORECASE):
+                    continue
+                for block in _select_query_blocks(segment) or [segment]:
+                    aliases, unsupported = _top_level_table_aliases(block)
+                    tenant_aliases = {alias for alias, table in aliases.items() if table in tenant_tables}
+                    if len(tenant_aliases) < 2:
+                        continue
+                    unscoped = tenant_join_scope_gaps(block, tenant_tables)
+                    if unscoped:
+                        gaps.add((str(source.relative_to(ROOT)), call.lineno,
+                                  tuple(sorted(unscoped)), " ".join(block.split())))
+    return gaps
+
+
 def literal_unscoped_tenant_queries():
     tenant_tables = household_tables()
-
-    table_reference = re.compile(r"\b(?:FROM|JOIN|UPDATE)\s+[\"`]?([A-Za-z_]\w*)", re.IGNORECASE)
     unscoped = set()
     for source in sorted((ROOT / "app").rglob("*.py")):
         if "db_migrations" in source.parts:
@@ -213,12 +497,14 @@ def literal_unscoped_tenant_queries():
             else:
                 continue
             sql = sql_for_call(tree, call, query_node, constants, parents, scope_nodes_cache)
-            if not re.match(r"\s*(?:SELECT|UPDATE|DELETE)\b", sql, re.IGNORECASE):
+            if not re.match(r"\s*(?:SELECT|UPDATE|DELETE|WITH)\b", sql, re.IGNORECASE):
                 continue
-            referenced_tables = {match.group(1).lower() for match in table_reference.finditer(sql)}
-            if referenced_tables & tenant_tables and not has_household_predicate(sql):
-                normalized = " ".join(sql.split())
+            normalized = " ".join(sql.split())
+            if (str(source.relative_to(ROOT)), normalized) in REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER:
                 unscoped.add((str(source.relative_to(ROOT)), normalized))
+                continue
+            for block in unscoped_tenant_query_blocks(sql, tenant_tables):
+                unscoped.add((str(source.relative_to(ROOT)), block))
     return unscoped
 
 
@@ -1071,6 +1357,9 @@ class HouseholdScopingTest(unittest.TestCase):
         actual = literal_unscoped_tenant_queries()
         self.assertEqual(actual, REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER)
 
+    def test_literal_tenant_joins_remain_bound_to_the_root_household(self):
+        self.assertEqual(literal_unscoped_tenant_join_queries(), set())
+
     def test_tenant_table_inserts_include_the_household_column(self):
         observed, missing = literal_tenant_inserts_missing_household_column()
         self.assertGreater(observed, 0)
@@ -1102,6 +1391,79 @@ class HouseholdScopingTest(unittest.TestCase):
             "SELECT c.id FROM chores c JOIN users u "
             "ON u.id=c.created_by AND u.household_id=:household WHERE c.id=:id"
         ))
+
+    def test_query_scope_inventory_checks_ctes_and_nested_selects(self):
+        tenant_tables = {"items", "budget_expenses", "document_links"}
+        cte_sql = ("WITH scoped AS (SELECT category FROM budget_expenses "
+                   "WHERE household_id=:household) SELECT category FROM scoped")
+        blocks = _select_query_blocks(cte_sql)
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual(unscoped_tenant_query_blocks(cte_sql, tenant_tables), [])
+        unsafe_cte = ("WITH unscoped AS (SELECT category FROM budget_expenses "
+                      "WHERE id=:expense) SELECT category FROM unscoped")
+        self.assertEqual(len(unscoped_tenant_query_blocks(unsafe_cte, tenant_tables)), 1)
+        nested_sql = ("SELECT i.id FROM items i WHERE i.household_id=:household "
+                      "AND EXISTS (SELECT 1 FROM budget_expenses e JOIN document_links d "
+                      "ON d.document_id=e.id WHERE e.id=i.id)")
+        self.assertEqual(len(_select_query_blocks(nested_sql)), 2)
+        self.assertEqual(unscoped_tenant_query_blocks(nested_sql, tenant_tables), [])
+        nested_block = next(block for block, depth in _select_query_block_records(nested_sql) if depth == 1)
+        self.assertEqual(tenant_join_scope_gaps(nested_block, tenant_tables), {"d"})
+
+    def test_joined_tenant_aliases_must_share_the_scoped_household(self):
+        detector = globals().get("tenant_join_scope_gaps")
+        self.assertIsNotNone(detector, "tenant join scope detector is missing")
+        tenant_tables = {"items", "budget_expenses", "document_links"}
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN budget_expenses e ON e.id=i.id "
+            "WHERE i.household_id=:household", tenant_tables),
+            {"e"})
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN document_links l "
+            "ON l.document_id=i.id AND l.household_id=i.household_id "
+            "WHERE i.household_id=:household", tenant_tables), set())
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN document_links l "
+            "ON l.document_id=i.id WHERE i.household_id=:household "
+            "AND l.household_id=:household", tenant_tables), set())
+        self.assertEqual(detector(
+            "SELECT items.id FROM items JOIN document_links "
+            "ON document_links.document_id=items.id "
+            "WHERE items.household_id=:household "
+            "AND document_links.household_id=items.household_id",
+            tenant_tables), set())
+        self.assertEqual(detector(
+            "SELECT e.id FROM budget_expenses e JOIN households h "
+            "ON h.id=e.household_id JOIN users u ON u.household_id=e.household_id "
+            "WHERE e.active=1", tenant_tables), set())
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN document_links l "
+            "ON l.document_id=i.id WHERE i.household_id=:household "
+            "AND l.household_id=:different_household", tenant_tables), {"l"})
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN document_links l "
+            "ON l.document_id=i.id WHERE i.household_id=? "
+            "AND l.household_id=?", tenant_tables), {"l"})
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN document_links l "
+            "ON l.household_id=categories.id WHERE i.household_id=:household",
+            {"items", "document_links"}), {"l"})
+
+    def test_joined_tenant_alias_scope_cannot_be_bypassed_with_or(self):
+        detector = globals().get("tenant_join_scope_gaps")
+        self.assertIsNotNone(detector, "tenant join scope detector is missing")
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN budget_expenses e ON e.id=i.id "
+            "WHERE i.household_id=:household AND "
+            "(e.household_id=:household OR e.id=:expense)",
+            {"items", "budget_expenses"}), {"e"})
+
+    def test_join_scope_detector_ignores_non_tenant_joined_tables(self):
+        detector = globals().get("tenant_join_scope_gaps")
+        self.assertIsNotNone(detector, "tenant join scope detector is missing")
+        self.assertEqual(detector(
+            "SELECT i.id FROM items i JOIN categories c ON c.id=i.id "
+            "WHERE i.household_id=:household", {"items"}), set())
 
     def test_insert_column_detector_requires_household_id(self):
         self.assertTrue(insert_has_household_column(
