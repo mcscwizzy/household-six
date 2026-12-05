@@ -894,8 +894,22 @@ def recipe_from_labeled_text(text):
 def deterministic_recipe(text):
     source = text.strip()
     imported = None
+    if re.match(r"^[a-z][a-z0-9+.-]*://", source, re.IGNORECASE):
+        from app import recipe_import
+        from app.calendar_subscriptions import FeedFetchError
+
+        try:
+            scripts = recipe_import.fetch_recipe_jsonld(source)
+        except FeedFetchError:
+            return clarification("I couldn't import a recipe from that page. Try a public HTTPS recipe page or paste the recipe text.")
+        for script in scripts:
+            imported = recipe_from_jsonld(script)
+            if imported is not None:
+                break
+        if imported is None:
+            return clarification("I couldn't find a complete recipe on that page. Try another public HTTPS recipe page or paste the recipe text.")
     if source.startswith(("{", "[")) and len(source) <= 20_000:
-        imported = recipe_from_jsonld(source)
+        imported = imported or recipe_from_jsonld(source)
     if imported is None:
         match = re.fullmatch(
             r"import this recipe:\s*(?P<title>[^.]+)\.\s*serves\s+(?P<servings>\d+)\.\s*"

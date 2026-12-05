@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from app import assistant, calendar_service, database, inventory, meals, property_care
+from app import assistant, calendar_service, calendar_subscriptions, database, inventory, meals, property_care
 from app.mutations import DomainError, statement
 
 
@@ -248,9 +248,125 @@ Instructions
         self.assertEqual(data["ingredients"][2]["quantity"], "0.3333")
         self.assertNotIn("image", data)
 
+    def test_recipe_page_parser_collects_only_jsonld_script_bodies(self):
+        from app import recipe_import
+
+        html = (b'<html><script>window.recipe = "not JSON-LD"</script>'
+                b'<script type="application/json">{"name":"not a recipe"}</script>'
+                b'<script type="application/ld+json">{"@type":"Recipe","name":"Dinner"}</script></html>')
+
+        scripts = recipe_import.jsonld_scripts_from_html(html)
+
+        self.assertEqual(scripts, ['{"@type":"Recipe","name":"Dinner"}'])
+
+    def test_recipe_page_parser_skips_malformed_and_oversized_jsonld_scripts(self):
+        from app import recipe_import
+
+        html = (b'<script type="application/ld+json">{bad json}</script>'
+                b'<script type="application/ld+json">' + b' ' * 20_001 + b'</script>')
+
+        self.assertEqual(recipe_import.jsonld_scripts_from_html(html), [])
+
+    def test_recipe_page_parser_caps_jsonld_script_count(self):
+        from app import recipe_import
+
+        script = b'<script type="application/ld+json">{"@type":"Recipe"}</script>'
+        html = script * 21
+
+        self.assertEqual(len(recipe_import.jsonld_scripts_from_html(html)), 20)
+
+    def test_recipe_url_job_stays_editable_and_unsaved_until_confirmation(self):
+        html = (b'<script type="application/ld+json">'
+                b'{"@type":"Recipe","name":"Skillet beans","recipeYield":"3",'
+                b'"recipeIngredient":["1 cup beans"],"recipeInstructions":["Warm the beans."]}'
+                b'</script>')
+        url = "https://recipes.example/skillet-beans"
+        job_id = str(uuid.uuid4())
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("recipe URL imports must stay deterministic")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=html):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+        proposed = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"]
+                        if job["id"] == job_id)
+        self.assertEqual((proposed["state"], proposed["result"]["processingMode"]), ("proposal", "deterministic"))
+        self.assertEqual(proposed["result"]["data"]["title"], "Skillet beans")
+        self.assertNotIn(url, json.dumps(proposed["result"]))
+        self.assertNotIn("application/ld+json", json.dumps(proposed["result"]))
+
+        edited = {"kind": "recipe", "data": {**proposed["result"]["data"], "title": "Family skillet beans"}}
+        _, pending, _ = assistant.write(
+            self.engine, self.owner, "six.proposal.update", job_id,
+            self.mutation(expectedVersion=proposed["version"], proposal=edited),
+        )
+        self.assertEqual(pending["state"], "proposal")
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+        _, applied, _ = assistant.write(
+            self.engine, self.owner, "six.decision", job_id,
+            self.mutation(expectedVersion=pending["version"], confirm=True),
+        )
+        self.assertEqual(applied["state"], "applied")
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"][0]["title"], "Family skillet beans")
+
+    def test_unreadable_recipe_url_clarifies_without_model_fallback(self):
+        url = "https://recipes.example/no-jsonld"
+        job_id = str(uuid.uuid4())
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("unreadable recipe pages must not fall back to Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=b"<html>No recipe</html>"):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual(job["state"], "clarification")
+        self.assertNotIn(url, json.dumps(job["result"]))
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
+    def test_recipe_url_missing_required_jsonld_fields_clarifies(self):
+        url = "https://recipes.example/incomplete"
+        job_id = str(uuid.uuid4())
+        body = (b'<script type="application/ld+json">'
+                b'{"@type":"Recipe","name":"Incomplete","recipeYield":"4"}'
+                b'</script>')
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("incomplete recipe JSON-LD must not fall back to Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=body):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual(job["state"], "clarification")
+        self.assertNotIn(url, json.dumps(job["result"]))
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
     def test_recipe_import_refuses_non_recipe_json_and_ambiguous_yields(self):
         self.assertIsNone(assistant.deterministic_recipe(json.dumps({"@type": "Article", "name": "Not a recipe"})))
-        self.assertIsNone(assistant.deterministic_recipe("https://example.invalid/recipe"))
         ambiguous = json.dumps({
             "@type": "Recipe", "name": "Bean salad", "recipeYield": "3 to 4 servings",
             "recipeIngredient": ["1 cup beans"], "recipeInstructions": ["Mix."],
