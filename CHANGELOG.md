@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Invalid calendar dates clarify safely; live Six evaluation refreshed
+
+- Calendar requests with missing or invalid model-extracted dates now return a clarification without proposing an event. Deterministic parsing accepts common full and abbreviated month-name dates and rejects invalid explicit dates such as February 31. Updated the 112-fixture live-evaluation expectation and added a regression guard. The current actual local Qwen3.5 0.8B run passed 112/112 fixtures (106 deterministic, 6 model calls, no confirmed mutations); see [AI evaluation](docs/AI_EVALUATION.md).
+- Test-head push #518 and PR #519 passed all four jobs: 498 live-enabled tests (494 passed, 4 skipped), Compose persistence, dependency audits, CodeQL and Chromium/WebKit. Each screenshot artifact contains 66 images. No resource sample was collected during this live evaluation.
+
 ### End-to-end verification of proxy-based authentication buckets
 
 - Added a live Uvicorn regression that sends `X-Forwarded-For` to `/api/login`, inspects only hashed rate-limit bucket IDs, and proves the address remains the socket peer when trust is empty and changes only for an explicitly trusted `127.0.0.1/32` peer. The focused test passed 1/1 in 7.691 seconds. The local suite passed 495 tests (432 passed, 63 skipped) in 238.347 seconds. Push [#508](https://github.com/mcscwizzy/household-six/actions/runs/47487545108) and PR [#509](https://github.com/mcscwizzy/household-six/actions/runs/47487550291) passed all four jobs with 495 live-enabled tests (491 passed, 4 skipped), Compose persistence, dependency audits, CodeQL and Chromium/WebKit. Their 66-screenshot artifacts are [push 15919056454](https://github.com/mcscwizzy/household-six/actions/runs/47487545108/artifacts/15919056454) and [PR 15919255920](https://github.com/mcscwizzy/household-six/actions/runs/47487550291/artifacts/15919255920).
