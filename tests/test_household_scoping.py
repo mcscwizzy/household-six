@@ -301,6 +301,21 @@ def unresolved_dynamic_query_call_sites():
     return unresolved
 
 
+def untracked_sql_execution_api_calls():
+    """Inventory SQLite APIs whose multi-row/script behavior is not query-scanned."""
+    untracked = set()
+    for source in sorted((ROOT / "app").rglob("*.py")):
+        if "db_migrations" in source.parts:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            if call.func.attr in {"executemany", "executescript"}:
+                untracked.add((str(source.relative_to(ROOT)), call.func.attr, call.lineno))
+    return untracked
+
+
 def sql_value(node, values, functions=None, depth=0):
     functions = functions or {}
     if depth > 8:
@@ -891,6 +906,9 @@ def _session_query_is_household_scoped(sql):
 
 
 class HouseholdScopingTest(unittest.TestCase):
+    def test_multirow_and_script_sql_apis_stay_outside_application_code(self):
+        self.assertEqual(untracked_sql_execution_api_calls(), set())
+
     def test_literal_query_inventory_has_only_reviewed_scope_exceptions(self):
         actual = literal_unscoped_tenant_queries()
         self.assertEqual(actual, REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER)

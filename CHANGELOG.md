@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Alternate SQL execution API audit guard
+
+- Added a static inventory that fails if application modules start using SQLite `executemany` or `executescript` without extending tenant-query review. No such calls currently exist outside migrations. The focused household-scope module passed 33/33; the full suite passed 490 tests (428 passed, 62 skipped) in 238.046 seconds. Compileall and diff checks passed. CI is pending for this test-only addition.
+
 ### Tenant insert request-body binding audit
 
 - Added an AST data-flow guard that follows simple local aliases, expanded parameter dictionaries, conditional assignments and positional binds to the `household_id` bind in tenant-table inserts. All 103 resolved insert bindings are understood; none derive from recognized request-body variables. The focused scope module passed 32/32, and the standard local suite passed 489 tests (427 passed, 62 skipped) in 237.904 seconds. `compileall` and `git diff --check` passed. Live-enabled CI on test commit `1f70672` passed all four jobs: push [47481248869](https://github.com/mcscwizzy/household-six/actions/runs/47481248869) and PR [47481252679](https://github.com/mcscwizzy/household-six/actions/runs/47481252679). Each unit/static job ran 489 tests (485 passed, 4 skipped; 222.227 seconds push / 221.181 seconds PR); Compose restart/persistence, audits, CodeQL, Chromium and WebKit passed. Each browser artifact contains 66 screenshots: [push 15916043623](https://github.com/mcscwizzy/household-six/actions/runs/47481248869/artifacts/15916043623) and [PR 15916816194](https://github.com/mcscwizzy/household-six/actions/runs/47481252679/artifacts/15916816194). The static check does not prove full authenticated-session provenance or finish the broader runtime isolation audit.
