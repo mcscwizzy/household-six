@@ -355,7 +355,7 @@ March 15, 2027 | Spring Music Night"""
         self.assertEqual(command[:3], [
             sys.executable, str(Path(assistant.__file__).with_name("limited_exec.py")), "pdf",
         ])
-        self.assertEqual(command[3], shutil.which("pdftotext"))
+        self.assertEqual(command[3], "/usr/bin/pdftotext")
         self.assertIn("-f", command)
         self.assertEqual(run.call_args.kwargs["timeout"], 12)
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
