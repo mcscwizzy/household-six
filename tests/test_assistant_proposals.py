@@ -444,6 +444,34 @@ Instructions
         self.assertEqual((job["state"], job["result"]["data"]["title"]), ("proposal", "Valid skillet"))
         self.assertNotIn(url, json.dumps(job["result"]))
 
+    def test_recipe_url_continues_after_overdeep_jsonld_script(self):
+        url = "https://recipes.example/overdeep-script"
+        job_id = str(uuid.uuid4())
+        overdeep = b"[" * 1100 + b"0" + b"]" * 1100
+        body = (b'<script type="application/ld+json">' + overdeep + b'</script>'
+                b'<script type="application/ld+json">'
+                b'{"@type":"Recipe","name":"Later valid soup","recipeYield":"2",'
+                b'"recipeIngredient":["1 cup beans"],"recipeInstructions":["Heat the beans."]}'
+                b'</script>')
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("an overdeep script must not route a later recipe to Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "request_text": url,
+                                                     "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=body):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual((job["state"], job["result"]["data"]["title"]),
+                         ("proposal", "Later valid soup"))
+
     def test_recipe_url_rejects_html_and_links_in_recipe_fields(self):
         url = "https://recipes.example/markup"
         job_id = str(uuid.uuid4())
@@ -472,6 +500,32 @@ Instructions
         serialized = json.dumps(job["result"])
         self.assertNotIn(url, serialized)
         self.assertNotIn("<p>", serialized)
+        self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
+
+    def test_recipe_url_rejects_nonstandard_json_constants(self):
+        url = "https://recipes.example/nonstandard-json"
+        job_id = str(uuid.uuid4())
+        body = (b'<script type="application/ld+json">'
+                b'{"@type":"Recipe","name":"Soup","recipeYield":"2",'
+                b'"recipeIngredient":["1 cup beans"],"recipeInstructions":["Heat the beans."],'
+                b'"nutrition":{"calories":NaN}}</script>')
+
+        class ForbiddenModel:
+            def generate(self, *_args, **_kwargs):
+                raise AssertionError("non-standard JSON constants must not reach Ollama")
+
+        with self.engine.begin() as connection:
+            statement(connection, """INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES(:id,'home','owner','recipe','queued',:payload,datetime('now','+1 day'))""",
+                      id=job_id, payload=json.dumps({"text": url, "request_text": url,
+                                                     "image": None, "source_text": ""}))
+
+        with patch.object(calendar_subscriptions, "fetch_public_page", return_value=body):
+            self.assertTrue(assistant.run_once(self.engine, ForbiddenModel()))
+
+        job = next(job for job in assistant.list_jobs(self.engine, self.owner)["jobs"] if job["id"] == job_id)
+        self.assertEqual(job["state"], "clarification")
         self.assertEqual(meals.recipes(self.engine, self.owner)["recipes"], [])
 
     def test_recipe_url_in_an_attachment_does_not_trigger_public_fetch(self):

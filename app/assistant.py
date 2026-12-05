@@ -812,9 +812,13 @@ def recipe_tags(values):
     return normalized
 
 
+def reject_nonstandard_json_constant(_value):
+    raise ValueError("Non-standard JSON constant.")
+
+
 def recipe_jsonld_candidates(text):
     try:
-        root = json.loads(text)
+        root = json.loads(text, parse_constant=reject_nonstandard_json_constant)
         candidates = recipe_jsonld_objects(root)
         result = []
         for parsed_json in candidates:
