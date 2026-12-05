@@ -229,6 +229,30 @@ class NotificationSchedulerTest(unittest.TestCase):
     def reminder(self, suffix, **fields):
         return {"mutationId": f"123e4567-e89b-42d3-a456-{suffix:012d}", **fields}
 
+    def test_global_due_worker_keeps_malformed_audiences_household_scoped(self):
+        due = "2026-11-30T08:00:00+00:00"
+        _, home = self.notifications.create_reminder(self.engine, self.actor("owner"), self.reminder(
+            50, title="Home reminder", body="", category="routine", dueAt=due,
+            memberIds=["owner"], recurrence="once"))
+        _, foreign = self.notifications.create_reminder(self.engine, self.actor("foreign"), self.reminder(
+            51, title="Foreign reminder", body="", category="routine", dueAt=due,
+            memberIds=["foreign"], recurrence="once"))
+        with self.engine.begin() as con:
+            con.exec_driver_sql("UPDATE scheduled_reminders SET member_ids=? WHERE id=? AND household_id=?",
+                                ('["owner","foreign"]', home["id"], "home"))
+
+        result = self.notifications.process_due(self.engine, now="2026-11-30T09:00:00+00:00", limit=10)
+
+        with self.engine.connect() as con:
+            rows = con.exec_driver_sql("""SELECT household_id,user_id,reminder_id FROM notifications
+                ORDER BY household_id,user_id,reminder_id""").all()
+        self.assertEqual((result["processed"], result["notificationsCreated"]), (2, 2))
+        self.assertEqual(rows, [("home", "owner", home["id"]), ("other", "foreign", foreign["id"])])
+        self.assertEqual([row["title"] for row in self.notifications.load(self.engine, self.actor("owner"))["notifications"]],
+                         ["Home reminder"])
+        self.assertEqual([row["title"] for row in self.notifications.load(self.engine, self.actor("foreign"))["notifications"]],
+                         ["Foreign reminder"])
+
     def test_due_reminder_recovers_after_restart_and_notification_is_private_and_idempotent(self):
         due = "2026-11-30T08:00:00+00:00"
         created = self.notifications.create_reminder(self.engine, self.actor(), self.reminder(
