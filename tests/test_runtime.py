@@ -2304,10 +2304,12 @@ class RuntimeTest(unittest.TestCase):
         foreign_auth = self.setup_foreign_owner(foreign)
         foreign_user = foreign_auth["user"]
 
-        def write(client, auth, path, fields, method="POST"):
-            return self.request(client, path, {
-                **fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4()),
-            }, method=method)
+        def write(client, auth, path, fields, method="POST", forge_scope=False):
+            payload = {**fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4())}
+            if forge_scope:
+                owner_household = owner_auth["user"]["householdId"]
+                payload.update({"household_id": owner_household, "householdId": owner_household})
+            return self.request(client, path, payload, method=method)
 
         def assert_foreign_only(collection_path, record_id):
             _, foreign_records = self.request(foreign, collection_path)
@@ -2401,28 +2403,29 @@ class RuntimeTest(unittest.TestCase):
             })[0], 404)
 
         budget_path = "/api/budget?month=2035-04"
+        # Caller-supplied tenant IDs must not rebind inserts to the owner's home.
         income_status, income = write(foreign, foreign_auth, "/api/budget/income", {
             "month": "2035-04", "source": "Foreign household income", "amount": "1250.05",
-        })
+        }, forge_scope=True)
         self.assertEqual(income_status, 201)
         bill_status, bill = write(foreign, foreign_auth, "/api/budget/bills", {
             "title": "Foreign household bill", "category": "Utilities", "amount": "42.10",
             "dueOn": "2035-04-10", "frequency": "monthly",
-        })
+        }, forge_scope=True)
         self.assertEqual(bill_status, 201)
         expense_status, expense = write(foreign, foreign_auth, "/api/budget/expenses", {
             "date": "2035-04-06", "category": "Utilities", "description": "Foreign household expense",
             "amount": "19.42",
-        })
+        }, forge_scope=True)
         self.assertEqual(expense_status, 201)
         target_status, target = write(foreign, foreign_auth, "/api/budget/targets", {
             "month": "2035-04", "category": "Utilities", "amount": "100.00",
-        })
+        }, forge_scope=True)
         self.assertEqual(target_status, 201)
         goal_status, goal = write(foreign, foreign_auth, "/api/budget/goals", {
             "title": "Foreign household savings", "targetAmount": "500.00", "savedAmount": "10.00",
             "targetDate": "2035-12-31",
-        })
+        }, forge_scope=True)
         self.assertEqual(goal_status, 201)
         _, foreign_budget = self.request(foreign, budget_path)
         _, owner_budget = self.request(owner, budget_path)
@@ -2433,14 +2436,14 @@ class RuntimeTest(unittest.TestCase):
         emergency_status, emergency = write(foreign, foreign_auth, "/api/emergency", {
             "category": "emergency_contact", "title": "Foreign emergency contact",
             "contactName": "Synthetic contact", "phone": "555-0182",
-        })
+        }, forge_scope=True)
         self.assertEqual(emergency_status, 201)
         assert_foreign_only("/api/emergency", emergency["id"])
 
         inventory_status, inventory = write(foreign, foreign_auth, "/api/inventory", {
             "title": "Foreign household pantry item", "location": "pantry", "quantity": "2",
             "unit": "cans", "threshold": "0",
-        })
+        }, forge_scope=True)
         self.assertEqual(inventory_status, 201)
         assert_foreign_only("/api/inventory", inventory["id"])
 
