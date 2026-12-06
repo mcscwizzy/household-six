@@ -1669,6 +1669,76 @@ def save(user, data, choose_request_value, connection):
         self.assertEqual(unresolved, set())
         self.assertEqual(body_derived, set())
 
+    def test_shared_mutation_receipt_helper_scopes_lookup_and_writes_to_actor_household(self):
+        source = ROOT / "app/mutations.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        mutation = next(node for node in tree.body
+                        if isinstance(node, ast.ClassDef) and node.name == "Mutation")
+        methods = {node.name: node for node in mutation.body if isinstance(node, ast.FunctionDef)}
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        constants = module_sql_constants(tree, source)
+        scope_nodes_cache = {}
+
+        def calls_in(method_name):
+            method = methods[method_name]
+            result = []
+            for call in ast.walk(method):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                    continue
+                if call.func.id not in {"row", "statement"} or len(call.args) < 2:
+                    continue
+                sql = sql_for_call(tree, call, call.args[1], constants, parents, scope_nodes_cache)
+                result.append((call, sql))
+            return result
+
+        init = methods["__init__"]
+        values_assignment = next(
+            node for node in ast.walk(init)
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Attribute) and target.attr == "values"
+                and isinstance(target.value, ast.Name) and target.value.id == "self"
+                for target in node.targets
+            )
+        )
+        self.assertIsInstance(values_assignment.value, ast.Dict)
+        household_binding = next(
+            value for key, value in zip(values_assignment.value.keys, values_assignment.value.values)
+            if isinstance(key, ast.Constant) and key.value == "household"
+        )
+        self.assertEqual(ast.unparse(household_binding), "user['household_id']")
+
+        lookups = [(call, sql) for call, sql in calls_in("__init__")
+                   if re.search(r"\bFROM\s+mutation_receipts\b", sql, re.IGNORECASE)]
+        self.assertEqual(len(lookups), 1)
+        self.assertTrue(has_household_predicate(lookups[0][1]), lookups[0][1])
+        self.assertTrue(any(
+            keyword.arg is None and ast.unparse(keyword.value) == "self.values"
+            for keyword in lookups[0][0].keywords
+        ))
+
+        finish = methods["finish"]
+        params_assignment = next(
+            node for node in ast.walk(finish)
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "params" for target in node.targets
+            )
+        )
+        self.assertTrue(any(
+            key is None and ast.unparse(value) == "self.values"
+            for key, value in zip(params_assignment.value.keys, params_assignment.value.values)
+        ))
+        writes = [(call, sql) for call, sql in calls_in("finish")
+                  if re.match(r"\s*INSERT\s+INTO\s+(?:mutation_receipts|audit_log)\b", sql, re.IGNORECASE)]
+        self.assertEqual(len(writes), 2)
+        for call, sql in writes:
+            self.assertTrue(insert_has_household_column(sql), sql)
+            self.assertTrue(insert_household_value_is_bound(sql), sql)
+            self.assertIn(":household", sql)
+            self.assertTrue(any(
+                keyword.arg is None and ast.unparse(keyword.value) == "params"
+                for keyword in call.keywords
+            ))
+
     def test_tenant_insert_household_bindings_come_from_scoped_context(self):
         detector = globals().get("literal_tenant_inserts_with_untrusted_scope")
         self.assertIsNotNone(detector, "tenant insert trusted-scope inventory is missing")
