@@ -1,5 +1,9 @@
 # Implementation status
 
+## December 5 live AI evaluation update
+
+At code/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898` (schema 50), actual local Qwen3.5 0.8B passed all 112 checked fixtures (106 deterministic, 6 model calls, zero evaluator-confirmed fixture mutations). Two authenticated live proposal/attachment HTTP tests passed in 129.728 seconds. A 78-sample Ollama resource run observed 203.97% CPU and 2,078.72 MiB / 4 GiB; these are sampled maxima, not guaranteed peaks. Host Tesseract was unavailable, so the school schedule clarified safely and no OCR accuracy is claimed. Full limits and latency are recorded in `docs/AI_EVALUATION.md`. This evaluation does not close the remaining runtime isolation, provider, or physical acceptance work.
+
 ## Current continuation candidate
 
 December 5, 2026 shared-read scope continuation (proposed Household Six v1.0-rc.24; schema 50; code/test head `5740d57ed42956c73d5d91d16ed410eb1b284b55`): live scope coverage maps every shared `read_api` GET route, with two-household HTTP coverage for all eight `/api/items` kinds. The local suite passed 570 tests (501 passed, 69 skipped); the focused live suite passed 7/7 in 17.723 seconds. View checks, compileall, Compose configuration and diff checks passed. Push #682 and PR #683 passed all four jobs; each live-enabled suite ran 570 tests (565 passed, 5 skipped), including Compose restart/separate-volume restore, audits, CodeQL and Chromium/WebKit. Artifacts contain 66 screenshots each ([push](https://github.com/mcscwizzy/household-six/actions/runs/47598206175/artifacts/15965513168), [PR](https://github.com/mcscwizzy/household-six/actions/runs/47598209864/artifacts/15966162366)). No application or schema changed, and tests used disposable databases. The broad runtime query/object-isolation audit, provider acceptance and physical device acceptance remain open.

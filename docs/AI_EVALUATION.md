@@ -1,5 +1,11 @@
 # AI evaluation
 
+## December 5, 2026 v1.0-rc.24 live evaluation
+
+At application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898` (schema 50), the actual local `qwen3.5:0.8b` run passed all 112 checked fixtures: 106 deterministic paths and 6 model calls, with zero evaluator-confirmed fixture mutations. Overall latency was 1.148 s median / 5.281 s p95; deterministic latency was 1.143 / 1.183 s, and local-model latency was 5.446 / 13.493 s. The three fixture batches used fresh disposable databases. Reports are in ignored `artifacts/ai-evaluation/homefront-rc24-0beedae-{part1,part2,part3,complete}.json`.
+
+Two authenticated live HTTP tests also passed in 129.728 s against the same local Ollama 0.40.19 container and model. The explicit-confirmation test exercised proposals and persisted changes only after confirmation. The attachment test used local inference for a synthetic note and recipe image, deterministic text extraction for PDF, and clarified the printed school schedule with zero events because host Tesseract was unavailable. This fallback does not measure printed-schedule OCR accuracy. During the fixture evaluation, 78 approximately one-second Docker samples recorded a maximum of 203.97% CPU and 2,078.72 MiB / 4 GiB. These sampled maxima are not guaranteed workload peaks. Ollama retained the documented two-CPU/4-GiB limits, one concurrent request, one loaded model, 4096-token context, disabled cloud access and 2-minute keep-alive. The score covers this checked fixture set only, not general model or OCR accuracy.
+
 ## December 5, 2026 v1.0-rc.21 candidate evaluation
 
 No new model inference evaluation was run for the rc.21 parser-confinement continuation (application head `face98629a77b9e08a559fed6b1731a8bc94093e`, test head `e4dc9c47157b8b36d06cd4cebe874a8963e14fbf`). The latest actual local model evaluation below remains on application/test commit `1b91c29`.

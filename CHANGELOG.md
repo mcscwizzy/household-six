@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Current local AI evaluation
+
+- Ran the 112-fixture suite against actual local Qwen3.5 0.8B at code/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`: 112/112 passed, 106 deterministic and 6 model calls, with zero evaluator-confirmed fixture mutations. Two authenticated live proposal and attachment tests passed in 129.728 seconds.
+- Sampled Ollama resources approximately once per second across 78 samples: maximum observed CPU 203.97% and memory 2,078.72 MiB / 4 GiB. These are sampled maxima, not peak guarantees. Host Tesseract was absent, so printed schedule processing safely clarified with zero events. See `docs/AI_EVALUATION.md` for latency, scope and limitations.
+
 ### Shared read-dispatch scope coverage
 
 - Added a fail-closed inventory requiring live household-scope tests for every GET route handled by the shared `read_api` dispatcher.
