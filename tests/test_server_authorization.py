@@ -585,6 +585,57 @@ def test_scope(self):
         self.assertTrue(assigned_tests)
         self.assertLessEqual(assigned_tests, runtime_test_names)
 
+    def test_scoped_read_route_inventories_include_a_second_household_case(self):
+        runtime_test_path = Path(__file__).with_name("test_runtime.py")
+        runtime_source = runtime_test_path.read_text(encoding="utf-8")
+        runtime_tree = ast.parse(runtime_source)
+        runtime_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_tests = {
+            node.name: node for node in runtime_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+
+        def test_has_second_household(name):
+            source = ast.get_source_segment(runtime_source, runtime_tests[name]) or ""
+            return bool(re.search(r"\bsetup_foreign_owner\s*\(|INSERT\s+INTO\s+households", source, re.IGNORECASE))
+
+        def has_live_foreign_scope_case(route_path, methods, test_names):
+            return any(
+                test_has_second_household(name) and any(
+                    method in methods and _scope_route_matches_http_path(route_path, requested_path)
+                    for method, requested_path in _scope_test_http_requests(runtime_tests[name])
+                )
+                for name in test_names
+            )
+
+        routes_by_name = {}
+        for route in server.app.routes:
+            routes_by_name.setdefault(route.name, []).append(route)
+
+        for route_name, test_names in DIRECT_READ_SCOPE_TESTS.items():
+            if route_name == "maintenance_templates_read":  # Inert shared templates contain no household records.
+                continue
+            for route in routes_by_name[route_name]:
+                self.assertTrue(
+                    has_live_foreign_scope_case(route.path, {"GET"}, test_names),
+                    f"GET {route.path} ({route_name}) has no mapped second-household scope case",
+                )
+
+        for route_path, test_names in READ_API_SCOPE_TESTS.items():
+            self.assertTrue(
+                has_live_foreign_scope_case(route_path, {"GET"}, test_names),
+                f"GET {route_path} has no mapped second-household scope case",
+            )
+
+        for route_name, test_names in DIRECT_POST_READ_SCOPE_TESTS.items():
+            for route in routes_by_name[route_name]:
+                self.assertTrue(
+                    has_live_foreign_scope_case(route.path, {"POST"}, test_names),
+                    f"POST {route.path} ({route_name}) has no mapped second-household scope case",
+                )
+
     def test_every_shared_read_dispatch_path_has_live_scope_coverage(self):
         public_paths = {"/api/health", "/api/setup-state"}
         shared_paths = {
