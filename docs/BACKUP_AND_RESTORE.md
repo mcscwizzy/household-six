@@ -1,6 +1,6 @@
 # Backup and restore
 
-For proposed v1.0-rc.29, the local Docker Compose v1.29.2 rehearsal passed restart persistence and authenticated restore of a 51,026-byte archive into a separate named volume. This test-only increment changed no application code, database schema, household records, or backup format. Disposable Linux-container recovery does not replace a physical NAS restore rehearsal.
+For proposed v1.0-rc.29, local Docker Compose v1.29.2 passed restart persistence and authenticated restore of a 51,026-byte archive into a separate named volume. Hosted push #740 and PR #741 also passed Compose restart and separate-volume restore. This test-only increment changed no application code, database schema, household records, or backup format. Disposable Linux-container recovery does not replace a physical NAS restore rehearsal.
 
 CI repeats the archive/restore flow on both branch pushes and pull requests. For proposed v1.0-rc.25 (schema 50; application commit `b00c4d1719193f96b09d1e1d552f27d352aff180`; test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`; docs head `3003c79efe39bec7d7debd969089d37399df2beb`), PDF validation adds no schema migration, household data rewrite or backup format change. Push #698 and PR #699 passed Compose restart and separate-volume restore; a local disposable Compose rehearsal also exercised PDF upload, preview and restored private files. This is hosted/local Linux disposable-volume evidence, not a physical Synology restore test.
 

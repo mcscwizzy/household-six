@@ -1,6 +1,6 @@
 # AI evaluation
 
-Proposed v1.0-rc.29 changes only cross-household test coverage and documentation; no live inference or new AI accuracy claim was produced. The live Python/MCP suite passed 580 tests with 4 skipped. The latest actual Qwen3.5 0.8B result remains the separately dated 112-fixture evaluation below; it does not establish general model or OCR accuracy. The standard suite passed 584 tests (513 passed, 71 skipped); the browser suite passed Chromium/WebKit and the 12 view checks. No application or model code changed.
+Proposed v1.0-rc.29 changes only cross-household test coverage and documentation; no live inference or new AI accuracy claim was produced. Local standard tests passed 584 (513 passed, 71 skipped), and live Python/MCP passed 584 (580 passed, 4 skipped). Hosted push #740 and PR #741 passed all four CI jobs. The latest actual Qwen3.5 0.8B result remains the separately dated 112-fixture evaluation below; it does not establish general model or OCR accuracy.
 
 The latest proposed v1.0-rc.25 application change is PDF upload validation at `b00c4d1719193f96b09d1e1d552f27d352aff180`; the test/CI correction is `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`. Neither changes model routing, prompts or inference configuration, and no new live-model evaluation was run for this continuation. The latest measured result remains the actual `qwen3.5:0.8b` evaluation below at application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`.
 
