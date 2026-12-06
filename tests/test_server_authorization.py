@@ -97,6 +97,11 @@ DIRECT_POST_READ_SCOPE_TESTS = {
 
 
 DIRECT_TARGET_WRITE_SCOPE_TESTS = {
+    "reminders.update": ("test_cross_household_reminder_review_and_habit_writes_are_hidden",),
+    "chore.review": ("test_cross_household_reminder_review_and_habit_writes_are_hidden",),
+    "reward.request": ("test_cross_household_reminder_review_and_habit_writes_are_hidden",),
+    "reward.review": ("test_cross_household_reminder_review_and_habit_writes_are_hidden",),
+    "habit.check": ("test_cross_household_reminder_review_and_habit_writes_are_hidden",),
     "meal.groceries": ("test_foreign_household_cannot_generate_groceries_into_another_household_list",),
     "recipe.favorite": ("test_foreign_household_cannot_change_recipe_favorite_over_http",),
     "six.decision": ("test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version",),

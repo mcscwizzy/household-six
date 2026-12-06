@@ -1011,6 +1011,136 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.request(child, f"/api/reminders/{personal['id']}", cancel, method="DELETE"),
                          (200, {"cancelled": True, "id": personal["id"]}))
 
+    def test_cross_household_reminder_review_and_habit_writes_are_hidden(self):
+        from datetime import datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo
+
+        owner, child, foreign = self.client(), self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        password = "A disposable child passphrase"
+        status, child_member = self.request(owner, "/api/members", {
+            "csrf": owner_auth["csrf"], "displayName": "Assigned Child", "username": "assigned-child",
+            "role": "child", "password": password,
+        })
+        self.assertEqual(status, 201)
+        child_auth = self.request(child, "/api/login", {"username": "assigned-child", "password": password})[1]
+        today = datetime.now(ZoneInfo(owner_auth["user"]["timezone"])).date().isoformat()
+        due_at = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        mutation_ids = []
+
+        reminder_status, reminder = self.request(owner, "/api/reminders", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Owner household pickup", "body": "Use the front entrance", "category": "calendar",
+            "dueAt": due_at, "memberIds": [owner_auth["user"]["id"]],
+            "recurrence": "once", "interval": 1,
+        })
+        self.assertEqual(reminder_status, 201)
+        reminder_mutation = str(uuid.uuid4())
+        mutation_ids.append(reminder_mutation)
+        reminder_update = self.request(foreign, f"/api/reminders/{reminder['id']}", {
+            "csrf": foreign_auth["csrf"], "mutationId": reminder_mutation,
+            "expectedVersion": reminder["version"], "title": "Foreign reminder overwrite",
+            "body": "Changed by another home", "category": "routine", "dueAt": due_at,
+            "memberIds": [foreign_auth["user"]["id"]], "recurrence": "once", "interval": 1,
+        }, method="PUT")
+        self.assertEqual(reminder_update[0], 404)
+        with sqlite3.connect(self.database_path) as connection:
+            stored_reminder = connection.execute(
+                "SELECT title,version FROM scheduled_reminders WHERE id=? AND household_id=?",
+                (reminder["id"], owner_auth["user"]["householdId"]),
+            ).fetchone()
+        self.assertEqual(stored_reminder, ("Owner household pickup", reminder["version"]))
+
+        chore_status, chore = self.request(owner, "/api/chores", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Owner household chore", "start": today, "repeat": "once", "routine": "anytime",
+            "assignees": [child_member["id"]], "points": 5, "approvalRequired": True,
+        })
+        self.assertEqual(chore_status, 201)
+        completion_status, completion = self.request(child, f"/api/chores/{chore['id']}/complete", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": today, "assignedTo": child_member["id"], "expectedVersion": chore["version"],
+        })
+        self.assertEqual((completion_status, completion["status"]), (200, "pending"))
+        chore_review_mutation = str(uuid.uuid4())
+        mutation_ids.append(chore_review_mutation)
+        chore_review = self.request(foreign, f"/api/chores/occurrences/{completion['id']}/review", {
+            "csrf": foreign_auth["csrf"], "mutationId": chore_review_mutation,
+            "expectedVersion": completion["version"], "approved": True,
+        })
+        self.assertEqual(chore_review[0], 404)
+        owner_pending = self.request(owner, f"/api/chores/history?date_from={today}&date_to={today}&status=pending")[1]
+        self.assertEqual([(entry["id"], entry["status"]) for entry in owner_pending["entries"]],
+                         [(completion["id"], "pending")])
+        owner_review = self.request(owner, f"/api/chores/occurrences/{completion['id']}/review", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": completion["version"], "approved": True,
+        })
+        self.assertEqual((owner_review[0], owner_review[1]["status"]), (200, "approved"))
+
+        reward_status, reward = self.request(owner, "/api/rewards", {
+            "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Owner household reward", "points": 5,
+        })
+        self.assertEqual(reward_status, 201)
+        reward_request_mutation = str(uuid.uuid4())
+        mutation_ids.append(reward_request_mutation)
+        foreign_reward_request = self.request(foreign, f"/api/rewards/{reward['id']}/request", {
+            "csrf": foreign_auth["csrf"], "mutationId": reward_request_mutation,
+            "expectedVersion": reward["version"],
+        })
+        self.assertEqual(foreign_reward_request[0], 404)
+        child_reward_request = self.request(child, f"/api/rewards/{reward['id']}/request", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": reward["version"],
+        })
+        self.assertEqual((child_reward_request[0], child_reward_request[1]["status"]), (201, "pending"))
+        reward_review_mutation = str(uuid.uuid4())
+        mutation_ids.append(reward_review_mutation)
+        foreign_reward_review = self.request(foreign,
+            f"/api/rewards/redemptions/{child_reward_request[1]['id']}/review", {
+                "csrf": foreign_auth["csrf"], "mutationId": reward_review_mutation,
+                "expectedVersion": child_reward_request[1]["version"], "approved": True,
+            })
+        self.assertEqual(foreign_reward_review[0], 404)
+        owner_rewards = self.request(owner, "/api/rewards")[1]
+        self.assertEqual([(entry["id"], entry["status"]) for entry in owner_rewards["requests"]],
+                         [(child_reward_request[1]["id"], "pending")])
+
+        habit_status, habit = self.request(child, "/api/habits", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "Owner child habit",
+        })
+        self.assertEqual(habit_status, 201)
+        habit_mutation = str(uuid.uuid4())
+        mutation_ids.append(habit_mutation)
+        foreign_habit_check = self.request(foreign, f"/api/habits/{habit['id']}/check", {
+            "csrf": foreign_auth["csrf"], "mutationId": habit_mutation,
+            "expectedVersion": habit["version"], "date": today,
+        })
+        self.assertEqual(foreign_habit_check[0], 404)
+        child_habits = self.request(child, "/api/habits")[1]["habits"]
+        self.assertEqual([(entry["id"], entry["checked"], entry["days"]) for entry in child_habits],
+                         [(habit["id"], False, [])])
+        child_check = self.request(child, f"/api/habits/{habit['id']}/check", {
+            "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": habit["version"], "date": today,
+        })
+        self.assertEqual((child_check[0], child_check[1]["streak"]), (200, 1))
+
+        with sqlite3.connect(self.database_path) as connection:
+            placeholders = ",".join("?" for _ in mutation_ids)
+            foreign_receipts = connection.execute(
+                f"SELECT mutation_id FROM mutation_receipts WHERE household_id=? AND mutation_id IN ({placeholders})",
+                (foreign_auth["user"]["householdId"], *mutation_ids),
+            ).fetchall()
+            foreign_redemptions = connection.execute(
+                "SELECT COUNT(*) FROM reward_redemptions WHERE household_id=? AND reward_id=?",
+                (foreign_auth["user"]["householdId"], reward["id"]),
+            ).fetchone()[0]
+        self.assertEqual(foreign_receipts, [])
+        self.assertEqual(foreign_redemptions, 0)
+
 
     def setup_owner(self, client):
         status, result = self.request(client, "/api/setup", {
