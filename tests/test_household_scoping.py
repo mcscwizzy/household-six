@@ -129,7 +129,7 @@ _REVIEWED_QUERY_REGRESSION_ROWS = (
     _reviewed_query_regression_refs("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND EXISTS",
         ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid"),),
     _reviewed_query_regression_refs("app/accounts.py", "SELECT u.id,u.role,s.parent_user_id,s.device_id",
-        ("tests/test_accounts.py", "test_managed_child_requires_parent_pin_and_switches_only_its_session"),
+        ("tests/test_accounts.py", "test_session_list_and_revocation_are_household_scoped"),
         ("tests/test_runtime.py", "test_invitation_claim_and_parent_pin_managed_profile_switch")),
     _reviewed_query_regression_refs("app/accounts.py", "SELECT device_id,created_at,expires_at,device_name",
         ("tests/test_accounts.py", "test_session_list_and_revocation_are_household_scoped"),
