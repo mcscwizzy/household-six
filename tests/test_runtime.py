@@ -2262,6 +2262,186 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual([record["id"] for record in owner_emergency], [contact["id"]])
         self.assertEqual(owner_emergency[0]["title"], "Private emergency contact")
 
+    def test_foreign_household_can_create_domain_records_in_its_own_scope(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_user = foreign_auth["user"]
+
+        def write(client, auth, path, fields, method="POST"):
+            return self.request(client, path, {
+                **fields, "csrf": auth["csrf"], "mutationId": str(uuid.uuid4()),
+            }, method=method)
+
+        def assert_foreign_only(collection_path, record_id):
+            _, foreign_records = self.request(foreign, collection_path)
+            _, owner_records = self.request(owner, collection_path)
+            self.assertIn(record_id, json.dumps(foreign_records, sort_keys=True), collection_path)
+            self.assertNotIn(record_id, json.dumps(owner_records, sort_keys=True), collection_path)
+
+        # Importing a calendar and creating a separate calendar collection are
+        # both household writes, even though imported events are read-only later.
+        ics = "\r\n".join([
+            "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Household Six Scope Test//EN",
+            "BEGIN:VEVENT", "UID:foreign-household-import", "SUMMARY:Foreign imported event",
+            "DTSTART:20350406T150000Z", "DTEND:20350406T160000Z", "END:VEVENT",
+            "END:VCALENDAR", "",
+        ])
+        import_status, imported = write(foreign, foreign_auth, "/api/calendar/import", {"ics": ics})
+        self.assertEqual((import_status, imported["created"]), (201, 1))
+        event_range = "/api/calendar?from=2035-04-06&to=2035-04-07"
+        _, foreign_events = self.request(foreign, event_range)
+        _, owner_events = self.request(owner, event_range)
+        self.assertIn("Foreign imported event", json.dumps(foreign_events))
+        self.assertNotIn("Foreign imported event", json.dumps(owner_events))
+
+        calendar_status, calendar = write(foreign, foreign_auth, "/api/calendars", {
+            "name": "Foreign calendar", "color": "#54768C",
+        })
+        self.assertEqual(calendar_status, 201)
+        assert_foreign_only("/api/calendars", calendar["id"])
+
+        # Routine ordering is household state; a child-profile creation here
+        # gives chores and allowance operations a valid foreign beneficiary.
+        routine_status, routine_order = write(foreign, foreign_auth, "/api/chores/routines/order", {
+            "expectedVersion": 1,
+            "order": ["bedtime", "morning", "anytime"],
+        }, method="PUT")
+        self.assertEqual((routine_status, routine_order["routineOrder"]),
+                         (200, ["bedtime", "morning", "anytime"]))
+        _, foreign_chores = self.request(foreign, "/api/chores?date=2035-04-06")
+        _, owner_chores = self.request(owner, "/api/chores?date=2035-04-06")
+        self.assertEqual(foreign_chores["routineOrder"], ["bedtime", "morning", "anytime"])
+        self.assertEqual(owner_chores["routineOrder"], ["morning", "anytime", "bedtime"])
+
+        child_password = "A separate synthetic password"
+        member_status, child_member = write(foreign, foreign_auth, "/api/members", {
+            "displayName": "Foreign child", "username": "foreign-child", "role": "child",
+            "password": child_password,
+        })
+        self.assertEqual(member_status, 201)
+
+        chore_status, chore = write(foreign, foreign_auth, "/api/chores", {
+            "title": "Foreign household chore", "start": "2035-04-06", "repeat": "once",
+            "routine": "anytime", "assignees": [child_member["id"]], "points": 1,
+        })
+        self.assertEqual(chore_status, 201)
+        chore_path = "/api/chores?date=2035-04-06"
+        _, foreign_chores = self.request(foreign, chore_path)
+        _, owner_chores = self.request(owner, chore_path)
+        self.assertIn("Foreign household chore", json.dumps(foreign_chores))
+        self.assertNotIn("Foreign household chore", json.dumps(owner_chores))
+
+        reward_status, reward = write(foreign, foreign_auth, "/api/rewards", {
+            "title": "Foreign household reward", "points": 5,
+        })
+        self.assertEqual(reward_status, 201)
+        assert_foreign_only("/api/rewards", reward["id"])
+
+        recipe_status, recipe = write(foreign, foreign_auth, "/api/recipes", {
+            "title": "Foreign household recipe", "servings": 2, "instructions": "Mix and bake.",
+            "ingredients": [{"name": "Flour", "quantity": "1", "unit": "cup"}],
+        })
+        self.assertEqual(recipe_status, 201)
+        assert_foreign_only("/api/recipes", recipe["id"])
+
+        meal_status, meal = write(foreign, foreign_auth, "/api/meals", {
+            "date": "2035-04-06", "slot": "dinner", "recipeId": recipe["id"], "servings": 2,
+        })
+        self.assertEqual(meal_status, 201)
+        assert_foreign_only("/api/meals?date=2035-04-06", meal["id"])
+
+        # Six is default-off; when locally enabled, this request creates a job
+        # visible only to its authenticated household. No inference is awaited.
+        six_status, six_job = write(foreign, foreign_auth, "/api/six", {
+            "kind": "question", "text": "What is on the household schedule?",
+        })
+        if six_status == 202:
+            assert_foreign_only("/api/six", six_job["id"])
+        else:
+            self.assertEqual(six_status, 404)
+            self.assertEqual(write(owner, owner_auth, "/api/six", {
+                "kind": "question", "text": "What is on the household schedule?",
+            })[0], 404)
+
+        budget_path = "/api/budget?month=2035-04"
+        income_status, income = write(foreign, foreign_auth, "/api/budget/income", {
+            "month": "2035-04", "source": "Foreign household income", "amount": "1250.05",
+        })
+        self.assertEqual(income_status, 201)
+        bill_status, bill = write(foreign, foreign_auth, "/api/budget/bills", {
+            "title": "Foreign household bill", "category": "Utilities", "amount": "42.10",
+            "dueOn": "2035-04-10", "frequency": "monthly",
+        })
+        self.assertEqual(bill_status, 201)
+        expense_status, expense = write(foreign, foreign_auth, "/api/budget/expenses", {
+            "date": "2035-04-06", "category": "Utilities", "description": "Foreign household expense",
+            "amount": "19.42",
+        })
+        self.assertEqual(expense_status, 201)
+        target_status, target = write(foreign, foreign_auth, "/api/budget/targets", {
+            "month": "2035-04", "category": "Utilities", "amount": "100.00",
+        })
+        self.assertEqual(target_status, 201)
+        goal_status, goal = write(foreign, foreign_auth, "/api/budget/goals", {
+            "title": "Foreign household savings", "targetAmount": "500.00", "savedAmount": "10.00",
+            "targetDate": "2035-12-31",
+        })
+        self.assertEqual(goal_status, 201)
+        _, foreign_budget = self.request(foreign, budget_path)
+        _, owner_budget = self.request(owner, budget_path)
+        for record in (income, bill, expense, target, goal):
+            self.assertIn(record["id"], json.dumps(foreign_budget, sort_keys=True), "foreign budget")
+            self.assertNotIn(record["id"], json.dumps(owner_budget, sort_keys=True), "owner budget")
+
+        emergency_status, emergency = write(foreign, foreign_auth, "/api/emergency", {
+            "category": "emergency_contact", "title": "Foreign emergency contact",
+            "contactName": "Synthetic contact", "phone": "555-0182",
+        })
+        self.assertEqual(emergency_status, 201)
+        assert_foreign_only("/api/emergency", emergency["id"])
+
+        inventory_status, inventory = write(foreign, foreign_auth, "/api/inventory", {
+            "title": "Foreign household pantry item", "location": "pantry", "quantity": "2",
+            "unit": "cans", "threshold": "0",
+        })
+        self.assertEqual(inventory_status, 201)
+        assert_foreign_only("/api/inventory", inventory["id"])
+
+        announcement_status, announcement = write(foreign, foreign_auth, "/api/announcements", {
+            "title": "Foreign household announcement", "details": "Synthetic scope check.",
+            "pinned": False, "expiresOn": "2100-12-01", "memberIds": [],
+        })
+        self.assertEqual(announcement_status, 201)
+        ack_status, acknowledgment = write(foreign, foreign_auth,
+            f"/api/announcements/{announcement['id']}/ack", {"expectedVersion": announcement["version"]})
+        self.assertEqual((ack_status, acknowledgment["acknowledged"]), (200, True))
+        assert_foreign_only("/api/announcements", announcement["id"])
+
+        habit_status, habit = write(foreign, foreign_auth, "/api/habits", {
+            "title": "Foreign household habit",
+        })
+        self.assertEqual(habit_status, 201)
+        assert_foreign_only("/api/habits", habit["id"])
+
+        allowance_status, allowance = write(foreign, foreign_auth, "/api/allowance", {
+            "memberId": child_member["id"], "amount": "5.50", "direction": "credit",
+            "note": "Foreign household allowance", "expectedVersion": 1,
+        })
+        self.assertEqual((allowance_status, allowance["balance"]), (201, 550))
+        _, foreign_allowance = self.request(foreign, "/api/allowance")
+        _, owner_allowance = self.request(owner, "/api/allowance")
+        self.assertEqual(foreign_allowance["wallets"][0]["balance"], 550)
+        self.assertIn("Foreign household allowance", json.dumps(foreign_allowance))
+        self.assertNotIn("Foreign household allowance", json.dumps(owner_allowance))
+
+        schedule_status, schedule = write(foreign, foreign_auth, "/api/allowance/schedules", {
+            "memberId": child_member["id"], "amount": "3.25", "note": "Foreign scheduled allowance",
+            "recurrence": "weekly", "startDate": "2035-04-06",
+        })
+        self.assertEqual(schedule_status, 201)
+        assert_foreign_only("/api/allowance", schedule["id"])
+
     def test_foreign_household_cannot_mutate_recurring_calendar_objects(self):
         import sqlite3
 

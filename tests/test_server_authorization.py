@@ -128,6 +128,33 @@ DIRECT_TARGET_WRITE_SCOPE_TESTS = {
 }
 
 
+# These household-owned creation and collection operations need a positive
+# request authenticated in a second household. Existing negative edit tests
+# do not establish that an insert is bound to its caller's household.
+DOMAIN_WRITE_SCOPE_TESTS = {
+    "calendar.import": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "calendar.collection.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "chore.routines.order": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "chore.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "reward.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "recipe.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "meal.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "six.enqueue": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "budget.income.record": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "budget.bill.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "budget.expense.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "budget.target.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "budget.goal.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "emergency.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "inventory.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "announcement.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "announcement.ack": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "habit.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "allowance.record": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+    "allowance.schedule.create": ("test_foreign_household_can_create_domain_records_in_its_own_scope",),
+}
+
+
 # The shared request dispatcher also owns household-scoped writes and POST
 # reads whose routes are not represented by a named domain-write operation.
 # Track those concrete method/path pairs separately from public setup, login,
@@ -1002,6 +1029,42 @@ def test_scope(self):
         }
         reviewed = set(DISPATCHED_WRITE_SCOPE_TESTS) | targeted_routes | AUTHENTICATION_FLOW_WRITE_API_EXCEPTIONS
         self.assertEqual(dispatcher_routes, reviewed)
+
+    def test_every_domain_write_route_has_second_household_http_coverage(self):
+        write_methods = {"POST", "PUT", "PATCH", "DELETE"}
+        runtime_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_path.read_text(encoding="utf-8"))
+        runtime_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_tests = {
+            node.name: node for node in runtime_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        routes_by_name = {}
+        for route in server.app.routes:
+            routes_by_name.setdefault(route.name, []).append(route)
+
+        for name, test_names in DOMAIN_WRITE_SCOPE_TESTS.items():
+            matching_routes = [
+                route for route in routes_by_name.get(name, [])
+                if set(getattr(route, "methods", ()) or ()) & write_methods
+            ]
+            self.assertTrue(matching_routes, f"domain scope inventory route {name} is not registered")
+            self.assertTrue(test_names, f"domain scope inventory route {name} has no mapped live test")
+            for test_name in test_names:
+                self.assertIn(test_name, runtime_tests, f"{name} points to missing test {test_name}")
+            for route in matching_routes:
+                self.assertTrue(
+                    any(
+                        method in write_methods and _scope_route_matches_http_path(route.path, request_path)
+                        for test_name in test_names
+                        for method, request_path in _scope_test_foreign_http_requests(
+                            runtime_tests[test_name], test_name
+                        )
+                    ),
+                    f"{name} ({route.path}) has no mapped live request from a second-household client",
+                )
 
     def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
         direct_post_read_names = {
