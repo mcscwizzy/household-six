@@ -108,7 +108,7 @@ _REVIEWED_QUERY_REGRESSION_ROWS = (
     _reviewed_query_regression_refs("app/documents.py", "SELECT 1 FROM documents WHERE storage_key=",
         ("tests/test_documents.py", "test_storage_keys_are_unique_across_households_sharing_the_file_root"),),
     _reviewed_query_regression_refs("app/server.py", "SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN csrf_tokens",
-        ("tests/test_service.py", "test_server_authentication_queries_execute_in_process")),
+        ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid")),
     _reviewed_query_regression_refs("app/server.py", "UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND EXISTS",
         ("tests/test_service.py", "test_server_authentication_queries_execute_in_process"),),
     _reviewed_query_regression_refs("app/server.py", "UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND user_id=?",
