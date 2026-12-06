@@ -99,7 +99,7 @@ See [implementation status](IMPLEMENTATION_STATUS.md) and the [feature matrix](d
 
 ## Run locally
 
-Requires Python 3.12 and the locked runtime dependencies.
+Requires Python 3.12, the locked runtime dependencies and Poppler's `pdfinfo` utility (`poppler-utils` on Debian/Ubuntu) for PDF uploads. Compose images include Poppler automatically.
 
 ```sh
 python3 -m venv .venv

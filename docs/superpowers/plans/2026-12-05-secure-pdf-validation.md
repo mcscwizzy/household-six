@@ -84,6 +84,6 @@ Evidence: `/usr/bin/pdfinfo` returns exit 0 and `Pages: 1` for the fixture after
 
 - [x] State that PDFs receive bounded Poppler parsing before storage; retain the limitation that there is no antivirus scan or guarantee of malware detection.
 - [x] Run the complete Python suite, compileall, JS view checks, Compose configuration and `git diff --check`.
-- [ ] Commit the verified change on `feat/operation-homefront`.
+- [x] Commit the verified change on `feat/operation-homefront`.
 
 **Verification:** The standard suite passed 574 tests (505 passed, 69 skipped); a separate live document HTTP test passed 1/1. The Playwright run passed Chromium and WebKit with 66 screenshots in `artifacts/e2e/homefront-pdf-validation-20261205/`. The Compose v1.29.2 run with `WITH_LOCAL_OCR=0` verified Poppler-only packaging, parser confinement, PDF upload/preview, restart persistence, and database/file restore into a separate disposable volume. The change does not add schema migrations or alter household data.

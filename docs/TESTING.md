@@ -163,7 +163,7 @@ The latest budget record-management continuation passed the standard Python suit
 
 The custom budget-report continuation passed the standard Python suite (345 tests: 307 passed, 38 optional skips), the focused live-Uvicorn adult-authorization/CSV test, and the full Chromium/WebKit suite. The browser run exercised the custom month range, category totals and CSV download at the supported viewport widths and saved 62 populated-household screenshots under `artifacts/e2e/homefront-budget-custom-range`. Compileall, JavaScript syntax checks and `git diff --check` passed. This local browser run used a disposable loopback app and temporary data directory, which were removed afterward. Push run [#95](https://github.com/mcscwizzy/household-six/actions/runs/47019463789) and PR run [#96](https://github.com/mcscwizzy/household-six/actions/runs/47019471432) passed all five jobs on `82add628`; the PR screenshot artifact [15677374894](https://github.com/mcscwizzy/household-six/actions/runs/47019471432/artifacts/15677374894) is retained through March 3, 2027.
 
-Install the runtime dependencies in a Python 3.12 virtual environment before running tests.
+Install the runtime dependencies in a Python 3.12 virtual environment before running tests. The host test app and PDF upload tests also require Poppler's `pdfinfo` utility (`poppler-utils` on Debian/Ubuntu); Compose installs it in the application image.
 
 ```sh
 python -m pip install --require-hashes -r requirements.lock
