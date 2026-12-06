@@ -1,6 +1,6 @@
 # Backup and restore
 
-For proposed v1.0-rc.35 (schema 50; test commit `db91e4bd7df1387a61ae993b3dae9590c23ea524`), this increment changes no schema, backup format, or storage keys. Push #800 and PR #801 passed all five CI jobs, including Compose restart and restore into a separate disposable volume; each live Python/MCP job ran 595 tests (591 passed, 4 skipped). This does not replace the unverified physical Synology restore and rollback acceptance.
+For proposed v1.0-rc.36 (schema 50; test commit `0f5957d98b02922cd288dd54855a636b7146e27c`), this increment changes no schema, backup format, or storage keys. Documentation-head push #806 and PR #807 passed all five CI jobs, including Compose restart and restore into a separate disposable volume; each live Python/MCP suite ran 596 tests (592 passed, 4 skipped). This remains hosted Compose evidence, not a physical Synology restore and rollback acceptance.
 
 
 CI repeats the archive/restore flow on both branch pushes and pull requests. For proposed v1.0-rc.25 (schema 50; application commit `b00c4d1719193f96b09d1e1d552f27d352aff180`; test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`; docs head `3003c79efe39bec7d7debd969089d37399df2beb`), PDF validation adds no schema migration, household data rewrite or backup format change. Push #698 and PR #699 passed Compose restart and separate-volume restore; a local disposable Compose rehearsal also exercised PDF upload, preview and restored private files. This is hosted/local Linux disposable-volume evidence, not a physical Synology restore test.
