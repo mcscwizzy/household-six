@@ -1,6 +1,6 @@
 # AI evaluation
 
-Proposed v1.0-rc.30 changes browser-side video-container checks only; no model, prompt, routing or inference behavior changed, and no new live-AI evaluation was run (code/test head `ae68cef5995a80486b6f4fc3cc1cd44948e5c9e6`, schema 50). The latest actual local Qwen3.5 0.8B evaluation remains 112/112 checked fixtures at the documented earlier application head. Push #746 and PR #747 passed all four CI jobs, including 584 live Python tests (580 passed, 4 skipped), browser coverage and CodeQL. Do not treat these regression or CI tests as new live-model accuracy evidence.
+Proposed v1.0-rc.31 changes MP4 upload and browser container validation only; no model, prompt, routing or inference behavior changed, and no new live-AI evaluation was run (code/test commit `912707d`, schema 50). The latest actual local Qwen3.5 0.8B evaluation remains 112/112 checked fixtures at the previously documented application head. The current local Python regression suite passed 585 tests (514 passed, 71 skipped); this is not live-model accuracy evidence. Hosted CI is pending for this commit.
 
 
 The latest proposed v1.0-rc.25 application change is PDF upload validation at `b00c4d1719193f96b09d1e1d552f27d352aff180`; the test/CI correction is `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`. Neither changes model routing, prompts or inference configuration, and no new live-model evaluation was run for this continuation. The latest measured result remains the actual `qwen3.5:0.8b` evaluation below at application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`.

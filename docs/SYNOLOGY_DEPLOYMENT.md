@@ -1,6 +1,6 @@
 # Synology deployment guide
 
-Current proposed v1.0-rc.30 deployment evidence (schema 50; code/test head `ae68cef5995a80486b6f4fc3cc1cd44948e5c9e6`): hosted push #746 and PR #747 passed Compose build, health, parser confinement, restart persistence, backup and restore into a separate named volume. These are disposable Linux results, not physical Synology, CPU-architecture, trusted reverse-proxy, iPhone, or iPad acceptance. No NAS deployment occurred; keep the draft until physical household checks are complete.
+Current proposed v1.0-rc.31 local verification is on code/test commit `912707d` (schema 50): the full Python suite passed 585 tests (514 passed, 71 skipped), Chromium and WebKit passed with 64 populated screenshots, and the household-scope inventory passed 41/41. Hosted CI for this commit is pending; the prior #746/#747 Compose restart and separate-volume restore remain the latest Compose evidence. Those disposable Linux results do not establish physical Synology, CPU-architecture, trusted reverse-proxy, iPhone, or iPad acceptance. No NAS deployment occurred; keep the draft until physical household checks are complete.
 
 
 Household Six uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. This is a deployment procedure, not a physical-device acceptance report: the current branch has not been installed on a Synology NAS or accepted on an iPhone/iPad.
