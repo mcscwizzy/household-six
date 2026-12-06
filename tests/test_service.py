@@ -1,9 +1,11 @@
 """Domain and persistence regression tests using disposable SQLite databases."""
+import json
 import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 
 class HouseholdServiceTest(unittest.TestCase):
@@ -59,6 +61,53 @@ class HouseholdServiceTest(unittest.TestCase):
         s.store_csrf(self.con,"session-hash","foreign-household-token","other")
         count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
         self.assertEqual(count, 2)
+
+    def test_server_authentication_queries_execute_in_process(self):
+        from app import accounts, database
+
+        s = self.service
+        original_password = "A disposable parent passphrase"
+        self.con.execute("UPDATE users SET password_hash=? WHERE id='parent'", (s.pw_hash(original_password),))
+        self.con.commit()
+
+        def context(path, token=None, route_name="write_api"):
+            request = SimpleNamespace(
+                headers={}, client=SimpleNamespace(host="127.0.0.1"),
+                cookies={s.COOKIE: token} if token else {},
+                url=SimpleNamespace(path=path), scope={"route": SimpleNamespace(name=route_name)},
+                path_params={}, query_params={},
+            )
+            return s.RequestContext(request)
+
+        login = context("/api/login").login({"username": "parent", "password": original_password})
+        self.assertEqual(login.status_code, 200)
+        token = login.headers["set-cookie"].split(";", 1)[0].partition("=")[2]
+        me = context("/api/me", token).read()
+        csrf = json.loads(me.body)["csrf"]
+
+        second_login = context("/api/login").open_session("parent")
+        second_token = second_login.headers["set-cookie"].split(";", 1)[0].partition("=")[2]
+        changed = context("/api/password", token).write({
+            "csrf": csrf, "currentPassword": original_password,
+            "newPassword": "A replacement parent passphrase",
+        })
+        self.assertEqual(changed.status_code, 200)
+        with s.connect() as connection:
+            remaining = connection.execute("SELECT 1 FROM sessions WHERE id_hash=?",
+                                           (s.digest(second_token),)).fetchone()
+        self.assertIsNone(remaining)
+
+        actor = {"id": "parent", "household_id": "home", "role": "owner"}
+        accounts.set_parent_pin(database.engine(s.DB_PATH), actor, "539182")
+        managed = accounts.create_managed_child(database.engine(s.DB_PATH), actor, "Managed child")
+        profile_login = context("/api/login").open_session("parent")
+        profile_token = profile_login.headers["set-cookie"].split(";", 1)[0].partition("=")[2]
+        switched = context("/api/profiles/switch", profile_token, "profiles.switch").write({
+            "csrf": json.loads(profile_login.body)["csrf"], "targetId": managed["id"], "pin": "539182",
+        })
+        self.assertEqual(switched.status_code, 200)
+        logged_out = context("/api/logout", profile_token).write({"csrf": json.loads(switched.body)["csrf"]})
+        self.assertEqual(logged_out.status_code, 204)
 
     def test_household_queries_do_not_leak_other_household(self):
         s=self.service
