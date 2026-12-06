@@ -1,6 +1,6 @@
 # AI evaluation
 
-Proposed v1.0-rc.36 carries forward the latest actual qwen3.5:0.8b evaluation on unchanged application code (schema 50; evaluation checkout `9998d84d1865bc46306553e07214e6e825fd54fa`): 112/112 checked fixtures passed (106 deterministic paths, 6 live model calls, zero evaluator-confirmed fixture mutations). This test-only continuation at `0f5957d98b02922cd288dd54855a636b7146e27c` did not rerun live inference or collect new resource measurements; see the limitations and detailed results below.
+Proposed v1.0-rc.37 carries forward the latest actual `qwen3.5:0.8b` evaluation on unchanged application code (schema 50; evaluation checkout `9998d84d1865bc46306553e07214e6e825fd54fa`): 112/112 checked fixtures passed (106 deterministic paths, 6 live model calls, zero evaluator-confirmed fixture mutations). Test-only commit `9161bf2d33e34e9d896dad540205e40acf540228` changed no inference code and did not run new live inference or resource sampling; see the evaluation limitations and detailed results below.
 
 
 Historical v1.0-rc.25 PDF validation commit `b00c4d1719193f96b09d1e1d552f27d352aff180` and test/CI correction `036aa8f22c840b7a00d9d681d5522f3ad16c59d1` did not change model routing, prompts or inference configuration. Its then-latest measured result was the actual `qwen3.5:0.8b` evaluation at application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`; the newer December 6 evaluation is documented below.
