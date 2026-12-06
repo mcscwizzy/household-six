@@ -43,6 +43,24 @@ def load(database, user, list_id):
                 "items": [dict(item) for item in result]}
 
 
+def load_all(database, user):
+    """Load every household shopping list and its active items in one scoped read."""
+    household = user["household_id"]
+    with database.connect() as connection:
+        lists = [DEFAULT_LIST, *(dict(entry) for entry in statement(
+            connection, "SELECT id,name FROM shopping_lists WHERE household_id=:h ORDER BY name,id",
+            h=household,
+        ).mappings())]
+        items_by_list = {entry["id"]: [] for entry in lists}
+        result = statement(connection, items("1=1") + " ORDER BY completed, category COLLATE NOCASE,"
+                           " title COLLATE NOCASE,id", h=household).mappings()
+        for item in result:
+            list_id = item["shopping_list_id"] or "default"
+            if list_id in items_by_list:
+                items_by_list[list_id].append(dict(item))
+        return {"lists": [{**entry, "items": items_by_list[entry["id"]]} for entry in lists]}
+
+
 def add_item(connection, user, list_id, item_id, fields):
     household = user["household_id"]
     find_list(connection, household, list_id)
