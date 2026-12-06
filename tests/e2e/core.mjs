@@ -2203,7 +2203,21 @@ for (const engine of engines) {
   await adultReplayRequest;
 
   await page.locator('button[data-nav=more]:visible').click();
-  await page.getByRole('heading', { name: 'More', exact: true }).waitFor();
+  try {
+    await page.getByRole('heading', { name: 'More', exact: true }).waitFor();
+  } catch (error) {
+    const snapshot = await page.evaluate(() => ({
+      online: navigator.onLine,
+      headings: Array.from(document.querySelectorAll('h1,h2'))
+        .map(element => element.textContent?.trim()).filter(Boolean),
+      visibleNavigation: Array.from(document.querySelectorAll('button[data-nav]'))
+        .filter(element => element.getClientRects().length)
+        .map(element => ({ view: element.dataset.nav, active: element.classList.contains('active') })),
+      visibleError: document.querySelector('.notice.error')?.textContent?.trim() || null,
+    })).catch(() => ({ pageClosed: true }));
+    console.error(`${engine.name()} failed to render More after navigation: ${JSON.stringify(snapshot)}`);
+    throw error;
+  }
   await page.locator('button[data-nav=members]:visible').click();
   await page.getByRole('heading', { name: 'Members', exact: true }).waitFor();
   const raceManagedCard = page.locator('article.card.domain-row').filter({ hasText: managedName });
