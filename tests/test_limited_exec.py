@@ -13,9 +13,18 @@ import unittest
 from app import limited_exec
 
 
+def sandbox_python_executable():
+    for candidate in (sys.executable, "/usr/bin/python3"):
+        resolved = os.path.realpath(candidate)
+        if resolved.startswith("/usr/") and os.access(resolved, os.X_OK):
+            return resolved
+    return None
+
+
 def parser_sandbox_available():
     if (not sys.platform.startswith("linux")
-            or platform.machine().lower() not in limited_exec._NETWORK_SYSCALLS):
+            or platform.machine().lower() not in limited_exec._NETWORK_SYSCALLS
+            or sandbox_python_executable() is None):
         return False
     try:
         return limited_exec._landlock_abi_version() >= 1
@@ -29,6 +38,7 @@ class LimitedExecTest(unittest.TestCase):
     @unittest.skipUnless(parser_sandbox_available(), "Linux Landlock parser sandbox is unavailable")
     def test_exec_applies_pdf_and_ocr_resource_limits_before_replacing_itself(self):
         script = Path(limited_exec.__file__)
+        parser_python = sandbox_python_executable()
         probe = """import json,resource
 names=('RLIMIT_CPU','RLIMIT_AS','RLIMIT_FSIZE','RLIMIT_NOFILE','RLIMIT_STACK','RLIMIT_CORE')
 print(json.dumps({name:resource.getrlimit(getattr(resource,name)) for name in names}))
@@ -36,7 +46,7 @@ print(json.dumps({name:resource.getrlimit(getattr(resource,name)) for name in na
         for mode, cpu in (("pdf", 6), ("ocr", 17)):
             with self.subTest(mode=mode):
                 completed = subprocess.run(
-                    [sys.executable, str(script), mode, sys.executable, "-c", probe],
+                    [sys.executable, str(script), mode, parser_python, "-c", probe],
                     check=True, capture_output=True, text=True, timeout=5,
                     env={"PATH": os.environ.get("PATH", os.defpath)},
                 )
@@ -52,6 +62,11 @@ print(json.dumps({name:resource.getrlimit(getattr(resource,name)) for name in na
     def test_exec_rejects_a_relative_executable(self):
         with self.assertRaises(ValueError):
             limited_exec.exec_limited("pdf", ["pdftotext"])
+
+    @unittest.skipUnless(parser_sandbox_available(), "Linux Landlock parser sandbox is unavailable")
+    def test_exec_rejects_an_executable_outside_the_system_image(self):
+        with self.assertRaisesRegex(ValueError, "system image"):
+            limited_exec._restrict_filesystem(["/opt/runner/python"], [])
 
     @unittest.skipUnless(parser_sandbox_available(), "Linux Landlock parser sandbox is unavailable")
     def test_exec_confines_parser_file_reads_to_the_input_and_system_files(self):
@@ -78,12 +93,14 @@ print(json.dumps({'input':readable(sys.argv[1]),'private':readable(sys.argv[2]),
 """
             bootstrap = (
                 "import sys; from app.limited_exec import exec_limited; "
-                "exec_limited('pdf',[sys.executable,'-c',sys.argv[1],*sys.argv[2:]], "
-                "read_paths=[sys.argv[2]])"
+                "parser,probe,allowed,secret=sys.argv[1:5]; "
+                "exec_limited('pdf',[parser,'-c',probe,allowed,secret], read_paths=[allowed])"
             )
             completed = subprocess.run(
-                [sys.executable, "-c", bootstrap, probe, str(allowed), str(secret)],
+                [sys.executable, "-c", bootstrap, sandbox_python_executable(),
+                 probe, str(allowed), str(secret)],
                 check=True, capture_output=True, text=True, timeout=5,
+                env={"PATH": os.environ.get("PATH", os.defpath)},
             )
             self.assertEqual(json.loads(completed.stdout), {
                 "input": True, "private": False, "system": True, "write": False,
@@ -107,11 +124,12 @@ print(json.dumps({'denied':denied}))
 """
         bootstrap = (
             "import sys; from app.limited_exec import exec_limited; "
-            "exec_limited('ocr',[sys.executable,'-c',sys.argv[1]])"
+            "parser,probe=sys.argv[1:3]; exec_limited('ocr',[parser,'-c',probe])"
         )
         completed = subprocess.run(
-            [sys.executable, "-c", bootstrap, probe],
+            [sys.executable, "-c", bootstrap, sandbox_python_executable(), probe],
             check=True, capture_output=True, text=True, timeout=5,
+            env={"PATH": os.environ.get("PATH", os.defpath)},
         )
         self.assertEqual(json.loads(completed.stdout), {"denied": True})
 
