@@ -128,6 +128,49 @@ DIRECT_TARGET_WRITE_SCOPE_TESTS = {
 }
 
 
+# The shared request dispatcher also owns household-scoped writes and POST
+# reads whose routes are not represented by a named domain-write operation.
+# Track those concrete method/path pairs separately from public setup, login,
+# invitation redemption, logout and self-password operations.
+DISPATCHED_WRITE_SCOPE_TESTS = {
+    ("POST", "/api/items"): ("test_cross_household_api_cannot_read_or_modify_identified_records",),
+    ("POST", "/api/items/{item_id}/complete"): (
+        "test_cross_household_api_cannot_read_or_modify_identified_records",
+    ),
+    ("POST", "/api/members"): (
+        "test_account_management_write_routes_enforce_role_and_household_scope_over_http",
+    ),
+    ("POST", "/api/sessions/list"): (
+        "test_account_management_write_routes_enforce_role_and_household_scope_over_http",
+    ),
+    ("POST", "/api/members/managed-child"): (
+        "test_invitation_claim_and_parent_pin_managed_profile_switch",
+    ),
+    ("PUT", "/api/parent-pin"): ("test_invitation_claim_and_parent_pin_managed_profile_switch",),
+    ("POST", "/api/invitations"): (
+        "test_account_management_write_routes_enforce_role_and_household_scope_over_http",
+    ),
+    ("POST", "/api/reminders"): (
+        "test_cross_household_reminder_review_and_habit_writes_are_hidden",
+    ),
+    ("DELETE", "/api/reminders/{reminder_id}"): (
+        "test_notification_read_and_reminder_cancel_are_scoped_to_the_member",
+    ),
+    ("POST", "/api/notifications/{notification_id}/read"): (
+        "test_notification_read_and_reminder_cancel_are_scoped_to_the_member",
+    ),
+    ("PUT", "/api/notifications/preferences"): (
+        "test_notification_preferences_are_member_scoped_and_display_cannot_change_them",
+    ),
+    ("PUT", "/api/dashboard/preferences"): (
+        "test_today_preferences_are_persistent_versioned_and_self_scoped",
+    ),
+    ("PUT", "/api/dashboard/display-preferences"): (
+        "test_wall_display_preferences_are_shared_and_role_protected",
+    ),
+}
+
+
 DIRECT_HANDLER_SCOPE_TESTS = {
     "calendar.provider.connect": ("test_google_provider_oauth_is_adult_only_one_use_and_session_bound",),
     "calendar.provider.disconnect": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
@@ -898,6 +941,35 @@ def test_scope(self):
                             foreign_linked_tests,
                             f"{name} ({route.path}) has no mapped live HTTP request from a second-household client",
                         )
+
+        for (method, path), test_names in DISPATCHED_WRITE_SCOPE_TESTS.items():
+            matching_routes = [
+                route for route_group in routes_by_name.values() for route in route_group
+                if method in (getattr(route, "methods", ()) or ())
+                and _scope_route_matches_http_path(path, route.path)
+            ]
+            self.assertTrue(matching_routes, f"dispatcher scope path {method} {path} is not registered")
+            for route in matching_routes:
+                self.assertTrue(
+                    any(
+                        request_method == method and _scope_route_matches_http_path(route.path, request_path)
+                        for test_name in test_names
+                        for request_method, request_path in _scope_test_http_requests(
+                            runtime_test_nodes[test_name]
+                        )
+                    ),
+                    f"{method} {route.path} has no mapped live dispatcher scope request",
+                )
+                self.assertTrue(
+                    any(
+                        request_method == method and _scope_route_matches_http_path(route.path, request_path)
+                        for test_name in test_names
+                        for request_method, request_path in _scope_test_foreign_http_requests(
+                            runtime_test_nodes[test_name], test_name
+                        )
+                    ),
+                    f"{method} {route.path} has no mapped request from a second-household client",
+                )
 
     def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
         direct_post_read_names = {

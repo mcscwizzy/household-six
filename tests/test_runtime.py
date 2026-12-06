@@ -920,6 +920,8 @@ class RuntimeTest(unittest.TestCase):
     def test_notification_preferences_are_member_scoped_and_display_cannot_change_them(self):
         clients = {role: self.client() for role in ("owner", "adult", "child", "display")}
         owner_auth = self.setup_owner(clients["owner"])
+        foreign = self.client()
+        foreign_auth = self.setup_foreign_owner(foreign)
         auth = {"owner": owner_auth}
         for role in ("adult", "child", "display"):
             self.assertEqual(self.request(clients["owner"], "/api/members", {
@@ -941,6 +943,14 @@ class RuntimeTest(unittest.TestCase):
                                       method="PUT")[0], 200)
         self.assertEqual(self.request(clients["adult"], "/api/notifications")[1]["preferences"]["enabled"], False)
         self.assertEqual(self.request(clients["child"], "/api/notifications")[1]["preferences"]["quietStart"], "20:30")
+        self.assertEqual(self.request(clients["owner"], "/api/notifications")[1]["preferences"]["enabled"], True)
+        foreign_preferences_status, foreign_preferences = self.request(foreign, "/api/notifications/preferences", {
+            "csrf": foreign_auth["csrf"], "enabled": False, "quietStart": "22:30",
+            "quietEnd": "06:30", "timezone": "America/Chicago",
+        }, method="PUT")
+        self.assertEqual(foreign_preferences_status, 200)
+        self.assertEqual(foreign_preferences["enabled"], False)
+        self.assertEqual(self.request(foreign, "/api/notifications")[1]["preferences"]["quietStart"], "22:30")
         self.assertEqual(self.request(clients["owner"], "/api/notifications")[1]["preferences"]["enabled"], True)
         self.assertEqual(self.request(clients["display"], "/api/notifications/preferences", {
             "csrf": auth["display"]["csrf"], "enabled": False,
@@ -1067,6 +1077,18 @@ class RuntimeTest(unittest.TestCase):
                 (reminder["id"], owner_auth["user"]["householdId"]),
             ).fetchone()
         self.assertEqual(stored_reminder, ("Owner household pickup", reminder["version"]))
+        foreign_reminder_status, foreign_reminder = self.request(foreign, "/api/reminders", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "title": "Foreign household pickup", "category": "routine", "dueAt": due_at,
+            "memberIds": [foreign_auth["user"]["id"]], "recurrence": "once", "interval": 1,
+        })
+        self.assertEqual(foreign_reminder_status, 201)
+        self.assertIn(foreign_reminder["id"], {
+            entry["id"] for entry in self.request(foreign, "/api/notifications")[1]["reminders"]
+        })
+        self.assertNotIn(foreign_reminder["id"], {
+            entry["id"] for entry in self.request(owner, "/api/notifications")[1]["reminders"]
+        })
 
         chore_status, chore = self.request(owner, "/api/chores", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
@@ -1945,7 +1967,16 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(self.request(first, "/api/items", replay)[1]["id"], original["id"])
         self.assertEqual(self.request(first, "/api/items", {**replay, "title": "Changed content"})[0], 409)
-        self.assertEqual(self.request(second, "/api/items?kind=task")[1]["items"], [])
+        foreign_task_status, foreign_task = self.request(second, "/api/items", {
+            "csrf": second_login["csrf"], "mutationId": str(uuid.uuid4()),
+            "kind": "task", "title": "Second household task",
+        })
+        self.assertEqual(foreign_task_status, 201)
+        owner_tasks = self.request(first, "/api/items?kind=task")[1]["items"]
+        foreign_tasks = self.request(second, "/api/items?kind=task")[1]["items"]
+        self.assertIn(original["id"], {item["id"] for item in owner_tasks})
+        self.assertNotIn(foreign_task["id"], {item["id"] for item in owner_tasks})
+        self.assertEqual([item["id"] for item in foreign_tasks], [foreign_task["id"]])
 
     def test_foreign_household_cannot_change_recipe_favorite_over_http(self):
         first, second = self.client(), self.client()
@@ -3606,6 +3637,8 @@ class RuntimeTest(unittest.TestCase):
     def test_wall_display_preferences_are_shared_and_role_protected(self):
         owner, child, display, adult = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
+        foreign = self.client()
+        foreign_auth = self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         child_member = None
         for name, role in (("child", "child"), ("display", "display"), ("adult", "adult")):
@@ -3644,6 +3677,14 @@ class RuntimeTest(unittest.TestCase):
         }, method="PUT")
         self.assertEqual((status, adult_saved["version"], adult_saved["showClock"]), (200, 2, True))
         self.assertEqual(self.request(display, "/api/dashboard/display-preferences")[1], adult_saved)
+        foreign_status, foreign_saved = self.request(foreign, "/api/dashboard/display-preferences", {
+            **payload, "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "expectedVersion": 0, "enabledWidgets": ["meals"],
+        }, method="PUT")
+        self.assertEqual((foreign_status, foreign_saved["version"], foreign_saved["enabledWidgets"]),
+                         (200, 1, ["meals"]))
+        self.assertEqual(self.request(foreign, "/api/dashboard/display-preferences")[1], foreign_saved)
+        self.assertEqual(self.request(owner, "/api/dashboard/display-preferences")[1], adult_saved)
         self.assertEqual(self.request(child, "/api/dashboard/display-preferences", {
             **payload, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 2,
         }, method="PUT")[0], 403)
@@ -3885,6 +3926,17 @@ class RuntimeTest(unittest.TestCase):
 
         foreign = self.client()
         foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_member_status, foreign_member = self.request(foreign, "/api/members", {
+            "csrf": foreign_auth["csrf"], "displayName": "Foreign child", "username": "foreign-child",
+            "role": "child", "password": "A foreign household passphrase",
+        })
+        self.assertEqual(foreign_member_status, 201)
+        self.assertIn(foreign_member["id"], {
+            member["id"] for member in self.request(foreign, "/api/members")[1]["members"]
+        })
+        self.assertNotIn(foreign_member["id"], {
+            member["id"] for member in self.request(clients["owner"], "/api/members")[1]["members"]
+        })
         self.assertEqual(self.request(foreign, profile_path, {
             "csrf": foreign_auth["csrf"], "targetId": member_ids["child"],
             "displayName": "Foreign edit",
@@ -3920,6 +3972,11 @@ class RuntimeTest(unittest.TestCase):
             }, method="POST")
             self.assertEqual(status, 200)
             self.assertTrue(sessions["sessions"])
+        foreign_sessions_status, foreign_sessions = self.request(foreign, sessions_path, {
+            "csrf": foreign_auth["csrf"], "targetId": foreign_auth["user"]["id"],
+        }, method="POST")
+        self.assertEqual(foreign_sessions_status, 200)
+        self.assertTrue(foreign_sessions["sessions"])
         for role in ("adult", "child"):
             self.assertEqual(self.request(clients[role], sessions_path, {
                 "csrf": auth[role]["csrf"], "targetId": member_ids["owner"],
@@ -3960,6 +4017,16 @@ class RuntimeTest(unittest.TestCase):
             "csrf": auth["admin"]["csrf"], "role": "child",
         })
         self.assertEqual(status, 201)
+        foreign_invitation_status, foreign_invitation = self.request(foreign, invitations_path, {
+            "csrf": foreign_auth["csrf"], "role": "child",
+        })
+        self.assertEqual(foreign_invitation_status, 201)
+        self.assertIn(foreign_invitation["id"], {
+            entry["id"] for entry in self.request(foreign, invitations_path)[1]["invitations"]
+        })
+        self.assertNotIn(foreign_invitation["id"], {
+            entry["id"] for entry in self.request(clients["owner"], invitations_path)[1]["invitations"]
+        })
         self.assertEqual(self.request(foreign, f"{invitations_path}/{invitation['id']}", {
             "csrf": foreign_auth["csrf"],
         }, method="DELETE")[0], 404)
