@@ -895,6 +895,12 @@ def binding_expression_uses_request_body(expression, assignments, body_names, de
             assignments[expression.id], assignments, body_names, depth + 1,
             visited | {expression.id},
         )
+    if isinstance(expression, ast.Attribute):
+        key = ast.unparse(expression)
+        if key not in visited and key in assignments:
+            return binding_expression_uses_request_body(
+                assignments[key], assignments, body_names, depth + 1, visited | {key},
+            )
     return any(binding_expression_uses_request_body(child, assignments, body_names, depth + 1, visited)
                for child in ast.iter_child_nodes(expression))
 
@@ -917,46 +923,89 @@ def _assignments_before_call(call, parents):
             yield child
             yield from scoped_nodes(child)
 
-    nodes = sorted(scoped_nodes(scope), key=lambda item: (getattr(item, "lineno", 0),
-                                                           getattr(item, "col_offset", 0)))
-
-    def conditional_assignment(node):
+    def conditional_assignment(node, assignment_scope):
         parent = node
         while parent in parents:
             parent = parents[parent]
-            if parent is scope:
+            if parent is assignment_scope:
                 return False
             if isinstance(parent, (ast.If, ast.Try, ast.TryStar, ast.For, ast.AsyncFor, ast.While, ast.Match)):
                 return True
         return False
 
-    def save_assignment(name, value, conditional):
-        if not isinstance(name, ast.Name):
-            return
+    def assignment_key(target, *, include_names):
+        if include_names and isinstance(target, ast.Name):
+            return target.id
+        if (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                and target.value.id == "self"):
+            return ast.unparse(target)
+        return None
+
+    def save_assignment(key, value, conditional, target_assignments):
         if not conditional:
-            assignments[name.id] = value
+            target_assignments[key] = value
             return
-        previous = assignments.get(name.id)
+        previous = target_assignments.get(key)
         options = list(previous) if isinstance(previous, list) else ([previous] if previous is not None else [])
         options.append(value)
-        assignments[name.id] = options
+        target_assignments[key] = options
 
-    for node in nodes:
-        if getattr(node, "lineno", 0) >= call.lineno:
-            continue
-        if isinstance(node, ast.Assign):
-            conditional = conditional_assignment(node)
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    save_assignment(target, node.value, conditional)
-                elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
-                    if len(target.elts) == len(node.value.elts):
-                        for name, value in zip(target.elts, node.value.elts):
-                            save_assignment(name, value, conditional)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
-            save_assignment(node.target, node.value, conditional_assignment(node))
-        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-            assignments.pop(node.target.id, None)
+    def assignments_in(function, *, include_names, before_line=None):
+        target_assignments = {}
+        function_nodes = sorted(scoped_nodes(function), key=lambda item: (getattr(item, "lineno", 0),
+                                                                            getattr(item, "col_offset", 0)))
+        for node in function_nodes:
+            if before_line is not None and getattr(node, "lineno", 0) >= before_line:
+                continue
+            if isinstance(node, ast.Assign):
+                conditional = conditional_assignment(node, function)
+                for target in node.targets:
+                    key = assignment_key(target, include_names=include_names)
+                    if key is not None:
+                        save_assignment(key, node.value, conditional, target_assignments)
+                    elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
+                        if len(target.elts) == len(node.value.elts):
+                            for name, value in zip(target.elts, node.value.elts):
+                                key = assignment_key(name, include_names=include_names)
+                                if key is not None:
+                                    save_assignment(key, value, conditional, target_assignments)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                key = assignment_key(node.target, include_names=include_names)
+                if key is not None:
+                    save_assignment(key, node.value, conditional_assignment(node, function), target_assignments)
+            elif isinstance(node, ast.AugAssign):
+                key = assignment_key(node.target, include_names=include_names)
+                if key is not None:
+                    target_assignments.pop(key, None)
+        return target_assignments
+
+    # Carry constructor scope into member methods only while no other method
+    # can rebind that instance attribute; ambiguous object state stays untrusted.
+    owner = call
+    while owner in parents:
+        owner = parents[owner]
+        if isinstance(owner, ast.ClassDef):
+            initializer = next((node for node in owner.body if isinstance(node, ast.FunctionDef)
+                                and node.name == "__init__"), None)
+            if initializer is not None and scope is not initializer:
+                instance_values = assignments_in(initializer, include_names=False)
+                reassigned = set()
+                for method in owner.body:
+                    if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or method is initializer:
+                        continue
+                    for node in scoped_nodes(method):
+                        targets = node.targets if isinstance(node, ast.Assign) else (
+                            [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign)) else []
+                        )
+                        reassigned.update(key for key in (assignment_key(target, include_names=False)
+                                                          for target in targets) if key is not None)
+                for key in reassigned:
+                    if key in instance_values:
+                        instance_values[key] = None
+                assignments.update(instance_values)
+            break
+
+    assignments.update(assignments_in(scope, include_names=True, before_line=call.lineno))
     return assignments
 
 
@@ -974,6 +1023,12 @@ def _mapping_value_expression(expression, key, assignments, depth=0, visited=Non
             return None
         return _mapping_value_expression(assignments[expression.id], key, assignments, depth + 1,
                                          visited | {expression.id})
+    if isinstance(expression, ast.Attribute):
+        name = ast.unparse(expression)
+        if name in visited or name not in assignments:
+            return None
+        return _mapping_value_expression(assignments[name], key, assignments, depth + 1,
+                                         visited | {name})
     if isinstance(expression, ast.Dict):
         result = None
         for candidate, value in zip(expression.keys, expression.values):
@@ -1101,7 +1156,7 @@ def literal_tenant_inserts_using_request_body():
     observed = 0
     body_names = REQUEST_BODY_NAMES
     for source in sorted((ROOT / "app").rglob("*.py")):
-        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+        if "db_migrations" in source.parts or source.name == "database.py":
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
         constants = module_sql_constants(tree, source)
@@ -1159,6 +1214,13 @@ def _trusted_household_source(expression, assignments, depth=0, visited=None):
             return False
         return _trusted_household_source(
             assignments[expression.id], assignments, depth + 1, visited | {expression.id},
+        )
+    if isinstance(expression, ast.Attribute):
+        name = ast.unparse(expression)
+        if name in visited or name not in assignments:
+            return False
+        return _trusted_household_source(
+            assignments[name], assignments, depth + 1, visited | {name},
         )
     if isinstance(expression, ast.Subscript):
         key = expression.slice
@@ -1246,7 +1308,7 @@ def literal_tenant_inserts_with_untrusted_scope():
     untrusted = set()
     observed = 0
     for source in sorted((ROOT / "app").rglob("*.py")):
-        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+        if "db_migrations" in source.parts or source.name == "database.py":
             continue
         source_name = str(source.relative_to(ROOT))
         tree = ast.parse(source.read_text(encoding="utf-8"))
@@ -1758,6 +1820,34 @@ def save(user, data, choose_request_value, connection):
         observed, untrusted = detector()
         self.assertGreater(observed, 0)
         self.assertEqual(untrusted, set())
+
+    def test_instance_attribute_insert_bindings_follow_mutation_constructor_scope(self):
+        source_path = ROOT / "app/mutations.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        mutation = next(node for node in tree.body
+                        if isinstance(node, ast.ClassDef) and node.name == "Mutation")
+        finish = next(node for node in mutation.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "finish")
+        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        constants = module_sql_constants(tree, source_path)
+        scope_nodes_cache = {}
+        writes = []
+        for call in ast.walk(finish):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                continue
+            if call.func.id != "statement" or len(call.args) < 2:
+                continue
+            sql = sql_for_call(tree, call, call.args[1], constants, parents, scope_nodes_cache)
+            if re.match(r"\s*INSERT\s+INTO\s+(?:mutation_receipts|audit_log)\b", sql, re.IGNORECASE):
+                writes.append(call)
+
+        self.assertEqual(len(writes), 2)
+        for call in writes:
+            assignments = _assignments_before_call(call, parents)
+            expression = _insert_binding_expression(call, ("named", "household"), assignments)
+            self.assertIsNotNone(expression)
+            self.assertTrue(_trusted_household_source(expression, assignments))
+            self.assertFalse(binding_expression_uses_request_body(expression, assignments, REQUEST_BODY_NAMES))
 
     def test_trusted_scope_source_detector_rejects_arbitrary_household_values(self):
         detector = globals().get("_trusted_household_source")
