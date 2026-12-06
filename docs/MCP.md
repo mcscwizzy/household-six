@@ -1,6 +1,6 @@
 # Private MCP
 
-Proposed Household Six v1.0-rc.21 (schema 50; application head `face98629a77b9e08a559fed6b1731a8bc94093e`; test head `e4dc9c47157b8b36d06cd4cebe874a8963e14fbf`): this local parser-confinement change does not change MCP code or protocol behavior. Push #672 and PR #673 passed all four CI jobs, including live MCP, authorization and browser coverage. Dedicated client interoperability evidence remains the earlier schema-48 run below. MCP remains disabled by default; no third-party client or reverse-proxy acceptance was performed for this candidate.
+Proposed Household Six v1.0-rc.25 (schema 50; application commit `b00c4d1719193f96b09d1e1d552f27d352aff180`; test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`): PDF upload validation does not change MCP code or protocol behavior. Push #692 and PR #693 passed all four CI jobs, including live MCP, authorization, Compose restore and Chromium/WebKit. Dedicated client interoperability evidence remains the earlier schema-48 run below. MCP remains disabled by default; no third-party client or reverse-proxy acceptance was performed for this candidate.
 
 MCP is optional and disabled by default. The app offers local stdio and, when separately enabled, authenticated Streamable HTTP. Both use the same SQLite database, household domain services, scoped expiring credentials and confirmation-gated proposals. MCP does not expose uploaded documents, emergency details, budgets, arbitrary files, SQL or administrative secrets.
 

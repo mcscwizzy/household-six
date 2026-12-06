@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-### Current v1.0-rc.24 candidate verification
+### Current proposed v1.0-rc.25 candidate verification
 
-- On documentation/test head `8b28f673297dde12b5dd43d5e5e29fafd7eddbc1` (schema 50; no application code change from `0beedaee`), the local suite passed 570 tests (501 passed, 69 skipped); all 12 JS view tests, compileall, Compose configuration and diff checks passed.
-- Push #686 and PR #687 passed all four jobs. Both live Python jobs passed 570 tests (565 passed, 5 skipped); Compose restart/separate-volume restore, dependency audits, CodeQL, Chromium and WebKit passed. Browser artifacts contain 66 screenshots each: [push](https://github.com/mcscwizzy/household-six/actions/runs/47601805923/artifacts/15966768559) and [PR](https://github.com/mcscwizzy/household-six/actions/runs/47601809497/artifacts/15967209474).
-- Dependency audits found no known advisories; this does not prove zero vulnerabilities. Physical NAS/iPhone/iPad/household acceptance and the broader query/object-isolation audit remain incomplete.
+- On application commit `b00c4d1719193f96b09d1e1d552f27d352aff180` (schema 50), PDF uploads gained bounded sandboxed Poppler validation of their cross-reference structure before durable storage. Test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1` installs Poppler for host test jobs and scrolls lazy PDF previews into view in browser coverage.
+- The local suite passed 575 tests (506 passed, 69 skipped) in 274.920 seconds; all 12 JS view checks, compileall, Compose configuration and diff checks passed. Chromium/WebKit passed with 66 local screenshots.
+- Push #692 and PR #693 passed all four jobs. Each live Python run completed 575 tests (571 passed, 4 skipped); Compose parser confinement, restart and separate-volume restore, audits, CodeQL, Chromium and WebKit passed. Artifacts contain 66 screenshots each: [push 15970570456](https://github.com/mcscwizzy/household-six/actions/runs/47607947778/artifacts/15970570456) and [PR 15970471077](https://github.com/mcscwizzy/household-six/actions/runs/47607952885/artifacts/15970471077).
+- Audits found no known advisories; this does not prove zero vulnerabilities. No new AI evaluation was run. Physical NAS/iPhone/iPad/household acceptance, real provider acceptance and the broad runtime query/object-isolation audit remain incomplete.
 
 ### Current local AI evaluation
 
