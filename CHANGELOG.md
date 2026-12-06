@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Shared read-dispatch scope coverage
+
+- Added a fail-closed inventory requiring live household-scope tests for every GET route handled by the shared `read_api` dispatcher.
+- Added two-household Uvicorn coverage for all eight `/api/items?kind=...` projections: event, task, shopping, meal, inventory, recipe, announcement and reward.
+- On test commit `2fe584ebafa46c2863dcda51526bfa4dd754b5bf`, the standard local suite passed 570 tests (501 passed, 69 skipped), and the focused live authorization/scope suite passed 7/7 in 17.723 seconds. All 12 JavaScript view checks, compileall, Compose configuration and diff checks passed. CI is pending. There is no application/schema change; live tests used disposable synthetic households, and no existing household data was accessed. The broader runtime query/object-isolation audit remains incomplete.
+
 ### Parser descendant cleanup
 
 - Parser timeouts and successful leader exit now terminate the full process group. Seccomp denies `setsid`, `setpgid` and kill-family signaling so descendants stay in the cleanup group and cannot signal the parent; Linux waits without reaping the leader until that cleanup is sent.
