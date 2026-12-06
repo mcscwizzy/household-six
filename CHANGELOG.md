@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Confined local document parsers
+
+- Poppler and Tesseract now run through the existing bounded helper under Linux Landlock filesystem rules and a seccomp filter that denies network and selected process/privilege syscalls. The parser can read its generated input and system runtime files only; unsupported kernels or architectures fail closed. This does not add antivirus scanning or full PDF structural validation.
+- On code/test head `face98629a77b9e08a559fed6b1731a8bc94093e`, the full Python suite passed 560 tests (492 passed, 68 skipped), all 12 JavaScript view checks, compileall, JavaScript syntax, Compose configuration, diff checks, and the local file-boundary smoke. Host network denial is unverified because the host already blocks sockets. The populated Chromium/WebKit journey passed with 64 screenshots in `artifacts/e2e/homefront-parser-sandbox-face986/`; Compose CI is pending. No schema migration or household data changed.
+
 ### Authorization route-scope inventory
 
 - The test-only direct API scope inventory resolves nested local request helpers, preserves method/path pairings from each tuple-loop row, and refuses to guess an unresolved explicit method. It matches exact registered HTTP route shapes so iteration values cannot cross-pair and falsely claim route coverage.
