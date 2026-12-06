@@ -1,6 +1,6 @@
 # Private MCP
 
-Proposed v1.0-rc.28 makes no MCP runtime or protocol change. Push #736 and PR #737 passed the full CI suite, including live MCP unit/static coverage, Compose restore, CodeQL and browser jobs. MCP remains disabled by default; client interoperability, provider credentials and physical reverse-proxy acceptance were not performed for this test-only continuation.
+Proposed v1.0-rc.29 makes no MCP runtime or protocol change. The live Python/MCP suite passed 584 tests (580 passed, 4 skipped). MCP remains disabled by default; no client interoperability, provider credential, or physical reverse-proxy acceptance was performed for this test-only continuation. The browser and Compose checks also passed; see [testing evidence](TESTING.md) for the exact local runs.
 
 Proposed Household Six v1.0-rc.25 (schema 50; application commit `b00c4d1719193f96b09d1e1d552f27d352aff180`; test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`; docs head `3003c79efe39bec7d7debd969089d37399df2beb`): PDF upload validation does not change MCP code or protocol behavior. Push #698 and PR #699 passed all four CI jobs, including live MCP, authorization, Compose restore and Chromium/WebKit. Dedicated client interoperability evidence remains the earlier schema-48 run below. MCP remains disabled by default; no third-party client or reverse-proxy acceptance was performed for this candidate.
 
