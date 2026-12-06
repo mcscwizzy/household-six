@@ -42,7 +42,7 @@ _BPF_JMP_JGE_K = 0x35
 _BPF_RET_K = 0x06
 _AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
 _X32_SYSCALL_BIT = 0x40000000
-_NETWORK_SYSCALLS = {
+_DENIED_SYSCALLS = {
     "x86_64": {
         "socket": 41, "connect": 42, "accept": 43, "sendto": 44, "recvfrom": 45,
         "sendmsg": 46, "recvmsg": 47, "shutdown": 48, "bind": 49, "listen": 50,
@@ -52,6 +52,7 @@ _NETWORK_SYSCALLS = {
         "ptrace": 101, "process_vm_readv": 310, "process_vm_writev": 311,
         "process_madvise": 440, "process_mrelease": 448, "pidfd_send_signal": 424,
         "pidfd_open": 434, "pidfd_getfd": 438, "setns": 308, "unshare": 272,
+        "setpgid": 109, "setsid": 112,
         "userfaultfd": 323, "perf_event_open": 298, "kcmp": 312,
         "open_by_handle_at": 304, "name_to_handle_at": 303, "mount": 165,
         "umount2": 166, "pivot_root": 155, "bpf": 321, "keyctl": 250,
@@ -66,6 +67,7 @@ _NETWORK_SYSCALLS = {
         "process_vm_writev": 271, "open_by_handle_at": 265, "name_to_handle_at": 264,
         "process_madvise": 440, "process_mrelease": 448, "pidfd_send_signal": 424,
         "pidfd_open": 434, "pidfd_getfd": 438, "setns": 268, "unshare": 97,
+        "setpgid": 154, "setsid": 157,
         "userfaultfd": 282, "perf_event_open": 241, "kcmp": 272,
         "mount": 40, "umount2": 39, "pivot_root": 41, "bpf": 280, "keyctl": 219,
     },
@@ -103,14 +105,14 @@ def _set_limit(name, requested):
     resource.setrlimit(limit, (soft, hard))
 
 
-def _network_syscall_numbers():
-    """Return the network and privilege-sensitive syscalls denied by seccomp."""
+def _denied_syscall_numbers():
+    """Return network, process-isolation and privilege-sensitive denied syscalls."""
     if not sys.platform.startswith("linux"):
         raise OSError(errno.ENOSYS, "document parser sandbox is unavailable outside Linux")
     machine = platform.machine().lower()
-    if machine not in _NETWORK_SYSCALLS:
+    if machine not in _DENIED_SYSCALLS:
         raise OSError(errno.ENOSYS, "document parser sandbox is unavailable on this architecture")
-    return _NETWORK_SYSCALLS[machine]
+    return _DENIED_SYSCALLS[machine]
 
 
 def _syscall(number, *arguments):
@@ -206,7 +208,7 @@ def _seccomp_filter():
     arch = _AUDIT_ARCH.get(machine)
     if arch is None:
         raise OSError(errno.ENOSYS, "document parser sandbox is unavailable on this architecture")
-    blocked = sorted(set(_network_syscall_numbers().values()))
+    blocked = sorted(set(_denied_syscall_numbers().values()))
     instructions = [
         _SockFilter(_BPF_LD_W_ABS, 0, 0, 4),
         _SockFilter(_BPF_JMP_JEQ_K, 1, 0, arch),
@@ -224,7 +226,7 @@ def _seccomp_filter():
     return (_SockFilter * len(instructions))(*instructions)
 
 
-def _restrict_network_and_privileges():
+def _restrict_syscalls():
     filters = _seccomp_filter()
     program = _SockFprog(len(filters), ctypes.cast(filters, ctypes.POINTER(_SockFilter)))
     libc = ctypes.CDLL(None, use_errno=True)
@@ -255,7 +257,7 @@ def exec_limited(kind, command, *, read_paths=()):
     for name, value in limits.items():
         _set_limit(name, value)
     _restrict_filesystem(command, read_paths)
-    _restrict_network_and_privileges()
+    _restrict_syscalls()
     executable = os.path.realpath(command[0])
     os.execve(executable, [executable, *command[1:]], os.environ)
 

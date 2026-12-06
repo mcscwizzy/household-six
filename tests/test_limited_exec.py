@@ -23,7 +23,7 @@ def sandbox_python_executable():
 
 def parser_sandbox_available():
     if (not sys.platform.startswith("linux")
-            or platform.machine().lower() not in limited_exec._NETWORK_SYSCALLS
+            or platform.machine().lower() not in limited_exec._DENIED_SYSCALLS
             or sandbox_python_executable() is None):
         return False
     try:
@@ -134,16 +134,22 @@ print(json.dumps({'denied':denied}))
         self.assertEqual(json.loads(completed.stdout), {"denied": True})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux seccomp is required")
-    def test_seccomp_policy_covers_socket_and_io_uring_network_syscalls(self):
-        syscall_numbers = limited_exec._network_syscall_numbers()
+    def test_seccomp_policy_covers_network_and_process_escape_syscalls(self):
+        syscall_numbers = limited_exec._denied_syscall_numbers()
         self.assertTrue({
             "socket", "socketpair", "connect", "accept", "accept4", "bind", "listen",
             "sendto", "recvfrom", "sendmsg", "recvmsg", "recvmmsg", "sendmmsg",
             "shutdown", "getsockname", "getpeername", "setsockopt", "getsockopt",
             "io_uring_setup", "io_uring_enter", "io_uring_register",
             "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_open", "pidfd_getfd",
-            "setns", "unshare", "userfaultfd", "perf_event_open", "kcmp",
+            "setns", "unshare", "setpgid", "setsid", "userfaultfd", "perf_event_open", "kcmp",
         } <= set(syscall_numbers))
+
+    def test_session_and_process_group_syscall_numbers_match_supported_linux_abis(self):
+        self.assertEqual((limited_exec._DENIED_SYSCALLS["x86_64"]["setpgid"],
+                          limited_exec._DENIED_SYSCALLS["x86_64"]["setsid"]), (109, 112))
+        self.assertEqual((limited_exec._DENIED_SYSCALLS["aarch64"]["setpgid"],
+                          limited_exec._DENIED_SYSCALLS["aarch64"]["setsid"]), (154, 157))
 
     def test_helper_fails_closed_when_landlock_is_unavailable(self):
         probe = (
