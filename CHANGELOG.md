@@ -19,7 +19,7 @@
 - Proposed v1.0-rc.26 test continuation: added a two-household live HTTP regression for reminder edits, chore approvals, reward requests/reviews and habit check-ins. No application behavior or schema changed. The standard suite passed 577 tests (507 passed, 70 skipped), the live-enabled suite passed 577 (572 passed, 5 skipped), and Chromium/WebKit passed with 64 screenshots. Push run #47619652580 and PR check run #47619655937 for draft PR #2 passed all four jobs, including 577 hosted Python tests (573 passed, 4 skipped), Compose restore, CodeQL and browser tests. Broader runtime isolation and physical/provider acceptance work remains open.
 - Proposed v1.0-rc.26 continuation: added a static regression rejecting request-body aliases as trusted tenant-insert bindings and failure-only WebKit navigation diagnostics. No application behavior or schema changed. The 576-test local suite passed; push #706 and PR #707 passed unit/static, Compose, CodeQL, Chromium and WebKit. The full runtime query/object-isolation audit and physical/provider acceptance remain open.
 
-### Current proposed v1.0-rc.25 candidate verification
+### Earlier proposed v1.0-rc.25 candidate verification
 
 - On application commit `b00c4d1719193f96b09d1e1d552f27d352aff180` (schema 50), PDF uploads gained bounded sandboxed Poppler validation of their cross-reference structure before durable storage. Test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1` installs Poppler for host test jobs and scrolls lazy PDF previews into view in browser coverage.
 - The local suite passed 575 tests (506 passed, 69 skipped) in 274.920 seconds; all 12 JS view checks, compileall, Compose configuration and diff checks passed. Chromium/WebKit passed with 66 local screenshots.
