@@ -41,7 +41,10 @@ DIRECT_READ_SCOPE_TESTS = {
         "test_cross_household_specialized_collections_and_aggregates_are_scoped",
     ),
     "dashboard_preferences_read": ("test_today_preferences_are_persistent_versioned_and_self_scoped",),
-    "wall_display_preferences_read": ("test_wall_display_preferences_are_shared_and_role_protected",),
+    "wall_display_preferences_read": (
+        "test_wall_display_preferences_are_shared_and_role_protected",
+        "test_cross_household_specialized_collections_and_aggregates_are_scoped",
+    ),
     "chores_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
     "chore_history_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
     "rewards_read": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
