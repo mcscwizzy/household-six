@@ -227,6 +227,55 @@ class AssistantQuestionTest(unittest.TestCase):
         self.assertEqual(tuple(mismatched), ("queued", None))
         self.assertNotIn("99 lb", json.dumps(home_jobs))
 
+    def test_global_queue_limit_counts_household_jobs_without_returning_them(self):
+        with self.engine.begin() as con:
+            for index in range(8):
+                household, actor = ("home", "owner") if index % 2 == 0 else ("other", "foreign")
+                con.exec_driver_sql("""INSERT INTO assistant_jobs
+                    (id,household_id,actor_id,kind,state,payload,expires_at)
+                    VALUES(?,?,?,'question','queued','{}',datetime('now','+1 day'))""",
+                    (f"queued-{index}", household, actor))
+
+            with self.assertRaises(assistant.DomainError) as rejected:
+                assistant.admit(con, "home", active=True)
+
+        self.assertEqual(rejected.exception.status, 429)
+        self.assertEqual(str(rejected.exception), "The local assistant queue is full. Try again later.")
+        self.assertEqual({job["id"] for job in assistant.list_jobs(self.engine, self.owner)["jobs"]},
+                         {"queued-0", "queued-2", "queued-4", "queued-6"})
+
+    def test_global_expiration_and_recovery_keep_household_jobs_independent(self):
+        with self.engine.begin() as con:
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('home-expired','home','owner','question','result','home-expired',datetime('now','-1 day'))""")
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('other-expired','other','foreign','question','result','other-expired',datetime('now','-1 day'))""")
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,attempts,expires_at)
+                VALUES('home-running','home','owner','question','running','home-payload',0,datetime('now','+1 day'))""")
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,attempts,expires_at)
+                VALUES('other-running','other','foreign','question','running','other-payload',2,datetime('now','+1 day'))""")
+            con.exec_driver_sql("""INSERT INTO assistant_jobs
+                (id,household_id,actor_id,kind,state,payload,expires_at)
+                VALUES('other-result','other','foreign','question','result','kept',datetime('now','+1 day'))""")
+
+        assistant.recover(self.engine)
+
+        with self.engine.connect() as con:
+            rows = con.exec_driver_sql("""SELECT id,household_id,state,version,payload FROM assistant_jobs
+                ORDER BY id""").mappings().all()
+        self.assertEqual([dict(row) for row in rows], [
+            {"id": "home-running", "household_id": "home", "state": "queued", "version": 2,
+             "payload": "home-payload"},
+            {"id": "other-result", "household_id": "other", "state": "result", "version": 1,
+             "payload": "kept"},
+            {"id": "other-running", "household_id": "other", "state": "failed", "version": 2,
+             "payload": None},
+        ])
+
     def test_listed_image_job_exposes_only_image_presence_not_attachment_payload(self):
         image_payload = {"text": "Create events from this schedule.", "source_text": "March 9, 2027 | Science Fair",
                          "image": "private-attachment-data"}

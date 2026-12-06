@@ -56,6 +56,114 @@ REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER = {
     ("app/budget.py", "SELECT archived.kind,archived.id,archived.date,archived.month,archived.label, archived.category,archived.amountCents,archived.version FROM ( SELECT 'income' kind,id,month || '-01' date,month,source label,'' category, amount_cents amountCents,version FROM budget_income WHERE household_id=:h AND active=0 UNION ALL SELECT 'expense' kind,id,expense_on date,substr(expense_on,1,7) month,description label,category, amount_cents amountCents,version FROM budget_expenses WHERE household_id=:h AND active=0 ) archived WHERE (:kind='all' OR archived.kind=:kind) AND (:start_date IS NULL OR archived.date>=:start_date) AND (:end_date IS NULL OR archived.date<:end_date) AND (:query='' OR instr(lower(archived.label),lower(:query))>0 OR instr(lower(archived.category),lower(:query))>0) AND (archived.date<:cursor_date OR (archived.date=:cursor_date AND (archived.kind>:cursor_kind OR (archived.kind=:cursor_kind AND archived.id<:cursor_id)))) ORDER BY archived.date DESC,archived.kind ASC,archived.id DESC LIMIT :limit"),
 }
 
+# This traceability map verifies named tests exist; it does not prove each
+# SQL call site runs in every mapped test or complete the runtime isolation audit.
+def _reviewed_query_regression_refs(source, fragment, *test_ids):
+    """Bind one intentionally broad SQL statement to behavior tests by name."""
+    matches = {query for path, query in REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER
+               if path == source and fragment in query}
+    if len(matches) != 1:
+        raise AssertionError(f"expected one reviewed SQL query for {source}: {fragment}")
+    return (source, next(iter(matches))), tuple(test_ids)
+
+
+_REVIEWED_QUERY_REGRESSION_ROWS = (
+    _reviewed_query_regression_refs("app/accounts.py", "SELECT 1 FROM users WHERE username=",
+        ("tests/test_accounts.py", "test_local_invitation_is_single_use_and_cannot_grant_admin"),
+        ("tests/test_runtime.py", "test_invitation_claim_and_parent_pin_managed_profile_switch")),
+    _reviewed_query_regression_refs("app/server.py", "SELECT id,password_hash,disabled_at,managed_profile FROM users",
+        ("tests/test_runtime.py", "test_authenticated_workflow"),
+        ("tests/test_service.py", "test_expired_or_disabled_sessions_are_rejected")),
+    _reviewed_query_regression_refs("app/server.py", "SELECT u.*,h.name household_name",
+        ("tests/test_runtime.py", "test_authenticated_workflow"),
+        ("tests/test_runtime.py", "test_disabled_and_revoked_member_sessions_fail_http_authentication")),
+    _reviewed_query_regression_refs("app/server.py", "SELECT s.id_hash,s.device_id,s.csrf_hash",
+        ("tests/test_runtime.py", "test_authenticated_workflow"),
+        ("tests/test_runtime.py", "test_disabled_and_revoked_member_sessions_fail_http_authentication")),
+    _reviewed_query_regression_refs("app/accounts.py", "SELECT id,household_id,created_by,role FROM household_invitations",
+        ("tests/test_accounts.py", "test_local_invitation_is_single_use_and_cannot_grant_admin"),
+        ("tests/test_runtime.py", "test_invitation_claim_and_parent_pin_managed_profile_switch")),
+    _reviewed_query_regression_refs("app/assistant.py", "DELETE FROM assistant_jobs WHERE expires_at<=",
+        ("tests/test_assistant_questions.py", "test_global_expiration_and_recovery_keep_household_jobs_independent")),
+    _reviewed_query_regression_refs("app/assistant.py", "SELECT COUNT(*) AS count FROM assistant_jobs",
+        ("tests/test_assistant_questions.py", "test_global_queue_limit_counts_household_jobs_without_returning_them")),
+    _reviewed_query_regression_refs("app/assistant.py", "UPDATE assistant_jobs SET state=CASE WHEN attempts<2",
+        ("tests/test_assistant_questions.py", "test_global_expiration_and_recovery_keep_household_jobs_independent")),
+    _reviewed_query_regression_refs("app/calendar_subscriptions.py", "SELECT id,household_id FROM calendar_subscriptions",
+        ("tests/test_calendar_subscriptions.py", "test_global_due_feed_worker_keeps_imported_events_in_each_household"),
+        ("tests/test_calendar_subscriptions.py", "test_sync_rejects_foreign_household_before_fetch")),
+    _reviewed_query_regression_refs("app/calendar_subscriptions.py", "SELECT j.*,s.source_url,s.credentials_ciphertext",
+        ("tests/test_calendar_reminders.py", "test_outbound_worker_skips_job_linked_to_another_household_event"),
+        ("tests/test_calendar_reminders.py", "test_bidirectional_caldav_worker_persists_success_etag_and_conflicts")),
+    _reviewed_query_regression_refs("app/notifications.py", "SELECT r.*,h.timezone household_timezone",
+        ("tests/test_notifications.py", "test_global_due_worker_keeps_malformed_audiences_household_scoped"),
+        ("tests/test_notifications.py", "test_due_reminder_recovers_after_restart_and_notification_is_private_and_idempotent")),
+    _reviewed_query_regression_refs("app/budget.py", "SELECT b.*,b.created_by actor_id,h.timezone",
+        ("tests/test_budget.py", "test_global_bill_reconciliation_keeps_due_alerts_in_their_households"),
+        ("tests/test_budget.py", "test_bill_reminder_delivery_is_adult_only_and_generated_category_is_not_user_creatable")),
+    _reviewed_query_regression_refs("app/devotional.py", "SELECT p.*,h.timezone FROM reading_plans",
+        ("tests/test_devotional.py", "test_global_startup_reconciliation_keeps_plan_jobs_and_recipients_household_scoped"),),
+    _reviewed_query_regression_refs("app/devotional.py", "SELECT r.source_key,r.household_id",
+        ("tests/test_devotional.py", "test_global_startup_reconciliation_keeps_plan_jobs_and_recipients_household_scoped"),),
+    _reviewed_query_regression_refs("app/private_mcp.py", "SELECT id,household_id,role FROM users WHERE username=",
+        ("tests/test_private_mcp.py", "test_calendar_proposal_is_pending_and_requires_explicit_confirmation"),
+        ("tests/test_mcp_http.py", "test_http_tool_checks_scope_against_each_request_bearer")),
+    _reviewed_query_regression_refs("app/documents.py", "SELECT 1 FROM documents WHERE storage_key=",
+        ("tests/test_documents.py", "test_storage_keys_are_unique_across_households_sharing_the_file_root"),),
+    _reviewed_query_regression_refs("app/server.py", "SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN csrf_tokens",
+        ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid"),
+        ("tests/test_runtime.py", "test_authenticated_workflow")),
+    _reviewed_query_regression_refs("app/server.py", "UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND EXISTS",
+        ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid"),),
+    _reviewed_query_regression_refs("app/server.py", "UPDATE sessions SET csrf_hash=? WHERE id_hash=? AND user_id=?",
+        ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid"),
+        ("tests/test_runtime.py", "test_authenticated_workflow")),
+    _reviewed_query_regression_refs("app/server.py", "DELETE FROM sessions WHERE user_id=? AND id_hash<>",
+        ("tests/test_accounts.py", "test_administrator_password_reset_revokes_only_target_sessions"),
+        ("tests/test_runtime.py", "test_account_management_write_routes_enforce_role_and_household_scope_over_http")),
+    _reviewed_query_regression_refs("app/server.py", "DELETE FROM sessions WHERE id_hash=? AND user_id=?",
+        ("tests/test_accounts.py", "test_session_list_and_revocation_are_household_scoped"),
+        ("tests/test_runtime.py", "test_disabled_and_revoked_member_sessions_fail_http_authentication")),
+    _reviewed_query_regression_refs("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND token_hash NOT IN",
+        ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid"),),
+    _reviewed_query_regression_refs("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND EXISTS",
+        ("tests/test_service.py", "test_csrf_tokens_from_multiple_open_tabs_remain_valid"),),
+    _reviewed_query_regression_refs("app/accounts.py", "SELECT u.id,u.role,s.parent_user_id,s.device_id",
+        ("tests/test_accounts.py", "test_managed_child_requires_parent_pin_and_switches_only_its_session"),
+        ("tests/test_runtime.py", "test_invitation_claim_and_parent_pin_managed_profile_switch")),
+    _reviewed_query_regression_refs("app/accounts.py", "SELECT device_id,created_at,expires_at,device_name",
+        ("tests/test_accounts.py", "test_session_list_and_revocation_are_household_scoped"),
+        ("tests/test_runtime.py", "test_household_session_listing_requires_account_management_scope")),
+    _reviewed_query_regression_refs("app/accounts.py", "DELETE FROM sessions WHERE (user_id=:id OR parent_user_id=:id)",
+        ("tests/test_accounts.py", "test_parent_sessions_are_listed_revoked_and_removed_with_parent_account"),
+        ("tests/test_accounts.py", "test_disable_revokes_sessions_and_reactivation_does_not_restore_them")),
+    _reviewed_query_regression_refs("app/accounts.py", "DELETE FROM sessions WHERE device_id=:session",
+        ("tests/test_accounts.py", "test_session_list_and_revocation_are_household_scoped"),),
+    _reviewed_query_regression_refs("app/accounts.py", "UPDATE sessions SET user_id=:target",
+        ("tests/test_accounts.py", "test_managed_child_requires_parent_pin_and_switches_only_its_session"),),
+    _reviewed_query_regression_refs("app/accounts.py", "UPDATE sessions SET user_id=:parent",
+        ("tests/test_accounts.py", "test_managed_child_requires_parent_pin_and_switches_only_its_session"),),
+    _reviewed_query_regression_refs("app/accounts.py", "SELECT s.user_id,s.parent_user_id,u.household_id",
+        ("tests/test_accounts.py", "test_managed_child_requires_parent_pin_and_switches_only_its_session"),
+        ("tests/test_accounts.py", "test_parent_pin_attempt_limit_is_durable_and_applies_across_sessions")),
+    _reviewed_query_regression_refs("app/private_mcp.py", "SELECT u.id,u.household_id,u.role FROM users u JOIN mcp_grants",
+        ("tests/test_private_mcp.py", "test_scoped_reads_and_proposal_confirmation"),
+        ("tests/test_mcp_http.py", "test_revoked_token_is_rejected_on_subsequent_http_request")),
+    _reviewed_query_regression_refs("app/private_mcp.py", "SELECT u.id,u.role,u.household_id,h.timezone,g.scopes",
+        ("tests/test_mcp_http.py", "test_http_tool_checks_scope_against_each_request_bearer"),
+        ("tests/test_mcp_http.py", "test_revoked_token_is_rejected_on_subsequent_http_request")),
+    _reviewed_query_regression_refs("app/assistant.py", "SELECT j.id,j.household_id,j.actor_id,j.kind,j.payload",
+        ("tests/test_assistant_questions.py", "test_global_worker_rejects_mismatched_job_scope_and_keeps_valid_household_context"),
+        ("tests/test_assistant_questions.py", "test_global_queue_limit_counts_household_jobs_without_returning_them")),
+    _reviewed_query_regression_refs("app/allowance.py", "SELECT s.*,u.disabled_at,h.timezone FROM allowance_schedules",
+        ("tests/test_allowance_schedules.py", "test_global_worker_skips_schedule_with_member_from_another_household"),
+        ("tests/test_runtime.py", "test_scheduled_allowance_http_authorization_and_household_scope")),
+    _reviewed_query_regression_refs("app/budget.py", "SELECT archived.kind,archived.id,archived.date",
+        ("tests/test_budget.py", "test_archive_search_filters_household_records_and_pages_stably"),
+        ("tests/test_budget.py", "test_budget_restore_stays_adult_only_and_household_scoped")),
+)
+REVIEWED_QUERY_RUNTIME_REGRESSIONS = dict(_REVIEWED_QUERY_REGRESSION_ROWS)
+
 # Local SQL variables/builders are not fully resolved yet. Keep every helper call
 # using one explicit so a new dynamic query path cannot bypass the static inventory.
 REVIEWED_DYNAMIC_QUERY_CALL_SITES = set()
@@ -1358,6 +1466,28 @@ class HouseholdScopingTest(unittest.TestCase):
     def test_literal_query_inventory_has_only_reviewed_scope_exceptions(self):
         actual = literal_unscoped_tenant_queries()
         self.assertEqual(actual, REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER)
+
+    def test_reviewed_query_exceptions_have_runtime_regression_anchors(self):
+        self.assertEqual(set(REVIEWED_QUERY_RUNTIME_REGRESSIONS),
+                         REVIEWED_QUERIES_WITHOUT_EXPLICIT_HOUSEHOLD_FILTER)
+        self.assertEqual(len(_REVIEWED_QUERY_REGRESSION_ROWS),
+                         len(REVIEWED_QUERY_RUNTIME_REGRESSIONS))
+        missing = []
+        empty = []
+        for query, test_ids in REVIEWED_QUERY_RUNTIME_REGRESSIONS.items():
+            if not test_ids:
+                empty.append(query[0])
+            for test_file, test_name in test_ids:
+                path = ROOT / test_file
+                if not path.is_file():
+                    missing.append((test_file, test_name))
+                    continue
+                functions = {node.name for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                if test_name not in functions:
+                    missing.append((test_file, test_name))
+        self.assertEqual(empty, [])
+        self.assertEqual(missing, [])
 
     def test_literal_tenant_joins_remain_bound_to_the_root_household(self):
         self.assertEqual(literal_unscoped_tenant_join_queries(), set())
