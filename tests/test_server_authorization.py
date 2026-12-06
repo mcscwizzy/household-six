@@ -150,6 +150,17 @@ DIRECT_HANDLER_SCOPE_TESTS = {
 }
 
 
+# A few older HTTP regressions create their second owner directly instead of
+# using setup_foreign_owner(). Keep the logged-in client explicit for those
+# tests so their route requests can still be tied to the foreign household.
+MANUAL_SECOND_HOUSEHOLD_CLIENTS = {
+    "test_cross_household_api_cannot_read_or_modify_identified_records": ("second",),
+    "test_cross_household_http_scopes_calendar_property_budget_and_emergency_records": ("second",),
+    "test_cross_household_planner_collection_reads_hide_all_foreign_records": ("foreign",),
+    "test_six_proposal_edit_is_adult_only_and_confirmation_uses_edited_version": ("other",),
+}
+
+
 def _scope_route_path_chunks(path):
     return tuple(chunk.rstrip("/") for chunk in re.split(r"\{[^{}]+\}", path) if chunk.strip("/"))
 
@@ -162,8 +173,8 @@ def _scope_route_matches_http_path(route_path, request_path):
     return re.fullmatch(pattern, path) is not None
 
 
-def _scope_test_http_requests(function_node):
-    """Return (method, static path) pairs from a runtime test's HTTP calls."""
+def _scope_test_http_requests(function_node, *, include_client=False):
+    """Return static HTTP calls, optionally retaining each request's client name."""
     scopes = []
     scope_parents = {}
     scope_values = {}
@@ -312,6 +323,44 @@ def _scope_test_http_requests(function_node):
                 return static_paths(node.args[0], scope, seen)
         return []
 
+    def static_names(node, scope, seen=frozenset()):
+        if node is None:
+            return []
+        if isinstance(node, ast.Name):
+            key = (id(scope), node.id)
+            if key in seen:
+                return [node.id]
+            local = scope_values[scope]
+            expressions = [(expression, ()) for expression in local["assignments"].get(node.id, [])]
+            expressions.extend(local["loops"].get(node.id, []))
+            resolved = [
+                name
+                for expression, _binding_context in expressions
+                for name in static_names(expression, scope, seen | {key})
+            ]
+            if resolved:
+                return resolved
+            parameter = _function_parameter(scope, node.id)
+            parent = scope_parents[scope]
+            if parameter and parent:
+                index, _argument = parameter
+                names = [
+                    name
+                    for expression in _local_call_arguments(parent, scope.name, index, node.id)
+                    for name in static_names(expression, parent, seen | {key})
+                ]
+                if names:
+                    return names
+            return [node.id]
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return [name for item in node.elts for name in static_names(item, scope, seen)]
+        return []
+
+    def rendered_call(method, path, client):
+        if include_client:
+            return ((method, path, client),) if client is not None else ()
+        return ((method, path),)
+
     def method_for_request(call, scope, *, request_status=False):
         explicit = next((keyword.value for keyword in call.keywords if keyword.arg == "method"), None)
         if explicit is not None:
@@ -333,19 +382,56 @@ def _scope_test_http_requests(function_node):
             if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
                     and func.value.id == "self" and func.attr in {"request", "request_status"}):
                 if len(node.args) > 1:
-                    requests.extend((method, path)
+                    clients = static_names(node.args[0], scope) if include_client else [None]
+                    requests.extend(call
                                     for method, method_context in method_for_request(
                                         node, scope, request_status=func.attr == "request_status")
                                     for path, path_context in static_paths(node.args[1], scope)
+                                    for client in clients
+                                    for call in rendered_call(method, path, client)
                                     if merge_contexts(method_context, path_context) is not None)
             elif isinstance(func, ast.Attribute) and func.attr == "open" and node.args:
-                requests.extend(("GET", path) for path, _context in static_paths(node.args[0], scope))
+                clients = static_names(func.value, scope) if include_client else [None]
+                requests.extend(call
+                                for path, _context in static_paths(node.args[0], scope)
+                                for client in clients
+                                for call in rendered_call("GET", path, client))
             elif isinstance(func, ast.Attribute) and func.attr == "Request" and node.args:
-                requests.extend((method, path)
+                clients = [] if include_client else [None]
+                requests.extend(call
                                 for method, method_context in method_for_request(node, scope)
                                 for path, path_context in static_paths(node.args[0], scope)
+                                for client in clients
+                                for call in rendered_call(method, path, client)
                                 if merge_contexts(method_context, path_context) is not None)
     return tuple(requests)
+
+
+def _scope_test_foreign_clients(function_node, test_name):
+    clients = set()
+    for call in ast.walk(function_node):
+        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "setup_foreign_owner" and call.args
+                and isinstance(call.args[0], ast.Name)):
+            clients.add(call.args[0].id)
+
+    manual_candidates = set(MANUAL_SECOND_HOUSEHOLD_CLIENTS.get(test_name, ()))
+    if manual_candidates:
+        login_clients = {
+            client for method, path, client in _scope_test_http_requests(function_node, include_client=True)
+            if method == "POST" and path.split("?", 1)[0] == "/api/login"
+        }
+        clients.update(manual_candidates & login_clients)
+    return clients
+
+
+def _scope_test_foreign_http_requests(function_node, test_name):
+    foreign_clients = _scope_test_foreign_clients(function_node, test_name)
+    return tuple(
+        (method, path)
+        for method, path, client in _scope_test_http_requests(function_node, include_client=True)
+        if client in foreign_clients
+    )
 
 
 class DomainWriteAuthorizationTest(unittest.TestCase):
@@ -395,6 +481,41 @@ def test_scope(self):
         requests = _scope_test_http_requests(function)
         self.assertIn(("PUT", "/api/devotional/{value}"), requests)
         self.assertIn(("DELETE", "/api/invitations/{value}"), requests)
+
+    def test_scope_http_inventory_preserves_the_requesting_client(self):
+        source = '''
+def test_scope(self):
+    owner, foreign = self.client(), self.client()
+    def read(client, path):
+        return self.request(client, path)
+    read(foreign, "/api/calendar")
+    export = urllib.request.Request(self.base + "/api/documents/export")
+    foreign.open(export)
+'''
+        function = ast.parse(source).body[0]
+        requests = _scope_test_http_requests(function, include_client=True)
+        self.assertIn(("GET", "/api/calendar", "foreign"), requests)
+        self.assertIn(("GET", "/api/documents/export", "foreign"), requests)
+
+    def test_scope_inventory_rejects_a_same_household_request_as_foreign_evidence(self):
+        owner_only_source = '''
+def test_scope(self):
+    owner, foreign = self.client(), self.client()
+    foreign_auth = self.setup_foreign_owner(foreign)
+    self.request(owner, "/api/calendar")
+'''
+        source = '''
+def test_scope(self):
+    owner, foreign = self.client(), self.client()
+    foreign_auth = self.setup_foreign_owner(foreign)
+    self.request(foreign, "/api/calendar")
+'''
+        owner_only = ast.parse(owner_only_source).body[0]
+        function = ast.parse(source).body[0]
+        self.assertNotIn(("GET", "/api/calendar"),
+                         _scope_test_foreign_http_requests(owner_only, owner_only.name))
+        self.assertIn(("GET", "/api/calendar"),
+                      _scope_test_foreign_http_requests(function, function.name))
 
     def test_scope_http_paths_do_not_cross_pair_methods_from_other_loop_rows(self):
         source = '''
@@ -604,8 +725,10 @@ def test_scope(self):
         def has_live_foreign_scope_case(route_path, methods, test_names):
             return any(
                 test_has_second_household(name) and any(
-                    method in methods and _scope_route_matches_http_path(route_path, requested_path)
-                    for method, requested_path in _scope_test_http_requests(runtime_tests[name])
+                    method in methods
+                    and _scope_route_matches_http_path(route_path, requested_path)
+                    for method, requested_path in _scope_test_foreign_http_requests(
+                        runtime_tests[name], name)
                 )
                 for name in test_names
             )
