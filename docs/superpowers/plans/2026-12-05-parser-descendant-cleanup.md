@@ -35,9 +35,9 @@
 
 **Interfaces:** Calls the new `assistant.run_limited_parser(command, *, kind, read_paths, timeout, env, stdout)` helper with a real sandboxed Python child that forks a delayed writer.
 
-- [x] Add tests first. They expect `TimeoutExpired`, verify descendants cannot detach with `setsid` or `setpgid`, preserve successful leader output, and preserve nonzero-exit reporting.
+- [x] Add tests first. They expect `TimeoutExpired`, verify descendants cannot detach with `setsid` or `setpgid`, verify parent signaling is denied, preserve successful leader output, and preserve nonzero-exit reporting.
 - [x] Run the focused test and verify it fails because the runner does not yet exist.
-- [x] After adding the runner, add architecture-specific `setsid` and `setpgid` denials to the existing seccomp policy and verify the escape regression fails before that policy change.
+- [x] After adding the runner, add architecture-specific `setsid`/`setpgid` and process-signal denials to the existing seccomp policy and verify the escape regressions fail before those policy changes.
 
 ### Task 2: Add and integrate the bounded process-group runner
 

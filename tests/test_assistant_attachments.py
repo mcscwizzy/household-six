@@ -91,6 +91,21 @@ os.write(1,b'parser-output')
             output.seek(0)
             self.assertEqual(output.read(), b"parser-output")
 
+    def test_parser_cannot_probe_parent_process_signaling(self):
+        source = """import os
+try:
+    os.kill(os.getppid(), 0)
+except PermissionError:
+    os.write(1,b'signal-blocked')
+else:
+    os.write(1,b'signal-allowed')
+"""
+        with tempfile.TemporaryFile() as output:
+            self.output = output
+            self.run_parser(source, timeout=5)
+            output.seek(0)
+            self.assertEqual(output.read(), b"signal-blocked")
+
     def test_nonzero_parser_exit_remains_a_checked_subprocess_error(self):
         with tempfile.TemporaryFile() as output:
             self.output = output

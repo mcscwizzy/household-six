@@ -141,6 +141,7 @@ print(json.dumps({'denied':denied}))
             "sendto", "recvfrom", "sendmsg", "recvmsg", "recvmmsg", "sendmmsg",
             "shutdown", "getsockname", "getpeername", "setsockopt", "getsockopt",
             "io_uring_setup", "io_uring_enter", "io_uring_register",
+            "kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo",
             "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_open", "pidfd_getfd",
             "setns", "unshare", "setpgid", "setsid", "userfaultfd", "perf_event_open", "kcmp",
         } <= set(syscall_numbers))
@@ -150,6 +151,13 @@ print(json.dumps({'denied':denied}))
                           limited_exec._DENIED_SYSCALLS["x86_64"]["setsid"]), (109, 112))
         self.assertEqual((limited_exec._DENIED_SYSCALLS["aarch64"]["setpgid"],
                           limited_exec._DENIED_SYSCALLS["aarch64"]["setsid"]), (154, 157))
+
+    def test_process_signal_syscall_numbers_match_supported_linux_abis(self):
+        names = ("kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo")
+        self.assertEqual(tuple(limited_exec._DENIED_SYSCALLS["x86_64"][name] for name in names),
+                         (62, 200, 234, 129, 297))
+        self.assertEqual(tuple(limited_exec._DENIED_SYSCALLS["aarch64"][name] for name in names),
+                         (129, 130, 131, 138, 240))
 
     def test_helper_fails_closed_when_landlock_is_unavailable(self):
         probe = (
