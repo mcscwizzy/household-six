@@ -3525,8 +3525,9 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((status, cancelled["state"]), (200, "cancelled"))
 
     def test_today_preferences_are_persistent_versioned_and_self_scoped(self):
-        owner, child, display = self.client(), self.client(), self.client()
+        owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
         password = "A disposable passphrase"
         for name, role in (("child", "child"), ("display", "display")):
             self.assertEqual(self.request(owner, "/api/members", {
@@ -3553,6 +3554,17 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((status, saved["visibleSections"], saved["sectionOrder"], saved["version"]),
                          (200, selection, section_order, 1))
         self.assertEqual(self.request(owner, "/api/dashboard")[1]["preferences"]["sectionOrder"], section_order)
+        foreign_status, foreign_defaults = self.request(foreign, "/api/dashboard/preferences")
+        self.assertEqual(foreign_status, 200)
+        self.assertEqual(foreign_defaults["visibleSections"], all_sections)
+        self.assertEqual(foreign_defaults["sectionOrder"], all_sections)
+        foreign_selection = ["meals", "rewards"]
+        foreign_save_status, foreign_saved = self.request(foreign, "/api/dashboard/preferences", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+            "visibleSections": foreign_selection,
+        }, method="PUT")
+        self.assertEqual((foreign_save_status, foreign_saved["visibleSections"]), (200, foreign_selection))
+        self.assertEqual(self.request(owner, "/api/dashboard/preferences")[1]["visibleSections"], selection)
         self.assertEqual(self.request(child, "/api/dashboard/preferences")[1]["visibleSections"], all_sections)
         self.assertEqual(self.request(child, "/api/dashboard/preferences")[1]["sectionOrder"], all_sections)
         self.assertEqual(self.request(child, "/api/dashboard/preferences", {
