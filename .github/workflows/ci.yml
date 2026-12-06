@@ -49,6 +49,8 @@ jobs:
       - run: docker compose up -d --build household-six
       - name: Wait for application health
         run: curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:18088/api/health
+      - name: Verify document parser confinement inside Compose
+        run: docker compose exec -T household-six python /app/scripts/document_sandbox_smoke.py --require-network-baseline
       - name: Create household and persist authenticated completion
         run: |
           python scripts/compose_smoke.py create

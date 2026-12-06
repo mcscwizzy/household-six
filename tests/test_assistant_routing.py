@@ -345,17 +345,25 @@ March 15, 2027 | Spring Music Night"""
         child_environment = run.call_args.kwargs["env"]
         self.assertEqual(child_environment["OMP_THREAD_LIMIT"], "1")
         self.assertNotIn("APP_SECRET", child_environment)
+        command = run.call_args.args[0]
+        self.assertEqual(command[3], "--read-path")
+        self.assertEqual(command[5], "/usr/bin/tesseract")
 
     def test_local_file_extractors_run_through_resource_limited_exec(self):
+        def inspect_input(command, **_kwargs):
+            self.assertEqual(command[3], "--read-path")
+            self.assertEqual(Path(command[4]).read_bytes(), b"synthetic-pdf")
+
         with patch("app.assistant.shutil.which", return_value="/usr/bin/pdftotext"), \
-                patch("app.assistant.subprocess.run") as run:
+                patch("app.assistant.subprocess.run", side_effect=inspect_input) as run:
             self.assertEqual(assistant.extract_file(b"synthetic-pdf", "pdf"), "")
 
         command = run.call_args.args[0]
         self.assertEqual(command[:3], [
             sys.executable, str(Path(assistant.__file__).with_name("limited_exec.py")), "pdf",
         ])
-        self.assertEqual(command[3], "/usr/bin/pdftotext")
+        self.assertEqual(command[3], "--read-path")
+        self.assertEqual(command[5], "/usr/bin/pdftotext")
         self.assertIn("-f", command)
         self.assertEqual(run.call_args.kwargs["timeout"], 12)
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
@@ -377,6 +385,8 @@ March 15, 2027 | Spring Music Night"""
 5\t1\t1\t1\t2\t2\t40\t14\t8\t10\t94.0\t4
 """
         def write_tsv(_command, **kwargs):
+            self.assertEqual(_command[3], "--read-path")
+            self.assertEqual(Path(_command[4]).read_bytes(), b"synthetic-image")
             kwargs["stdout"].write(tsv.encode("utf-8"))
 
         with patch("app.assistant.shutil.which", return_value="/usr/bin/tesseract"), \
@@ -389,6 +399,8 @@ March 15, 2027 | Spring Music Night"""
         self.assertEqual(run.call_args.args[0][:3], [
             sys.executable, str(Path(assistant.__file__).with_name("limited_exec.py")), "ocr",
         ])
+        self.assertEqual(run.call_args.args[0][3], "--read-path")
+        self.assertEqual(run.call_args.args[0][5], "/usr/bin/tesseract")
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertTrue(run.call_args.kwargs["start_new_session"])
 

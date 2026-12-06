@@ -231,7 +231,10 @@ def extract_file(raw, suffix):
         command = [extractor, "-f", "1", "-l", "5", str(path), "-"] if suffix == "pdf" else [
             extractor, str(path), "stdout", "--psm", "6",
         ]
-        limited_command = [sys.executable, str(LIMITED_EXECUTOR), "pdf" if suffix == "pdf" else "ocr", *command]
+        limited_command = [
+            sys.executable, str(LIMITED_EXECUTOR), "pdf" if suffix == "pdf" else "ocr",
+            "--read-path", str(path), *command,
+        ]
         child_environment = {"PATH": os.environ.get("PATH", os.defpath), "OMP_THREAD_LIMIT": "1"}
         if os.environ.get("TESSDATA_PREFIX"):
             child_environment["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
@@ -255,8 +258,8 @@ def extract_image_ocr(raw, suffix):
         extractor = shutil.which("tesseract", path=os.environ.get("PATH", os.defpath))
         if not extractor:
             return "", 0.0
-        command = [sys.executable, str(LIMITED_EXECUTOR), "ocr", extractor,
-                   str(path), "stdout", "--psm", "6", "tsv"]
+        command = [sys.executable, str(LIMITED_EXECUTOR), "ocr", "--read-path", str(path),
+                   extractor, str(path), "stdout", "--psm", "6", "tsv"]
         child_environment = {"PATH": os.environ.get("PATH", os.defpath), "OMP_THREAD_LIMIT": "1"}
         if os.environ.get("TESSDATA_PREFIX"):
             child_environment["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
