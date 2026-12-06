@@ -19,6 +19,8 @@ def image_bytes(format_name):
 PNG = image_bytes("PNG")
 JPEG = image_bytes("JPEG")
 MP4 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"
+EXTENDED_MP4 = b"\x00\x00\x00\x01ftyp" + (40).to_bytes(8, "big") + MP4[8:]
+OVERSIZED_EXTENDED_MP4 = b"\x00\x00\x00\x01ftyp" + (64).to_bytes(8, "big") + MP4[8:]
 
 
 class PhotosTest(unittest.TestCase):
@@ -180,6 +182,12 @@ class PhotosTest(unittest.TestCase):
         with self.assertRaises(self.service.DomainError) as too_large:
             self.service._checked_media("video/mp4", bytes(self.service.MAX_VIDEO_SIZE + 1))
         self.assertEqual(too_large.exception.status, 422)
+
+    def test_extended_mp4_box_size_must_fit_upload(self):
+        self.assertEqual(self.service._checked_media("video/mp4", EXTENDED_MP4), "video/mp4")
+        with self.assertRaises(self.service.DomainError) as oversized:
+            self.service._checked_media("video/mp4", OVERSIZED_EXTENDED_MP4)
+        self.assertEqual(oversized.exception.status, 422)
 
     def test_video_migration_preserves_photos_and_refuses_downgrade_with_video_data(self):
         from alembic import command, config

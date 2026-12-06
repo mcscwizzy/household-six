@@ -32,6 +32,11 @@ const webmBytes = new Uint8Array(32);
 webmBytes.set([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x86, 0x81, 0x01]);
 const oversizedBoxBytes = new Uint8Array(mp4Bytes);
 oversizedBoxBytes[3] = 64;
+const extendedMp4Bytes = new Uint8Array(32);
+extendedMp4Bytes.set([0, 0, 0, 1, 0x66, 0x74, 0x79, 0x70]);
+new DataView(extendedMp4Bytes.buffer).setUint32(12, 32, false);
+const oversizedExtendedMp4Bytes = new Uint8Array(extendedMp4Bytes);
+new DataView(oversizedExtendedMp4Bytes.buffer).setUint32(12, 64, false);
 function localVideoFile(name, type, bytes) {
   return { name, type, size: bytes.length, slice: (start, end) => new Blob([bytes.slice(start, end)]) };
 }
@@ -39,6 +44,8 @@ const videoFile = localVideoFile('<img src=x onerror=alert(1)>.mp4', 'video/mp4'
 const webmFile = localVideoFile('clip.webm', 'video/webm', webmBytes);
 const spoofedVideoFile = localVideoFile('not-really.mp4', 'video/mp4', new Uint8Array(32).fill(0x89));
 const malformedBoxVideoFile = localVideoFile('oversized.mp4', 'video/mp4', oversizedBoxBytes);
+const extendedVideoFile = localVideoFile('extended.mp4', 'video/mp4', extendedMp4Bytes);
+const oversizedExtendedVideoFile = localVideoFile('oversized-extended.mp4', 'video/mp4', oversizedExtendedMp4Bytes);
 const spoofedWebmFile = localVideoFile('not-really.webm', 'video/webm', new Uint8Array(32).fill(0x89));
 const previewUrls = [];
 class PreviewVideo {
@@ -63,14 +70,16 @@ try {
     },
   } });
   URL.createObjectURL = file => {
-    assert.ok(file === videoFile || file === webmFile,
+    assert.ok(file === videoFile || file === webmFile || file === extendedVideoFile
+      || file === oversizedExtendedVideoFile,
       'unexpected object URL request for invalid video data');
     const url = `blob:household-six-local-preview-${previewUrls.length}`;
     previewUrls.push(url);
     return url;
   };
   URL.revokeObjectURL = value => { revokedPreviewUrl = value; };
-  for (const invalidVideoFile of [spoofedVideoFile, malformedBoxVideoFile, spoofedWebmFile]) {
+  for (const invalidVideoFile of [spoofedVideoFile, malformedBoxVideoFile, oversizedExtendedVideoFile,
+    spoofedWebmFile]) {
     await assert.rejects(createThumbnail(invalidVideoFile), /container/i,
       'invalid container bytes must be rejected before creating a decoder object URL');
   }
@@ -85,6 +94,10 @@ try {
   assert.equal(webmThumbnail.size, 128, 'validated WebM also gets a bounded thumbnail');
   assert.equal(assignedPreviewUrl, previewUrls[1], 'validated WebM reaches the browser decoder');
   assert.equal(revokedPreviewUrl, assignedPreviewUrl, 'the WebM object URL is revoked after decoding');
+  const extendedThumbnail = await createThumbnail(extendedVideoFile);
+  assert.equal(extendedThumbnail.size, 128, 'valid extended-size MP4 boxes remain supported');
+  assert.equal(assignedPreviewUrl, previewUrls[2], 'valid extended-size MP4 reaches the browser decoder');
+  assert.equal(revokedPreviewUrl, assignedPreviewUrl, 'the extended MP4 object URL is revoked after decoding');
 } finally {
   URL.createObjectURL = originalCreateObjectURL;
   URL.revokeObjectURL = originalRevokeObjectURL;

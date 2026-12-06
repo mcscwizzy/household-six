@@ -116,8 +116,15 @@ async function supportedVideoContainer(file) {
           || header[4] !== 0x66 || header[5] !== 0x74 || header[6] !== 0x79 || header[7] !== 0x70) {
         return false;
       }
-      const boxSize = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0, false);
-      return boxSize === 0 || boxSize === 1 || (boxSize >= 16 && boxSize <= file.size);
+      const box = new DataView(header.buffer, header.byteOffset, header.byteLength);
+      const boxSize = box.getUint32(0, false);
+      if (boxSize === 0) return true;
+      if (boxSize === 1) {
+        const extendedHigh = box.getUint32(8, false);
+        const extendedLow = box.getUint32(12, false);
+        return extendedHigh === 0 && extendedLow >= 16 && extendedLow <= file.size;
+      }
+      return boxSize >= 16 && boxSize <= file.size;
     }
     return file.type === 'video/webm' && file.size >= 8 && header.length >= 8
       && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;

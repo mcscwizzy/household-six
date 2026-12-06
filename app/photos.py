@@ -138,7 +138,11 @@ def _checked_media(content_type, content):
         if len(content) < 16 or content[4:8] != b"ftyp":
             raise DomainError(422, "The MP4 container could not be validated.")
         box_size = int.from_bytes(content[:4], "big")
-        if box_size not in {0, 1} and (box_size < 16 or box_size > len(content)):
+        if box_size == 1:
+            extended_size = int.from_bytes(content[8:16], "big")
+            if extended_size < 16 or extended_size > len(content):
+                raise DomainError(422, "The MP4 container could not be validated.")
+        elif box_size != 0 and (box_size < 16 or box_size > len(content)):
             raise DomainError(422, "The MP4 container could not be validated.")
     elif len(content) < 8 or content[:4] != b"\x1a\x45\xdf\xa3":
         raise DomainError(422, "The WebM container could not be validated.")
