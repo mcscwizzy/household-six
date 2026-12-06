@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Proposed v1.0-rc.26 test continuation: added a two-household live HTTP regression for reminder edits, chore approvals, reward requests/reviews and habit check-ins. No application behavior or schema changed. The standard suite passed 577 tests (507 passed, 70 skipped), the live-enabled suite passed 577 (572 passed, 5 skipped), and Chromium/WebKit passed with 64 screenshots. This test head has no hosted CI result; the prior head passed #706/#707. Broader runtime isolation and physical/provider acceptance work remains open.
+- Proposed v1.0-rc.26 test continuation: added a two-household live HTTP regression for reminder edits, chore approvals, reward requests/reviews and habit check-ins. No application behavior or schema changed. The standard suite passed 577 tests (507 passed, 70 skipped), the live-enabled suite passed 577 (572 passed, 5 skipped), and Chromium/WebKit passed with 64 screenshots. Push run #47619652580 and PR check run #47619655937 for draft PR #2 passed all four jobs, including 577 hosted Python tests (573 passed, 4 skipped), Compose restore, CodeQL and browser tests. Broader runtime isolation and physical/provider acceptance work remains open.
 - Proposed v1.0-rc.26 continuation: added a static regression rejecting request-body aliases as trusted tenant-insert bindings and failure-only WebKit navigation diagnostics. No application behavior or schema changed. The 576-test local suite passed; push #706 and PR #707 passed unit/static, Compose, CodeQL, Chromium and WebKit. The full runtime query/object-isolation audit and physical/provider acceptance remain open.
 
 ### Current proposed v1.0-rc.25 candidate verification
