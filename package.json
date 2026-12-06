@@ -2,7 +2,8 @@
   "name": "household-six-browser-checks",
   "private": true,
   "scripts": {
-    "test:e2e": "node tests/e2e/core.mjs"
+    "test:views": "node --no-warnings tests/test_devotional_view.mjs && node --no-warnings tests/test_wall_display.mjs && node --no-warnings tests/test_photos_view.mjs && node --no-warnings tests/test_six_view.mjs && node --no-warnings tests/test_calendar_view.mjs && node --no-warnings tests/test_recipe_units.mjs && node --no-warnings tests/test_today_view.mjs && node --no-warnings tests/test_notifications_view.mjs && node --no-warnings tests/test_property_care_view.mjs && node --no-warnings tests/test_inventory_history_view.mjs && node --no-warnings tests/test_budget_view.mjs && node --no-warnings tests/test_chores_view.mjs",
+    "test:e2e": "npm run test:views && node tests/e2e/core.mjs"
   },
   "devDependencies": {
     "playwright": "1.65.1"

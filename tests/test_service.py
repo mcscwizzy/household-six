@@ -1,9 +1,11 @@
 """Domain and persistence regression tests using disposable SQLite databases."""
+import json
 import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 
 class HouseholdServiceTest(unittest.TestCase):
@@ -53,8 +55,72 @@ class HouseholdServiceTest(unittest.TestCase):
         self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)", (s.digest("old"),))
         self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)", (s.digest("new"),))
         self.con.commit()
-        self.assertTrue(s.valid_csrf(self.con,"session-hash","old"))
-        self.assertTrue(s.valid_csrf(self.con,"session-hash","new"))
+        self.assertTrue(s.valid_csrf(self.con,"session-hash","old","home"))
+        self.assertTrue(s.valid_csrf(self.con,"session-hash","new","home"))
+        self.assertFalse(s.valid_csrf(self.con,"session-hash","old","other"))
+        s.store_csrf(self.con,"session-hash","foreign-household-token","other")
+        count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
+        self.assertEqual(count, 2)
+
+    def test_foreign_household_cannot_prune_csrf_tokens_for_another_session(self):
+        s=self.service
+        self.con.execute("INSERT INTO sessions(id_hash,user_id,csrf_hash,expires_at) VALUES('session-hash','parent',?,'2999-01-01T00:00:00+00:00')", (s.digest("tab-0"),))
+        for index in range(17):
+            self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)",
+                             (s.digest(f"tab-{index}"),))
+        self.con.commit()
+
+        s.store_csrf(self.con, "session-hash", "foreign-household-token", "other")
+
+        count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
+        self.assertEqual(count, 17)
+
+    def test_server_authentication_queries_execute_in_process(self):
+        from app import accounts, database
+
+        s = self.service
+        original_password = "A disposable parent passphrase"
+        self.con.execute("UPDATE users SET password_hash=? WHERE id='parent'", (s.pw_hash(original_password),))
+        self.con.commit()
+
+        def context(path, token=None, route_name="write_api"):
+            request = SimpleNamespace(
+                headers={}, client=SimpleNamespace(host="127.0.0.1"),
+                cookies={s.COOKIE: token} if token else {},
+                url=SimpleNamespace(path=path), scope={"route": SimpleNamespace(name=route_name)},
+                path_params={}, query_params={},
+            )
+            return s.RequestContext(request)
+
+        login = context("/api/login").login({"username": "parent", "password": original_password})
+        self.assertEqual(login.status_code, 200)
+        token = login.headers["set-cookie"].split(";", 1)[0].partition("=")[2]
+        me = context("/api/me", token).read()
+        csrf = json.loads(me.body)["csrf"]
+
+        second_login = context("/api/login").open_session("parent")
+        second_token = second_login.headers["set-cookie"].split(";", 1)[0].partition("=")[2]
+        changed = context("/api/password", token).write({
+            "csrf": csrf, "currentPassword": original_password,
+            "newPassword": "A replacement parent passphrase",
+        })
+        self.assertEqual(changed.status_code, 200)
+        with s.connect() as connection:
+            remaining = connection.execute("SELECT 1 FROM sessions WHERE id_hash=?",
+                                           (s.digest(second_token),)).fetchone()
+        self.assertIsNone(remaining)
+
+        actor = {"id": "parent", "household_id": "home", "role": "owner"}
+        accounts.set_parent_pin(database.engine(s.DB_PATH), actor, "539182")
+        managed = accounts.create_managed_child(database.engine(s.DB_PATH), actor, "Managed child")
+        profile_login = context("/api/login").open_session("parent")
+        profile_token = profile_login.headers["set-cookie"].split(";", 1)[0].partition("=")[2]
+        switched = context("/api/profiles/switch", profile_token, "profiles.switch").write({
+            "csrf": json.loads(profile_login.body)["csrf"], "targetId": managed["id"], "pin": "539182",
+        })
+        self.assertEqual(switched.status_code, 200)
+        logged_out = context("/api/logout", profile_token).write({"csrf": json.loads(switched.body)["csrf"]})
+        self.assertEqual(logged_out.status_code, 204)
 
     def test_household_queries_do_not_leak_other_household(self):
         s=self.service
@@ -63,6 +129,24 @@ class HouseholdServiceTest(unittest.TestCase):
         self.con.commit()
         self.assertEqual([row["id"] for row in s.list_items(self.con,"home","task")],["mine"])
         self.assertEqual(s.complete_item(self.con,"private","home","parent","owner"),None)
+
+    def test_household_revision_advances_with_data_and_rolls_back_atomically(self):
+        before = {row["household_id"]: row["revision"] for row in self.con.execute(
+            "SELECT household_id,revision FROM household_revisions")}
+        self.con.execute("BEGIN IMMEDIATE")
+        self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('rolled-back','home','task','Temporary','parent')")
+        during = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        self.assertGreater(during, before["home"])
+        self.con.rollback()
+        after_rollback = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        self.assertEqual(after_rollback, before["home"])
+
+        self.con.execute("INSERT INTO items(id,household_id,kind,title,created_by) VALUES('committed','home','task','Saved','parent')")
+        self.con.commit()
+        after_commit = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='home'").fetchone()[0]
+        other_after = self.con.execute("SELECT revision FROM household_revisions WHERE household_id='other'").fetchone()[0]
+        self.assertGreater(after_commit, before["home"])
+        self.assertEqual(other_after, before["other"])
 
     def test_repeated_completion_awards_points_once(self):
         s=self.service
@@ -116,6 +200,32 @@ class HouseholdServiceTest(unittest.TestCase):
         self.assertFalse(s.can_create_item("child", "reward"))
         self.assertFalse(s.can_create_item("child", "event"))
         self.assertFalse(s.can_create_item("display", "task"))
+
+    def test_write_routes_use_the_explicit_role_permission_matrix(self):
+        s=self.service
+        self.assertEqual(s.write_permission("chore.complete", "child"), "chore.complete.assigned")
+        self.assertEqual(s.write_permission("shopping.item.create", "child"), "shopping.write")
+        self.assertEqual(s.write_permission("reward.request", "child"), "reward.request")
+        self.assertEqual(s.write_permission("calendar.create", "adult"), "calendar.write")
+        self.assertEqual(s.write_permission("maintenance.create", "owner"), "maintenance.manage")
+        self.assertEqual(s.write_permission("vehicle.service.create", "adult"), "vehicles.manage")
+        self.assertEqual(s.write_permission("budget.expense.create", "adult"), "budget.manage")
+        self.assertEqual(s.write_permission("recipe.favorite", "child"), "recipe.favorite.self")
+        self.assertFalse(s.permissions.allowed("child", "budget.read"))
+        self.assertFalse(s.permissions.allowed("display", "private.document.read"))
+
+    def test_notification_permissions_are_explicit_by_role(self):
+        from app.permissions import allowed
+
+        for role in ("owner", "admin", "adult", "child"):
+            self.assertTrue(allowed(role, "notifications.read.self"))
+            self.assertTrue(allowed(role, "notifications.preferences.self"))
+        for role in ("owner", "admin", "adult"):
+            self.assertTrue(allowed(role, "reminders.manage"))
+        self.assertTrue(allowed("child", "reminder.create.self"))
+        for permission in ("reminders.manage", "reminder.create.self", "notifications.read.self",
+                           "notifications.preferences.self"):
+            self.assertFalse(allowed("display", permission))
 
     def test_completion_rejects_a_stale_entity_version(self):
         s=self.service
@@ -173,8 +283,51 @@ class HouseholdServiceTest(unittest.TestCase):
                 ledger=upgraded.execute("SELECT id,amount FROM points_ledger WHERE id='legacy-ledger'").fetchone()
                 self.assertEqual((ledger["id"],ledger["amount"]), ("legacy-ledger",3))
                 versions={row[0] for row in upgraded.execute("SELECT version FROM schema_migrations")}
-                self.assertEqual(versions, set(range(1, 13)))
+                self.assertEqual(versions, set(range(1, 51)))
+                self.assertIn("auth_rate_limits", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("allowance_schedules", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("dashboard_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("mcp_http_rate_limits", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("calendar_subscriptions", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("calendar_subscription_events", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("calendar_occurrence_overrides", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("wall_display_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("photos", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("household_revisions", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertGreater(upgraded.execute(
+                    "SELECT revision FROM household_revisions WHERE household_id='legacy-home'").fetchone()[0], 0)
+                self.assertIn("photo_preferences", {
+                    row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                })
+                self.assertIn("morning_reminder_time", {
+                    row[1] for row in upgraded.execute("PRAGMA table_info(household_chore_preferences)")
+                })
+                self.assertIn("interval_days", {row[1] for row in upgraded.execute("PRAGMA table_info(habits)")})
+                self.assertIn("barcode", {row[1] for row in upgraded.execute("PRAGMA table_info(inventory_stock)")})
+                self.assertIn("source_key", {row[1] for row in upgraded.execute("PRAGMA table_info(scheduled_reminders)")})
+                self.assertIn("reminder_time", {row[1] for row in upgraded.execute("PRAGMA table_info(reading_plans)")})
                 self.assertIn("disabled_at", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
+                self.assertIn("avatar_key", {row[1] for row in upgraded.execute("PRAGMA table_info(users)")})
                 upgraded.close()
             finally:
                 s.DATA_DIR, s.DB_PATH=original_dir, original_path
