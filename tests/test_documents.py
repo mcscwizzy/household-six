@@ -1,13 +1,16 @@
 """Local authenticated document storage, visibility and attachment controls."""
 import importlib
 from io import BytesIO
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from PIL import Image
 from sqlalchemy.exc import IntegrityError
 
 from app import database
+from pdf_fixtures import valid_pdf, valid_xref_stream_pdf
 
 def image_bytes(format_name):
     image = BytesIO()
@@ -18,7 +21,7 @@ def image_bytes(format_name):
 
 
 PNG = image_bytes("PNG")
-PDF = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
+PDF = valid_pdf()
 
 
 class DocumentsTest(unittest.TestCase):
@@ -166,6 +169,64 @@ class DocumentsTest(unittest.TestCase):
             file_bytes=PDF, file_root=self.files)
         preview = self.service.read_file(self.engine, self.actor("child"), document["id"], self.files, preview=True)
         self.assertEqual((preview["content"], preview["contentType"]), (PDF, "application/pdf"))
+
+    def test_pdf_upload_rejects_invalid_cross_reference_before_storage(self):
+        malformed = PDF.replace(b"startxref\n", b"startxref\n999999\n")
+        fields = self.mutation(15, title="Malformed PDF", description="", category="school",
+            accessScope="household", originalName="malformed.pdf", contentType="application/pdf",
+            fileSize=len(malformed))
+
+        with self.assertRaises(self.service.DomainError) as rejected:
+            self.service.write(self.engine, self.actor(), "document.create", None, fields,
+                file_bytes=malformed, file_root=self.files)
+
+        self.assertEqual(rejected.exception.status, 422)
+        self.assertEqual(self.files.exists(), False)
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT COUNT(*) FROM documents").scalar_one(), 0)
+
+    def test_pdf_upload_accepts_a_valid_cross_reference_stream(self):
+        content = valid_xref_stream_pdf()
+        fields = self.mutation(16, title="Xref stream record", description="", category="school",
+            accessScope="household", originalName="xref-stream.pdf", contentType="application/pdf",
+            fileSize=len(content))
+
+        status, document, _ = self.service.write(self.engine, self.actor(), "document.create", None, fields,
+            file_bytes=content, file_root=self.files)
+
+        self.assertEqual(status, 201)
+        preview = self.service.read_file(self.engine, self.actor("child"), document["id"], self.files,
+            preview=True)
+        self.assertEqual(preview["content"], content)
+
+    def test_pdf_validation_fails_closed_when_parser_is_missing_or_unusable(self):
+        failures = (
+            ("missing parser", patch("app.documents.shutil.which", return_value=None)),
+            ("timeout", patch("app.documents.run_limited_parser",
+                side_effect=subprocess.TimeoutExpired(["pdfinfo"], 12))),
+            ("parser error", patch("app.documents.run_limited_parser",
+                side_effect=subprocess.CalledProcessError(1, ["pdfinfo"]))),
+        )
+        for label, mocked in failures:
+            with self.subTest(failure=label), mocked:
+                with self.assertRaises(self.service.DomainError) as rejected:
+                    self.service._validate_pdf(PDF)
+                self.assertEqual(rejected.exception.status, 422)
+                self.assertEqual(rejected.exception.public_message,
+                    "The selected file type does not match its content.")
+
+    def test_pdf_validation_rejects_oversized_parser_output_and_diagnostics(self):
+        def oversized(*, stdout, **_kwargs):
+            stdout.write(b"x" * 65_537)
+
+        def diagnostic(*, stderr, **_kwargs):
+            stderr.write(b"Syntax Warning: damaged cross-reference")
+
+        for label, fake in (("oversized output", oversized), ("parser diagnostic", diagnostic)):
+            with self.subTest(failure=label), patch("app.documents.run_limited_parser", side_effect=fake):
+                with self.assertRaises(self.service.DomainError) as rejected:
+                    self.service._validate_pdf(PDF)
+                self.assertEqual(rejected.exception.status, 422)
 
     def test_upload_replay_is_bound_to_the_uploaded_file_bytes(self):
         fields = self.mutation(10, title="Bound upload", description="", category="other",

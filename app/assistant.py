@@ -9,10 +9,8 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import subprocess
 import struct
-import sys
 import time
 import tempfile
 from threading import Event, Thread
@@ -27,12 +25,12 @@ from app import calendar_service, chores, dashboard, inventory, meals, property_
 from app.ledger import ADULT_ROLES, point_value
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
 from app.ollama import Ollama
+from app.parser_sandbox import run_limited_parser
 
 JOBS = """SELECT id,kind,state,result,version,created_at,payload FROM assistant_jobs
           WHERE household_id=:h AND actor_id=:actor AND expires_at>CURRENT_TIMESTAMP"""
 RECIPE_IMAGE_OCR_MIN_CONFIDENCE = 72.0
 CALENDAR_IMAGE_OCR_MIN_CONFIDENCE = 85.0
-LIMITED_EXECUTOR = Path(__file__).with_name("limited_exec.py")
 
 
 class StrictOutput(BaseModel):
@@ -219,68 +217,6 @@ def image_dimensions(raw, *, jpeg=False):
             return width, height
         offset += segment_length
     return None
-
-
-def _kill_parser_process_group(process_group):
-    if hasattr(os, "killpg"):
-        try:
-            os.killpg(process_group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
-
-def _wait_limited_process(process, command, timeout):
-    """Wait without reaping the leader until its process group has been killed."""
-    waitid_flags = (getattr(os, "WEXITED", 0) | getattr(os, "WNOHANG", 0)
-                    | getattr(os, "WNOWAIT", 0))
-    if (hasattr(os, "waitid") and hasattr(os, "P_PID") and waitid_flags
-            and hasattr(os, "killpg")):
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                result = os.waitid(os.P_PID, process.pid, waitid_flags)
-            except InterruptedError:
-                continue
-            if result is not None and result.si_pid:
-                _kill_parser_process_group(process.pid)
-                return process.wait()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _kill_parser_process_group(process.pid)
-                process.wait()
-                raise subprocess.TimeoutExpired(command, timeout)
-            time.sleep(min(0.01, remaining))
-
-    try:
-        return_code = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_parser_process_group(process.pid)
-        process.wait()
-        raise
-    _kill_parser_process_group(process.pid)
-    return return_code
-
-
-def run_limited_parser(command, *, kind, read_paths=(), timeout, env, stdout):
-    """Run a local parser in a bounded process group and reap timed-out work."""
-    limited_command = [sys.executable, str(LIMITED_EXECUTOR), kind]
-    for path in read_paths:
-        limited_command.extend(("--read-path", path))
-    limited_command.extend(command)
-    process = subprocess.Popen(
-        limited_command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
-        env=env, close_fds=True, start_new_session=True,
-    )
-    try:
-        return_code = _wait_limited_process(process, limited_command, timeout)
-    except subprocess.TimeoutExpired:
-        raise
-    except BaseException:
-        _kill_parser_process_group(process.pid)
-        process.wait()
-        raise
-    if return_code:
-        raise subprocess.CalledProcessError(return_code, limited_command)
 
 
 def extract_file(raw, suffix):

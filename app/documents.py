@@ -4,6 +4,9 @@ from io import BytesIO
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import uuid
 import warnings
 from datetime import datetime, timezone
@@ -12,6 +15,7 @@ from PIL import Image
 
 from app import permissions
 from app.mutations import DomainError, Mutation, clean, expected_version, row, statement
+from app.parser_sandbox import run_limited_parser
 
 MAX_SIZE = 10 * 1024 * 1024
 MAX_IMAGE_EDGE = 10_000
@@ -79,11 +83,70 @@ def _validate_image(content_type, content):
         raise DomainError(422, "The selected file type does not match its content.") from None
 
 
+def _pdf_xref_target(content):
+    """Require the final startxref to address an xref table or xref stream."""
+    tail_start = max(0, len(content) - 4096)
+    footer = re.search(rb"startxref[\x00\x09\x0a\x0c\x0d\x20]+([0-9]{1,20})"
+                       rb"[\x00\x09\x0a\x0c\x0d\x20]+%%EOF[\x00\x09\x0a\x0c\x0d\x20]*\Z",
+                       content[tail_start:])
+    if footer is None:
+        return False
+    offset = int(footer.group(1))
+    if offset >= len(content):
+        return False
+    target = content[offset:]
+    if target.startswith(b"xref") and len(target) > 4 and target[4] in b"\x00\x09\x0a\x0c\x0d\x20":
+        return True
+    object_header = re.match(rb"[0-9]+[\x00\x09\x0a\x0c\x0d\x20]+[0-9]+"
+                             rb"[\x00\x09\x0a\x0c\x0d\x20]+obj\b", target)
+    if object_header is None:
+        return False
+    stream_at = target.find(b"stream", object_header.end(), object_header.end() + 65_536)
+    if stream_at < 0:
+        return False
+    dictionary = target[object_header.end():stream_at]
+    return bool(re.search(rb"/Type\s*/XRef\b", dictionary)
+                and re.search(rb"/W\s*\[\s*[0-9]+\s+[0-9]+\s+[0-9]+\s*\]", dictionary))
+
+
+def _validate_pdf(content):
+    """Validate basic xref structure and parse the PDF in the bounded sandbox."""
+    error = DomainError(422, "The selected file type does not match its content.")
+    if not _pdf_xref_target(content):
+        raise error
+    executable = shutil.which("pdfinfo", path=os.environ.get("PATH", os.defpath))
+    if not executable:
+        raise error
+    environment = {"PATH": os.environ.get("PATH", os.defpath)}
+    try:
+        with tempfile.TemporaryDirectory(prefix="household-six-pdf-") as directory:
+            path = Path(directory) / "upload.pdf"
+            path.write_bytes(content)
+            os.chmod(path, 0o600)
+            with tempfile.TemporaryFile() as report, tempfile.TemporaryFile() as diagnostics:
+                run_limited_parser([executable, str(path)], kind="pdf", read_paths=(str(path),),
+                    timeout=12, env=environment, stdout=report, stderr=diagnostics)
+                report.seek(0)
+                output = report.read(65_537)
+                diagnostics.seek(0)
+                errors = diagnostics.read(65_537)
+        if len(output) > 65_536 or len(errors) > 65_536 or errors:
+            raise error
+        match = re.search(rb"^Pages:\s+([0-9]{1,6})\s*$", output, re.MULTILINE)
+        if match is None or not 1 <= int(match.group(1)) <= 999_999:
+            raise error
+    except DomainError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError, TypeError):
+        raise error from None
+
+
 def _detected_type(content_type, content):
     if not isinstance(content_type, str) or content_type not in MIME_EXTENSIONS or not isinstance(content, bytes) or not content or len(content) > MAX_SIZE:
         raise DomainError(422, "Choose a supported PDF or image up to 10 MB.")
     detected = None
     if content.startswith(b"%PDF-") and b"%%EOF" in content[-2048:]:
+        _validate_pdf(content)
         detected = "application/pdf"
     elif content_type in IMAGE_FORMATS:
         _validate_image(content_type, content)

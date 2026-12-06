@@ -4344,6 +4344,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((status, changed["version"]), (200, 2))
 
     def test_document_record_and_file_access_are_household_and_role_scoped(self):
+        from pdf_fixtures import valid_pdf
+
         owner, child, display, foreign = self.client(), self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)
         foreign_auth = self.setup_foreign_owner(foreign)
@@ -4356,7 +4358,7 @@ class RuntimeTest(unittest.TestCase):
         _, child_auth = self.request(child, "/api/login", {"username": "child", "password": password})
         self.request(display, "/api/login", {"username": "display", "password": password})
         image = small_valid_png()
-        pdf = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
+        pdf = valid_pdf()
         event_status, event = self.request(owner, "/api/calendar", {
             "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "title": "School visit",
             "start": "2026-12-10T15:00", "end": "2026-12-10T16:00",

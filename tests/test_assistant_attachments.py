@@ -113,6 +113,16 @@ else:
                 self.run_parser("raise SystemExit(7)", timeout=5)
             self.assertEqual(failed.exception.returncode, 7)
 
+    def test_parser_launcher_can_capture_diagnostics_when_requested(self):
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as diagnostics:
+            assistant.run_limited_parser(
+                [self.parser, "-c", "import sys; sys.stderr.write('parser diagnostic')"],
+                kind="ocr", read_paths=(str(self.input_path),), timeout=5,
+                env={"PATH": os.defpath}, stdout=output, stderr=diagnostics,
+            )
+            diagnostics.seek(0)
+            self.assertEqual(diagnostics.read(), b"parser diagnostic")
+
 
 if __name__ == "__main__":
     unittest.main()
