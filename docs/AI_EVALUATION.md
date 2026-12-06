@@ -1,6 +1,7 @@
 # AI evaluation
 
-Proposed v1.0-rc.29 changes only cross-household test coverage and documentation; no live inference or new AI accuracy claim was produced. Local standard tests passed 584 (513 passed, 71 skipped), and live Python/MCP passed 584 (580 passed, 4 skipped). Hosted push #740 and PR #741 passed all four CI jobs. The latest actual Qwen3.5 0.8B result remains the separately dated 112-fixture evaluation below; it does not establish general model or OCR accuracy.
+Proposed v1.0-rc.30 changes browser-side video-container checks only; no model, prompt, routing or inference behavior changed, and no new live-AI evaluation was run (code/test head `ae68cef5995a80486b6f4fc3cc1cd44948e5c9e6`, schema 50). The latest actual local Qwen3.5 0.8B evaluation remains 112/112 checked fixtures at the documented earlier application head. Push #746 and PR #747 passed all four CI jobs, including 584 live Python tests (580 passed, 4 skipped), browser coverage and CodeQL. Do not treat these regression or CI tests as new live-model accuracy evidence.
+
 
 The latest proposed v1.0-rc.25 application change is PDF upload validation at `b00c4d1719193f96b09d1e1d552f27d352aff180`; the test/CI correction is `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`. Neither changes model routing, prompts or inference configuration, and no new live-model evaluation was run for this continuation. The latest measured result remains the actual `qwen3.5:0.8b` evaluation below at application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`.
 

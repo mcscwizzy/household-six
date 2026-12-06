@@ -1,6 +1,7 @@
 # Synology deployment guide
 
-Current proposed v1.0-rc.29 deployment evidence (schema 50): Docker Compose v1.29.2 on Engine 29.1.3 built and health-checked the app, passed parser confinement, preserved synthetic household data across restart, and restored a 51,026-byte archive into a separate named volume with authenticated verification. Hosted push #740 and PR #741 also passed Compose restart and separate-volume restore. These are disposable Linux results. No physical Synology DSM, target CPU architecture, trusted reverse proxy, physical restore, or mobile installation was exercised. Keep the acceptance checklist open.
+Current proposed v1.0-rc.30 deployment evidence (schema 50; code/test head `ae68cef5995a80486b6f4fc3cc1cd44948e5c9e6`): hosted push #746 and PR #747 passed Compose build, health, parser confinement, restart persistence, backup and restore into a separate named volume. These are disposable Linux results, not physical Synology, CPU-architecture, trusted reverse-proxy, iPhone, or iPad acceptance. No NAS deployment occurred; keep the draft until physical household checks are complete.
+
 
 Household Six uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. This is a deployment procedure, not a physical-device acceptance report: the current branch has not been installed on a Synology NAS or accepted on an iPhone/iPad.
 
