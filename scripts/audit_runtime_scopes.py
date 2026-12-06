@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager
 import importlib.util
 import inspect
 import os
@@ -32,6 +33,25 @@ def normalize_sql(sql: str) -> str:
 def statement_matches(expected: str, executed: str) -> bool:
     """Return whether an executed statement has the complete reviewed SQL shape."""
     return normalize_sql(expected) == normalize_sql(executed)
+
+
+@contextmanager
+def trace_legacy_connections(record_statement):
+    """Trace DB-API SQL before binding values, without exposing fixture data."""
+    from app import database
+
+    original = database.LegacyConnection
+
+    class TracedLegacyConnection(original):
+        def execute(self, sql, parameters=()):
+            record_statement(sql)
+            return self.driver.execute(sql, parameters)
+
+    database.LegacyConnection = TracedLegacyConnection
+    try:
+        yield
+    finally:
+        database.LegacyConnection = original
 
 
 def _load_reviewed_map():
@@ -113,14 +133,18 @@ def run_audit() -> int:
     result = _TrackingResult()
     observed_by_test = defaultdict(set)
 
-    def capture_statement(connection, cursor, statement, parameters, context, executemany):
+    def record_statement(statement):
         key = result.current_key
         if key is not None:
             observed_by_test[key].add(normalize_sql(statement))
 
+    def capture_statement(connection, cursor, statement, parameters, context, executemany):
+        record_statement(statement)
+
     event.listen(Engine, "before_cursor_execute", capture_statement)
     try:
-        suite.run(result)
+        with trace_legacy_connections(record_statement):
+            suite.run(result)
     finally:
         event.remove(Engine, "before_cursor_execute", capture_statement)
 

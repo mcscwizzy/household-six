@@ -1,7 +1,10 @@
 """Unit tests for the broad-query SQL execution audit helpers."""
+from pathlib import Path
+import tempfile
 import unittest
 
-from scripts.audit_runtime_scopes import normalize_sql, statement_matches
+from app import database
+from scripts.audit_runtime_scopes import normalize_sql, statement_matches, trace_legacy_connections
 
 
 class RuntimeScopeAuditHelpersTest(unittest.TestCase):
@@ -14,6 +17,15 @@ class RuntimeScopeAuditHelpersTest(unittest.TestCase):
         expected = "SELECT id FROM sessions WHERE user_id=:member AND household_id=:household"
         self.assertTrue(statement_matches(expected, "SELECT id FROM sessions WHERE user_id=? AND household_id=?"))
         self.assertFalse(statement_matches(expected, "SELECT id FROM sessions WHERE user_id=?"))
+
+    def test_legacy_connection_trace_records_sql_without_bound_values(self):
+        captured = []
+        with tempfile.TemporaryDirectory(prefix="household-six-query-trace-") as temp:
+            path = Path(temp) / "trace.sqlite3"
+            with trace_legacy_connections(captured.append):
+                with database.LegacyConnection(path) as connection:
+                    connection.execute("SELECT ? AS value", ("private fixture",)).fetchone()
+        self.assertEqual(captured, ["SELECT ? AS value"])
 
 
 if __name__ == "__main__":
