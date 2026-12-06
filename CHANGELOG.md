@@ -4,8 +4,8 @@
 
 ### Parser descendant cleanup
 
-- Parser timeouts and successful leader exit now terminate the full process group. Seccomp denies `setsid` and `setpgid` so descendants stay in the cleanup group; Linux waits without reaping the leader until that cleanup is sent.
-- On code/test commit `6049d8ac1b3ac03248897ee42225367c37a030bc`, the local Python suite passed 566 tests (498 passed, 68 skipped), all 12 JavaScript view checks, Chromium/WebKit with 64 screenshots, compileall, Compose configuration and `git diff --check`. Hosted CI is pending; no new live AI evaluation or physical acceptance is claimed.
+- Parser timeouts and successful leader exit now terminate the full process group. Seccomp denies `setsid`, `setpgid` and kill-family signaling so descendants stay in the cleanup group and cannot signal the parent; Linux waits without reaping the leader until that cleanup is sent.
+- On code/test commit `fe388a17fb74e0aa0eff651ba1d415e1dbf9453c`, the local Python suite passed 568 tests (500 passed, 68 skipped), all 12 JavaScript view checks, Chromium/WebKit with 64 screenshots, compileall, Compose configuration and `git diff --check`. Hosted CI is pending; no new live AI evaluation or physical acceptance is claimed.
 
 ### Confined local document parsers
 
