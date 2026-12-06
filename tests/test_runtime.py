@@ -361,7 +361,17 @@ class RuntimeTest(unittest.TestCase):
             "csrf": child_auth["csrf"],
         })[0], 403)
         foreign = self.client()
-        self.setup_foreign_owner(foreign)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_connect_status, foreign_connect = self.request(foreign, "/api/calendar/providers/google/connect", {
+            "csrf": foreign_auth["csrf"],
+        })
+        self.assertEqual(foreign_connect_status, 200)
+        foreign_state = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(foreign_connect["authorizationUrl"]).query
+        )["state"][0]
+        self.assertNotEqual(foreign_state, state)
+        self.assertEqual(self.request(owner,
+            f"/api/calendar/providers/google/callback?error=access_denied&state={foreign_state}")[0], 400)
         self.assertEqual(self.request(foreign, f"/api/calendar/providers/google/callback?error=access_denied&state={state}")[0], 400)
 
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -475,6 +485,12 @@ class RuntimeTest(unittest.TestCase):
             **secret_fields, "csrf": child_auth["csrf"], "mutationId": str(uuid.uuid4()),
         })[0], 403)
         foreign_auth = self.setup_foreign_owner(foreign)
+        foreign_discovery = self.request(foreign, "/api/calendar/subscriptions/discover", {
+            **discover_fields, "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()),
+        })
+        self.assertEqual(foreign_discovery[0], 422)
+        self.assertNotIn("family@example.test", repr(foreign_discovery[1]))
+        self.assertNotIn("private-app-password", repr(foreign_discovery[1]))
         self.assertEqual(self.request(foreign, f"/api/calendar/subscriptions/{created['id']}/sync", {
             "csrf": foreign_auth["csrf"],
         })[0], 404)
@@ -1676,6 +1692,11 @@ class RuntimeTest(unittest.TestCase):
             "date": "2026-12-07", "listId": foreign_list["id"],
         })
         self.assertEqual(status, 404)
+        own_groceries_status, own_groceries = self.request(second, "/api/meals/groceries", {
+            "csrf": second_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            "date": "2026-12-07", "listId": foreign_list["id"],
+        })
+        self.assertEqual((own_groceries_status, own_groceries["created"]), (200, 0))
         self.assertEqual(self.request(first, "/api/shopping")[1]["items"], [])
         foreign_groceries = self.request(second, f"/api/shopping?list={foreign_list['id']}")[1]
         self.assertEqual((foreign_groceries["list"]["id"], foreign_groceries["items"]),
@@ -4562,6 +4583,28 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 201, f"document upload failed: {family}")
         self.assertEqual((status, family["originalName"], family["attachments"]),
                          (201, "school.png", [{"type": "event", "targetId": event["id"], "targetTitle": "School visit"}]))
+        foreign_metadata = {"title": "Foreign household letter", "description": "Private foreign file",
+                            "category": "school", "accessScope": "household",
+                            "originalName": "foreign.png", "contentType": "image/png"}
+        foreign_request = urllib.request.Request(
+            self.base + "/api/documents", json.dumps(foreign_metadata).encode() + b"\n" + image,
+            {"Content-Type": "application/octet-stream", "X-CSRF-Token": foreign_auth["csrf"],
+             "X-Mutation-Id": str(uuid.uuid4())}, method="POST")
+        try:
+            foreign_response = foreign.open(foreign_request, timeout=5)
+        except urllib.error.HTTPError as error:
+            foreign_response = error
+        with foreign_response:
+            foreign_document_status = foreign_response.status
+            foreign_document = json.loads(foreign_response.read())
+        self.assertEqual(foreign_document_status, 201)
+        self.assertIn(foreign_document["id"], {
+            doc["id"] for doc in self.request(foreign, "/api/documents")[1]["documents"]
+        })
+        self.assertNotIn(foreign_document["id"], {
+            doc["id"] for doc in self.request(owner, "/api/documents")[1]["documents"]
+        })
+        self.assertEqual(self.request(owner, f"/api/documents/{foreign_document['id']}/download")[0], 404)
         for target_type, record in (
             ("event", foreign_event),
             ("maintenance", foreign_maintenance),
@@ -4612,7 +4655,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual({doc["id"] for doc in owner_docs}, {medical["id"], family["id"], school_pdf["id"], restricted_pdf["id"]})
         child_docs = self.request(child, "/api/documents")[1]["documents"]
         self.assertEqual({doc["id"] for doc in child_docs}, {family["id"], school_pdf["id"]})
-        self.assertEqual(self.request(foreign, "/api/documents")[1]["documents"], [])
+        self.assertEqual([doc["id"] for doc in self.request(foreign, "/api/documents")[1]["documents"]],
+                         [foreign_document["id"]])
         foreign_search = self.request(foreign, "/api/documents/search", {
             "q": "School letter", "category": "school",
         }, headers={"X-CSRF-Token": foreign_auth["csrf"]}, method="POST")
@@ -4710,10 +4754,33 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((status, family["originalName"], family["album"]), (201, "family.png", "Family"))
         status, private = upload(scope="adults", name="private.png")
         self.assertEqual(status, 201)
+        foreign_metadata = {"album": "Foreign", "caption": "Private foreign photo",
+            "accessScope": "household", "displayAllowed": False, "originalName": "foreign.png",
+            "contentType": "image/png", "fileSize": len(image), "thumbnailSize": len(thumbnail)}
+        foreign_body = json.dumps(foreign_metadata).encode() + b"\n" + image + thumbnail
+        foreign_request = urllib.request.Request(self.base + "/api/photos", foreign_body,
+            {"Content-Type": "application/octet-stream", "X-CSRF-Token": foreign_auth["csrf"],
+             "X-Mutation-Id": str(uuid.uuid4())}, method="POST")
+        try:
+            foreign_response = foreign.open(foreign_request, timeout=5)
+        except urllib.error.HTTPError as error:
+            foreign_response = error
+        with foreign_response:
+            foreign_photo_status = foreign_response.status
+            foreign_photo = json.loads(foreign_response.read())
+        self.assertEqual(foreign_photo_status, 201)
+        self.assertIn(foreign_photo["id"], {
+            photo["id"] for photo in self.request(foreign, "/api/photos")[1]["photos"]
+        })
+        self.assertNotIn(foreign_photo["id"], {
+            photo["id"] for photo in self.request(owner, "/api/photos")[1]["photos"]
+        })
+        self.assertEqual(self.request(owner, f"/api/photos/{foreign_photo['id']}/image")[0], 404)
         self.assertEqual({photo["id"] for photo in self.request(owner, "/api/photos")[1]["photos"]},
                          {family["id"], private["id"]})
         self.assertEqual([photo["id"] for photo in self.request(child, "/api/photos")[1]["photos"]], [family["id"]])
-        self.assertEqual(self.request(foreign, "/api/photos")[1]["photos"], [])
+        self.assertEqual([photo["id"] for photo in self.request(foreign, "/api/photos")[1]["photos"]],
+                         [foreign_photo["id"]])
         self.assertEqual(self.request(foreign, "/api/photos/display")[1]["photos"], [])
         self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/image")[0], 404)
         self.assertEqual(self.request(foreign, f"/api/photos/{family['id']}/thumbnail")[0], 404)
@@ -4746,6 +4813,14 @@ class RuntimeTest(unittest.TestCase):
         }, method="PUT")[0], 403)
         settings = {"csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
             "intervalSeconds": 25, "playbackOrder": "random"}
+        foreign_settings = self.request(foreign, "/api/photos/preferences", {
+            "csrf": foreign_auth["csrf"], "mutationId": str(uuid.uuid4()), "expectedVersion": 0,
+            "intervalSeconds": 33, "playbackOrder": "sequential",
+        }, method="PUT")
+        self.assertEqual(foreign_settings,
+                         (200, {"intervalSeconds": 33, "playbackOrder": "sequential", "version": 1}))
+        self.assertEqual(self.request(owner, "/api/photos")[1]["preferences"],
+                         {"intervalSeconds": 10, "playbackOrder": "sequential", "version": 0})
         self.assertEqual(self.request(owner, "/api/photos/preferences", settings, method="PUT"),
                          (200, {"intervalSeconds": 25, "playbackOrder": "random", "version": 1}))
         self.assertEqual(self.request(child, "/api/photos/preferences", {
@@ -4842,6 +4917,16 @@ class RuntimeTest(unittest.TestCase):
             "csrf": foreign_login["csrf"], "displayName": "Foreign Managed Sam",
         })
         self.assertEqual(status, 201)
+        status, foreign_switched = self.request(foreign, "/api/profiles/switch", {
+            "csrf": foreign_login["csrf"], "targetId": foreign_managed["id"], "pin": "864209",
+        })
+        self.assertEqual((status, foreign_switched["user"]["id"], foreign_switched["user"]["role"]),
+                         (200, foreign_managed["id"], "child"))
+        status, foreign_returned = self.request(foreign, "/api/profiles/switch", {
+            "csrf": foreign_switched["csrf"], "returnToParent": True, "pin": "864209",
+        })
+        self.assertEqual((status, foreign_returned["user"]["id"], foreign_returned["user"]["role"]),
+                         (200, foreign_login["user"]["id"], "owner"))
         self.assertEqual(self.request(owner, "/api/profiles/switch", {
             "csrf": login["csrf"], "targetId": foreign_managed["id"], "pin": "539182",
         })[0], 404)

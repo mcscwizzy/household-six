@@ -356,6 +356,44 @@ def _scope_test_http_requests(function_node, *, include_client=False):
             return [name for item in node.elts for name in static_names(item, scope, seen)]
         return []
 
+    def static_request_methods(node, scope, seen=frozenset()):
+        """Resolve urllib Request methods through local variables and helper parameters."""
+        if isinstance(node, ast.Name):
+            key = (id(scope), node.id)
+            if key in seen:
+                return []
+            local = scope_values[scope]
+            expressions = [expression for expression in local["assignments"].get(node.id, [])]
+            expressions.extend(expression for expression, _context in local["loops"].get(node.id, []))
+            if expressions:
+                return [
+                    method
+                    for expression in expressions
+                    for method in static_request_methods(expression, scope, seen | {key})
+                ]
+            parameter = _function_parameter(scope, node.id)
+            parent = scope_parents[scope]
+            if parameter and parent:
+                index, _argument = parameter
+                return [
+                    method
+                    for expression in _local_call_arguments(parent, scope.name, index, node.id)
+                    for method in static_request_methods(expression, parent, seen | {key})
+                ]
+            return []
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "Request":
+                explicit = next((keyword.value for keyword in node.keywords if keyword.arg == "method"), None)
+                if explicit is not None:
+                    return [method.upper() for method, _context in static_paths(explicit, scope)
+                            if isinstance(method, str)]
+                data = next((keyword.value for keyword in node.keywords if keyword.arg == "data"), None)
+                if data is None and len(node.args) > 1:
+                    data = node.args[1]
+                return ["GET" if data is None or (isinstance(data, ast.Constant) and data.value is None)
+                        else "POST"]
+        return ["GET"]
+
     def rendered_call(method, path, client):
         if include_client:
             return ((method, path, client),) if client is not None else ()
@@ -393,9 +431,10 @@ def _scope_test_http_requests(function_node, *, include_client=False):
             elif isinstance(func, ast.Attribute) and func.attr == "open" and node.args:
                 clients = static_names(func.value, scope) if include_client else [None]
                 requests.extend(call
+                                for method in static_request_methods(node.args[0], scope)
                                 for path, _context in static_paths(node.args[0], scope)
                                 for client in clients
-                                for call in rendered_call("GET", path, client))
+                                for call in rendered_call(method, path, client))
             elif isinstance(func, ast.Attribute) and func.attr == "Request" and node.args:
                 clients = [] if include_client else [None]
                 requests.extend(call
@@ -464,6 +503,20 @@ def test_scope(self):
         self.assertIn(("GET", "/api/chores"), requests)
         self.assertIn(("GET", "/api/chores/history?from={value}"), requests)
         self.assertIn(("GET", "/api/calendar/export"), requests)
+
+    def test_scope_http_requests_preserve_urllib_request_methods_and_clients(self):
+        source = '''
+def test_scope(self):
+    owner = self.client()
+    foreign = self.client()
+    request = urllib.request.Request(self.base + "/api/documents", b"payload", method="POST")
+    foreign.open(request)
+    owner.open(urllib.request.Request(self.base + "/api/photos", b"payload", method="PUT"))
+'''
+        function = ast.parse(source).body[0]
+        requests = _scope_test_http_requests(function, include_client=True)
+        self.assertIn(("POST", "/api/documents", "foreign"), requests)
+        self.assertIn(("PUT", "/api/photos", "owner"), requests)
 
     def test_scope_http_paths_follow_nested_request_helper_arguments(self):
         source = '''
@@ -831,6 +884,20 @@ def test_scope(self):
                     ]
                     self.assertTrue(linked_tests,
                                     f"{name} ({route.path}) has no mapped live test referencing its HTTP path")
+                    if inventory in (DIRECT_HANDLER_SCOPE_TESTS, DIRECT_TARGET_WRITE_SCOPE_TESTS):
+                        foreign_linked_tests = [
+                            test_name for test_name in test_names
+                            if any(
+                                method in methods and _scope_route_matches_http_path(route.path, path)
+                                for method, path in _scope_test_foreign_http_requests(
+                                    runtime_test_nodes[test_name], test_name
+                                )
+                            )
+                        ]
+                        self.assertTrue(
+                            foreign_linked_tests,
+                            f"{name} ({route.path}) has no mapped live HTTP request from a second-household client",
+                        )
 
     def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
         direct_post_read_names = {
