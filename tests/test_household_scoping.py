@@ -625,8 +625,9 @@ def literal_tenant_inserts_missing_household_column():
     tenant_tables = household_tables()
     missing = set()
     observed = 0
+    observed_by_source = {}
     for source in sorted((ROOT / "app").rglob("*.py")):
-        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+        if "db_migrations" in source.parts or source.name == "database.py":
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
         constants = module_sql_constants(tree, source)
@@ -648,18 +649,20 @@ def literal_tenant_inserts_missing_household_column():
             if not target or target.group(1).lower() not in tenant_tables:
                 continue
             observed += 1
+            source_name = str(source.relative_to(ROOT))
+            observed_by_source[source_name] = observed_by_source.get(source_name, 0) + 1
             if not insert_has_household_column(sql):
-                missing.add((str(source.relative_to(ROOT)), call.lineno, target.group(1), " ".join(sql.split())))
+                missing.add((source_name, call.lineno, target.group(1), " ".join(sql.split())))
             elif not insert_household_value_is_bound(sql):
-                missing.add((str(source.relative_to(ROOT)), call.lineno, target.group(1),
+                missing.add((source_name, call.lineno, target.group(1),
                              "household_id must use a bound value: " + " ".join(sql.split())))
-    return observed, missing
+    return observed, missing, observed_by_source
 
 
 def unresolved_dynamic_query_call_sites():
     unresolved = set()
     for source in sorted((ROOT / "app").rglob("*.py")):
-        if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
+        if "db_migrations" in source.parts or source.name == "database.py":
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
         constants = module_sql_constants(tree, source)
@@ -684,6 +687,11 @@ def unresolved_dynamic_query_call_sites():
                 if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     scope = parent.name
                     break
+        # These two functions are transparent SQL pass-through helpers. Their
+        # parameter references are not query call sites; the concrete calls in
+        # Mutation.__init__ and Mutation.finish are inventoried separately.
+        if str(source.relative_to(ROOT)) == "app/mutations.py" and scope in {"row", "statement"}:
+            continue
             unresolved.add((str(source.relative_to(ROOT)), scope, ast.unparse(query_node)))
     return unresolved
 
@@ -1486,9 +1494,10 @@ class HouseholdScopingTest(unittest.TestCase):
         self.assertEqual(literal_unscoped_tenant_join_queries(), set())
 
     def test_tenant_table_inserts_include_the_household_column(self):
-        observed, missing = literal_tenant_inserts_missing_household_column()
+        observed, missing, observed_by_source = literal_tenant_inserts_missing_household_column()
         self.assertGreater(observed, 0)
         self.assertEqual(missing, set())
+        self.assertEqual(observed_by_source.get("app/mutations.py"), 2)
 
     def test_household_predicate_detector_rejects_unscoped_sql(self):
         self.assertTrue(has_household_predicate(
@@ -1738,6 +1747,10 @@ def save(user, data, choose_request_value, connection):
                 keyword.arg is None and ast.unparse(keyword.value) == "params"
                 for keyword in call.keywords
             ))
+        concrete_sql = [sql for _call, sql in sql_calls("app/mutations.py")]
+        self.assertEqual(len(concrete_sql), 3)
+        self.assertEqual(sum(bool(re.match(r"\s*INSERT\s+INTO\s+", sql, re.IGNORECASE))
+                             for sql in concrete_sql), 2)
 
     def test_tenant_insert_household_bindings_come_from_scoped_context(self):
         detector = globals().get("literal_tenant_inserts_with_untrusted_scope")
