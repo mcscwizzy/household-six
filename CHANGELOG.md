@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Proposed v1.0-rc.26 continuation: added a static regression rejecting request-body aliases as trusted tenant-insert bindings and failure-only WebKit navigation diagnostics. No application behavior or schema changed. The 576-test local suite passed; push #704 and PR #705 passed unit/static, Compose, CodeQL, Chromium and WebKit. The full runtime query/object-isolation audit and physical/provider acceptance remain open.
+- Proposed v1.0-rc.26 continuation: added a static regression rejecting request-body aliases as trusted tenant-insert bindings and failure-only WebKit navigation diagnostics. No application behavior or schema changed. The 576-test local suite passed; push #706 and PR #707 passed unit/static, Compose, CodeQL, Chromium and WebKit. The full runtime query/object-isolation audit and physical/provider acceptance remain open.
 
 ### Current proposed v1.0-rc.25 candidate verification
 
