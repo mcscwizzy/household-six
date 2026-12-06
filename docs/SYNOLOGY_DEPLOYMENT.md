@@ -1,6 +1,6 @@
 # Synology deployment guide
 
-Current proposed v1.0-rc.26 verification (schema 50): push #714 and PR #715 passed the Linux Docker Compose restart and separate-volume restore job. This is hosted container evidence only; no physical Synology DSM, target CPU architecture, trusted reverse proxy, or mobile installation was exercised. Use the checklist below for household acceptance before calling this a production release.
+Current proposed v1.0-rc.26 verification (schema 50): documentation-head push #716 and PR #717 passed the Linux Docker Compose restart and separate-volume restore job. This is hosted container evidence only; no physical Synology DSM, target CPU architecture, trusted reverse proxy, or mobile installation was exercised. Use the checklist below for household acceptance before calling this a production release.
 
 Household Six uses FastAPI/Uvicorn, SQLAlchemy, SQLite/WAL, additive Alembic migrations and a modular JavaScript client. This is a deployment procedure, not a physical-device acceptance report: the current branch has not been installed on a Synology NAS or accepted on an iPhone/iPad.
 
