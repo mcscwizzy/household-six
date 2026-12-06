@@ -2501,6 +2501,48 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(json.dumps(payload, sort_keys=True), owner_snapshots[path],
                                  "foreign writes must leave the owner's full collection unchanged")
 
+    def test_cross_household_shared_item_projections_cover_every_kind(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        self.setup_foreign_owner(foreign)
+
+        def write(path, fields):
+            return self.request(owner, path, {
+                **fields, "csrf": owner_auth["csrf"], "mutationId": str(uuid.uuid4()),
+            })
+
+        records = {}
+        for kind in ("event", "task", "shopping", "meal", "inventory", "recipe", "reward"):
+            title = f"Projection {kind} private sentinel"
+            status, record = write("/api/items", {"kind": kind, "title": title})
+            self.assertEqual(status, 201, kind)
+            records[kind] = (record["id"], title)
+
+        title = "Projection announcement private sentinel"
+        status, announcement = write("/api/announcements", {
+            "title": title, "details": "Only the owner household can read this.",
+            "pinned": False, "expiresOn": "2100-12-01", "memberIds": [],
+        })
+        self.assertEqual(status, 201)
+        records["announcement"] = (announcement["id"], title)
+
+        self.assertEqual(set(records), {
+            "event", "task", "shopping", "meal", "inventory", "recipe", "announcement", "reward",
+        })
+        for kind, (record_id, title) in records.items():
+            path = f"/api/items?kind={kind}"
+            with self.subTest(kind=kind):
+                owner_status, owner_payload = self.request(owner, path)
+                foreign_status, foreign_payload = self.request(foreign, path)
+                self.assertEqual(owner_status, 200)
+                self.assertEqual(foreign_status, 200)
+                owner_json = json.dumps(owner_payload, sort_keys=True)
+                foreign_json = json.dumps(foreign_payload, sort_keys=True)
+                self.assertIn(record_id, owner_json)
+                self.assertIn(title, owner_json)
+                self.assertNotIn(record_id, foreign_json)
+                self.assertNotIn(title, foreign_json)
+
     def test_foreign_household_cannot_toggle_or_complete_chore_checklist_occurrence(self):
         owner, child, foreign = self.client(), self.client(), self.client()
         owner_auth = self.setup_owner(owner)

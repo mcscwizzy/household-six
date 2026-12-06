@@ -76,6 +76,19 @@ DIRECT_READ_SCOPE_TESTS = {
 }
 
 
+# The shared read dispatcher serves several paths whose authorization and
+# household predicates live in RequestContext.read(). Keep these separate from
+# direct FastAPI handlers so adding a dispatcher path requires live scope review.
+READ_API_SCOPE_TESTS = {
+    "/api/me": ("test_cross_household_profile_and_parent_pin_writes_stay_in_actor_home",),
+    "/api/members": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+    "/api/items": ("test_cross_household_shared_item_projections_cover_every_kind",),
+    "/api/summary": ("test_cross_household_planner_collection_reads_hide_all_foreign_records",),
+    "/api/events": ("test_household_sse_fanout_and_revision_replay_are_isolated",),
+    "/api/sessions": ("test_cross_household_specialized_collections_and_aggregates_are_scoped",),
+}
+
+
 DIRECT_POST_READ_SCOPE_TESTS = {
     "budget_archive_search": ("test_budget_http_is_adult_only_and_csv_is_authorized",),
     "documents_search": ("test_document_record_and_file_access_are_household_and_role_scoped",),
@@ -563,6 +576,39 @@ def test_scope(self):
         self.assertTrue(all(DIRECT_READ_SCOPE_TESTS.values()))
         self.assertTrue(assigned_tests)
         self.assertLessEqual(assigned_tests, runtime_test_names)
+
+    def test_every_shared_read_dispatch_path_has_live_scope_coverage(self):
+        public_paths = {"/api/health", "/api/setup-state"}
+        shared_paths = {
+            route.path for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/")
+            and route.endpoint is server.read_api
+            and "GET" in (getattr(route, "methods", ()) or ())
+            and route.path not in public_paths
+        }
+        self.assertEqual(shared_paths, set(READ_API_SCOPE_TESTS))
+
+        runtime_path = Path(__file__).with_name("test_runtime.py")
+        runtime_tree = ast.parse(runtime_path.read_text(encoding="utf-8"))
+        runtime_class = next(
+            node for node in runtime_tree.body if isinstance(node, ast.ClassDef) and node.name == "RuntimeTest"
+        )
+        runtime_tests = {
+            node.name: node for node in runtime_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+        for path, names in READ_API_SCOPE_TESTS.items():
+            self.assertTrue(names, f"{path} has no scope-test mapping")
+            for name in names:
+                self.assertIn(name, runtime_tests, f"{path} points to missing test {name}")
+            self.assertTrue(
+                any(
+                    method == "GET" and requested_path.split("?", 1)[0] == path
+                    for name in names
+                    for method, requested_path in _scope_test_http_requests(runtime_tests[name])
+                ),
+                f"{path} has no live HTTP request in its mapped scope test",
+            )
 
     def test_scope_inventories_reference_live_http_paths(self):
         runtime_test_path = Path(__file__).with_name("test_runtime.py")
