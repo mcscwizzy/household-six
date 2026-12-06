@@ -50,6 +50,17 @@ jobs:
         uses: docker/setup-buildx-action@v4
       - name: Build the application image for Linux ARM64
         run: docker buildx build --platform linux/arm64 --tag household-six:ci-arm64 --load .
+      - name: Run the ARM64 image and check its health endpoint
+        run: |
+          docker run --detach --rm --platform linux/arm64 --name household-six-arm64 \
+            --publish 127.0.0.1:18090:3000 \
+            --env APP_URL=http://127.0.0.1:18090 \
+            --env BIND_ADDRESS=0.0.0.0 household-six:ci-arm64
+          curl --fail --retry 30 --retry-delay 2 --retry-all-errors \
+            http://127.0.0.1:18090/api/health
+      - name: Stop the ARM64 smoke container
+        if: always()
+        run: docker stop household-six-arm64 || true
 
   compose-integration:
     runs-on: ubuntu-latest
