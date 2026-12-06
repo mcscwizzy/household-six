@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Proposed v1.0-rc.26 continuation: added a static regression rejecting request-body aliases as trusted tenant-insert bindings and failure-only WebKit navigation diagnostics. No application behavior or schema changed. The 576-test local suite passed; push #704 and PR #705 passed unit/static, Compose, CodeQL, Chromium and WebKit. The full runtime query/object-isolation audit and physical/provider acceptance remain open.
+
 ### Current proposed v1.0-rc.25 candidate verification
 
 - On application commit `b00c4d1719193f96b09d1e1d552f27d352aff180` (schema 50), PDF uploads gained bounded sandboxed Poppler validation of their cross-reference structure before durable storage. Test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1` installs Poppler for host test jobs and scrolls lazy PDF previews into view in browser coverage.

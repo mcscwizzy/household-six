@@ -1,5 +1,7 @@
 # AI evaluation
 
+The latest v1.0-rc.26 continuation changed only tests and failure diagnostics; no live inference or new AI accuracy claim was produced. Push #704 and PR #705 passed the normal unit/static, Compose, CodeQL and browser jobs. The latest actual Qwen3.5 0.8B results remain the separately dated finite-fixture evaluation below; they do not establish general model or OCR accuracy.
+
 The latest proposed v1.0-rc.25 application change is PDF upload validation at `b00c4d1719193f96b09d1e1d552f27d352aff180`; the test/CI correction is `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`. Neither changes model routing, prompts or inference configuration, and no new live-model evaluation was run for this continuation. The latest measured result remains the actual `qwen3.5:0.8b` evaluation below at application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`.
 
 ## December 5, 2026 latest actual live evaluation
