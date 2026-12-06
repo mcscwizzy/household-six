@@ -1201,6 +1201,42 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return login
 
+    def test_mutation_receipts_are_isolated_when_households_reuse_an_operation_id(self):
+        owner, foreign = self.client(), self.client()
+        owner_auth = self.setup_owner(owner)
+        foreign_auth = self.setup_foreign_owner(foreign)
+        mutation_id = str(uuid.uuid4())
+
+        def create(client, auth, title):
+            return self.request(client, "/api/items", {
+                "kind": "task", "title": title, "csrf": auth["csrf"],
+                "mutationId": mutation_id,
+            })
+
+        owner_status, owner_item = create(owner, owner_auth, "Owner scoped task")
+        foreign_status, foreign_item = create(foreign, foreign_auth, "Foreign scoped task")
+        self.assertEqual((owner_status, foreign_status), (201, 201))
+        self.assertNotEqual(owner_item["id"], foreign_item["id"])
+        self.assertEqual(create(owner, owner_auth, "Owner scoped task")[1]["id"], owner_item["id"])
+        self.assertEqual(create(foreign, foreign_auth, "Foreign scoped task")[1]["id"], foreign_item["id"])
+
+        owner_rows = self.request(owner, "/api/items?kind=task")[1]["items"]
+        foreign_rows = self.request(foreign, "/api/items?kind=task")[1]["items"]
+        self.assertIn(owner_item["id"], {item["id"] for item in owner_rows})
+        self.assertNotIn(foreign_item["id"], {item["id"] for item in owner_rows})
+        self.assertIn(foreign_item["id"], {item["id"] for item in foreign_rows})
+        self.assertNotIn(owner_item["id"], {item["id"] for item in foreign_rows})
+
+        with sqlite3.connect(self.database_path) as connection:
+            receipts = connection.execute(
+                "SELECT household_id,actor_id,entity_id FROM mutation_receipts WHERE mutation_id=?",
+                (mutation_id,),
+            ).fetchall()
+        self.assertEqual(set(map(tuple, receipts)), {
+            (owner_auth["user"]["householdId"], owner_auth["user"]["id"], owner_item["id"]),
+            (foreign_auth["user"]["householdId"], foreign_auth["user"]["id"], foreign_item["id"]),
+        })
+
     def test_six_enqueue_rejects_forged_household_fields_over_http(self):
         owner, other = self.client(), self.client()
         owner_auth = self.setup_owner(owner)
