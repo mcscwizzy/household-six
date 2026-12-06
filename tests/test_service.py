@@ -62,6 +62,19 @@ class HouseholdServiceTest(unittest.TestCase):
         count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
         self.assertEqual(count, 2)
 
+    def test_foreign_household_cannot_prune_csrf_tokens_for_another_session(self):
+        s=self.service
+        self.con.execute("INSERT INTO sessions(id_hash,user_id,csrf_hash,expires_at) VALUES('session-hash','parent',?,'2999-01-01T00:00:00+00:00')", (s.digest("tab-0"),))
+        for index in range(17):
+            self.con.execute("INSERT INTO csrf_tokens(session_id_hash,token_hash) VALUES('session-hash',?)",
+                             (s.digest(f"tab-{index}"),))
+        self.con.commit()
+
+        s.store_csrf(self.con, "session-hash", "foreign-household-token", "other")
+
+        count = self.con.execute("SELECT COUNT(*) FROM csrf_tokens WHERE session_id_hash='session-hash'").fetchone()[0]
+        self.assertEqual(count, 17)
+
     def test_server_authentication_queries_execute_in_process(self):
         from app import accounts, database
 

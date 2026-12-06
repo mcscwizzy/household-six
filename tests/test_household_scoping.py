@@ -118,7 +118,7 @@ _REVIEWED_QUERY_REGRESSION_ROWS = (
     _reviewed_query_regression_refs("app/server.py", "DELETE FROM sessions WHERE id_hash=? AND user_id=?",
         ("tests/test_service.py", "test_server_authentication_queries_execute_in_process")),
     _reviewed_query_regression_refs("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND token_hash NOT IN",
-        ("tests/test_service.py", "test_server_authentication_queries_execute_in_process"),),
+        ("tests/test_service.py", "test_foreign_household_cannot_prune_csrf_tokens_for_another_session"),),
     _reviewed_query_regression_refs("app/server.py", "DELETE FROM csrf_tokens WHERE session_id_hash=? AND EXISTS",
         ("tests/test_service.py", "test_server_authentication_queries_execute_in_process"),),
     _reviewed_query_regression_refs("app/accounts.py", "SELECT u.id,u.role,s.parent_user_id,s.device_id",
