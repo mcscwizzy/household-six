@@ -171,6 +171,19 @@ DISPATCHED_WRITE_SCOPE_TESTS = {
 }
 
 
+# These dispatcher endpoints establish identity through one-time setup/login/
+# invitation redemption, or operate on the authenticated session itself.
+# Keep them explicit so a new dispatcher route cannot silently inherit an
+# authentication-flow exception.
+AUTHENTICATION_FLOW_WRITE_API_EXCEPTIONS = {
+    ("POST", "/api/setup"),
+    ("POST", "/api/login"),
+    ("POST", "/api/logout"),
+    ("POST", "/api/password"),
+    ("POST", "/api/invitations/redeem"),
+}
+
+
 DIRECT_HANDLER_SCOPE_TESTS = {
     "calendar.provider.connect": ("test_google_provider_oauth_is_adult_only_one_use_and_session_bound",),
     "calendar.provider.disconnect": ("test_provider_accounts_and_disconnects_are_scoped_to_the_request_household",),
@@ -970,6 +983,25 @@ def test_scope(self):
                     ),
                     f"{method} {route.path} has no mapped request from a second-household client",
                 )
+
+    def test_every_write_dispatcher_route_has_scope_coverage_or_auth_flow_exception(self):
+        write_methods = {"POST", "PUT", "PATCH", "DELETE"}
+        dispatcher_routes = {
+            (method, route.path)
+            for route in server.app.routes
+            if getattr(route, "path", "").startswith("/api/") and route.endpoint is server.write_api
+            for method in (getattr(route, "methods", ()) or ())
+            if method in write_methods
+        }
+        targeted_routes = {
+            (method, route.path)
+            for route in server.app.routes
+            if route.endpoint is server.write_api and route.name in DIRECT_TARGET_WRITE_SCOPE_TESTS
+            for method in (getattr(route, "methods", ()) or ())
+            if method in write_methods
+        }
+        reviewed = set(DISPATCHED_WRITE_SCOPE_TESTS) | targeted_routes | AUTHENTICATION_FLOW_WRITE_API_EXCEPTIONS
+        self.assertEqual(dispatcher_routes, reviewed)
 
     def test_every_direct_api_post_read_route_has_runtime_scope_test_inventory(self):
         direct_post_read_names = {
