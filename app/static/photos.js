@@ -51,6 +51,9 @@ export async function createThumbnail(file) {
   if (!file || file.size < 1) throw new Error('Choose a supported photo or video.');
   if (['video/mp4', 'video/webm'].includes(file.type)) {
     if (file.size > 25 * 1024 * 1024) throw new Error('Choose an MP4 or WebM video up to 25 MB.');
+    if (!await supportedVideoContainer(file)) {
+      throw new Error('The selected video container could not be validated.');
+    }
     return videoThumbnail(file);
   }
   if (file.size > 10 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
@@ -102,6 +105,25 @@ async function canvasThumbnail(canvas) {
     throw new Error('This media could not be reduced to a small thumbnail.');
   }
   return thumbnail;
+}
+
+async function supportedVideoContainer(file) {
+  if (!file || !Number.isSafeInteger(file.size) || typeof file.slice !== 'function') return false;
+  try {
+    const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    if (file.type === 'video/mp4') {
+      if (file.size < 16 || header.length < 16
+          || header[4] !== 0x66 || header[5] !== 0x74 || header[6] !== 0x79 || header[7] !== 0x70) {
+        return false;
+      }
+      const boxSize = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0, false);
+      return boxSize === 0 || boxSize === 1 || (boxSize >= 16 && boxSize <= file.size);
+    }
+    return file.type === 'video/webm' && file.size >= 8 && header.length >= 8
+      && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
+  } catch {
+    return false;
+  }
 }
 
 async function videoThumbnail(file) {

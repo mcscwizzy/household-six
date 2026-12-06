@@ -26,7 +26,21 @@ const originalCreateObjectURL = URL.createObjectURL;
 const originalRevokeObjectURL = URL.revokeObjectURL;
 let assignedPreviewUrl = '';
 let revokedPreviewUrl = '';
-const videoFile = { name: '<img src=x onerror=alert(1)>.mp4', type: 'video/mp4', size: 32 };
+const mp4Bytes = new Uint8Array(32);
+mp4Bytes.set([0, 0, 0, 32, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+const webmBytes = new Uint8Array(32);
+webmBytes.set([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x86, 0x81, 0x01]);
+const oversizedBoxBytes = new Uint8Array(mp4Bytes);
+oversizedBoxBytes[3] = 64;
+function localVideoFile(name, type, bytes) {
+  return { name, type, size: bytes.length, slice: (start, end) => new Blob([bytes.slice(start, end)]) };
+}
+const videoFile = localVideoFile('<img src=x onerror=alert(1)>.mp4', 'video/mp4', mp4Bytes);
+const webmFile = localVideoFile('clip.webm', 'video/webm', webmBytes);
+const spoofedVideoFile = localVideoFile('not-really.mp4', 'video/mp4', new Uint8Array(32).fill(0x89));
+const malformedBoxVideoFile = localVideoFile('oversized.mp4', 'video/mp4', oversizedBoxBytes);
+const spoofedWebmFile = localVideoFile('not-really.webm', 'video/webm', new Uint8Array(32).fill(0x89));
+const previewUrls = [];
 class PreviewVideo {
   constructor() { this.listeners = new Map(); this.duration = 2; this.videoWidth = 640; this.videoHeight = 360; }
   addEventListener(type, callback) {
@@ -49,16 +63,28 @@ try {
     },
   } });
   URL.createObjectURL = file => {
-    assert.equal(file, videoFile);
-    return 'blob:household-six-local-preview';
+    assert.ok(file === videoFile || file === webmFile,
+      'unexpected object URL request for invalid video data');
+    const url = `blob:household-six-local-preview-${previewUrls.length}`;
+    previewUrls.push(url);
+    return url;
   };
   URL.revokeObjectURL = value => { revokedPreviewUrl = value; };
+  for (const invalidVideoFile of [spoofedVideoFile, malformedBoxVideoFile, spoofedWebmFile]) {
+    await assert.rejects(createThumbnail(invalidVideoFile), /container/i,
+      'invalid container bytes must be rejected before creating a decoder object URL');
+  }
+  assert.deepEqual(previewUrls, [], 'invalid container bytes never reach video decoding');
   const thumbnail = await createThumbnail(videoFile);
   assert.equal(thumbnail.size, 128);
-  assert.equal(assignedPreviewUrl, 'blob:household-six-local-preview',
+  assert.equal(assignedPreviewUrl, previewUrls[0],
     'temporary video decoding uses the browser-created local object URL, not the upload filename');
   assert.equal(revokedPreviewUrl, assignedPreviewUrl,
     'the temporary local object URL is revoked after the thumbnail is created');
+  const webmThumbnail = await createThumbnail(webmFile);
+  assert.equal(webmThumbnail.size, 128, 'validated WebM also gets a bounded thumbnail');
+  assert.equal(assignedPreviewUrl, previewUrls[1], 'validated WebM reaches the browser decoder');
+  assert.equal(revokedPreviewUrl, assignedPreviewUrl, 'the WebM object URL is revoked after decoding');
 } finally {
   URL.createObjectURL = originalCreateObjectURL;
   URL.revokeObjectURL = originalRevokeObjectURL;
