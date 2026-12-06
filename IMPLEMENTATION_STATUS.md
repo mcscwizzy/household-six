@@ -1,5 +1,9 @@
 # Implementation status
 
+## Current proposed candidate verification
+
+December 5, 2026 documentation/evidence head `8b28f673297dde12b5dd43d5e5e29fafd7eddbc1` (schema 50; application behavior remains at `0beedaee1a11a5ee60ba5284b43334f09a64d898`): the local standard suite passed 570 tests (501 passed, 69 skipped) in 270.955 seconds, with all 12 JavaScript view checks, compileall, Compose config and diff checks passing. Push #686 and PR #687 passed all four jobs; each CI unit job passed 570 live-enabled tests (565 passed, 5 skipped), and Compose restart/separate-volume restore, audits, CodeQL, Chromium and WebKit passed. The CI artifacts contain 66 screenshots each ([push 15966768559](https://github.com/mcscwizzy/household-six/actions/runs/47601805923/artifacts/15966768559), [PR 15967209474](https://github.com/mcscwizzy/household-six/actions/runs/47601809497/artifacts/15967209474)). Dependency audits found no known advisories, which does not establish absence of vulnerabilities. The query/object-isolation audit, provider acceptance and physical device acceptance remain outstanding.
+
 ## December 5 live AI evaluation update
 
 At code/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898` (schema 50), actual local Qwen3.5 0.8B passed all 112 checked fixtures (106 deterministic, 6 model calls, zero evaluator-confirmed fixture mutations). Two authenticated live proposal/attachment HTTP tests passed in 129.728 seconds. A 78-sample Ollama resource run observed 203.97% CPU and 2,078.72 MiB / 4 GiB; these are sampled maxima, not guaranteed peaks. Host Tesseract was unavailable, so the school schedule clarified safely and no OCR accuracy is claimed. Full limits and latency are recorded in `docs/AI_EVALUATION.md`. This evaluation does not close the remaining runtime isolation, provider, or physical acceptance work.

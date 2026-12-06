@@ -1,5 +1,7 @@
 # AI evaluation
 
+The application and live-model evaluation below are at `0beedaee1a11a5ee60ba5284b43334f09a64d898`; the current documentation/test commit is `8b28f673297dde12b5dd43d5e5e29fafd7eddbc1`. Hosted push #686 and PR #687 passed their test, Compose, audit, CodeQL and Chromium/WebKit jobs after the docs update. No application code changed between these heads.
+
 ## December 5, 2026 v1.0-rc.24 live evaluation
 
 At application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898` (schema 50), the actual local `qwen3.5:0.8b` run passed all 112 checked fixtures: 106 deterministic paths and 6 model calls, with zero evaluator-confirmed fixture mutations. Overall latency was 1.148 s median / 5.281 s p95; deterministic latency was 1.143 / 1.183 s, and local-model latency was 5.446 / 13.493 s. The three fixture batches used fresh disposable databases. Reports are in ignored `artifacts/ai-evaluation/homefront-rc24-0beedae-{part1,part2,part3,complete}.json`.

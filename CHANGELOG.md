@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Current v1.0-rc.24 candidate verification
+
+- On documentation/test head `8b28f673297dde12b5dd43d5e5e29fafd7eddbc1` (schema 50; no application code change from `0beedaee`), the local suite passed 570 tests (501 passed, 69 skipped); all 12 JS view tests, compileall, Compose configuration and diff checks passed.
+- Push #686 and PR #687 passed all four jobs. Both live Python jobs passed 570 tests (565 passed, 5 skipped); Compose restart/separate-volume restore, dependency audits, CodeQL, Chromium and WebKit passed. Browser artifacts contain 66 screenshots each: [push](https://github.com/mcscwizzy/household-six/actions/runs/47601805923/artifacts/15966768559) and [PR](https://github.com/mcscwizzy/household-six/actions/runs/47601809497/artifacts/15967209474).
+- Dependency audits found no known advisories; this does not prove zero vulnerabilities. Physical NAS/iPhone/iPad/household acceptance and the broader query/object-isolation audit remain incomplete.
+
 ### Current local AI evaluation
 
 - Ran the 112-fixture suite against actual local Qwen3.5 0.8B at code/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`: 112/112 passed, 106 deterministic and 6 model calls, with zero evaluator-confirmed fixture mutations. Two authenticated live proposal and attachment tests passed in 129.728 seconds.
