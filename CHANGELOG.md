@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Parser descendant cleanup
+
+- Parser timeouts and successful leader exit now terminate the full process group. Seccomp denies `setsid` and `setpgid` so descendants stay in the cleanup group; Linux waits without reaping the leader until that cleanup is sent.
+- On code/test commit `6049d8ac1b3ac03248897ee42225367c37a030bc`, the local Python suite passed 566 tests (498 passed, 68 skipped), all 12 JavaScript view checks, Chromium/WebKit with 64 screenshots, compileall, Compose configuration and `git diff --check`. Hosted CI is pending; no new live AI evaluation or physical acceptance is claimed.
+
 ### Confined local document parsers
 
 - Poppler and Tesseract now run through the existing bounded helper under Linux Landlock filesystem rules and a seccomp filter that denies network and selected process/privilege syscalls. The parser can read its generated input and system runtime files only; unsupported kernels or architectures fail closed. This does not add antivirus scanning or full PDF structural validation.
