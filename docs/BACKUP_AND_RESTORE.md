@@ -1,6 +1,6 @@
 # Backup and restore
 
-For proposed v1.0-rc.26, push #706 and PR #707 passed the Compose restart and separate-volume restore job on schema 50. This continuation added no application or database changes. These disposable Linux-container checks do not substitute for a physical NAS restore rehearsal.
+For proposed v1.0-rc.26, push #714 and PR #715 passed the Compose restart and separate-volume restore job on schema 50. This test-only continuation added no application or database changes. These disposable Linux-container checks do not substitute for a physical NAS restore rehearsal.
 
 CI repeats the archive/restore flow on both branch pushes and pull requests. For proposed v1.0-rc.25 (schema 50; application commit `b00c4d1719193f96b09d1e1d552f27d352aff180`; test/CI commit `036aa8f22c840b7a00d9d681d5522f3ad16c59d1`; docs head `3003c79efe39bec7d7debd969089d37399df2beb`), PDF validation adds no schema migration, household data rewrite or backup format change. Push #698 and PR #699 passed Compose restart and separate-volume restore; a local disposable Compose rehearsal also exercised PDF upload, preview and restored private files. This is hosted/local Linux disposable-volume evidence, not a physical Synology restore test.
 
