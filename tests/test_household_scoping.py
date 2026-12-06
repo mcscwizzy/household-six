@@ -990,7 +990,7 @@ def literal_tenant_inserts_using_request_body():
     tenant_tables = household_tables()
     unresolved, body_derived = set(), set()
     observed = 0
-    body_names = {"data", "payload", "body", "request_data", "request_body"}
+    body_names = REQUEST_BODY_NAMES
     for source in sorted((ROOT / "app").rglob("*.py")):
         if "db_migrations" in source.parts or source.name in {"database.py", "mutations.py"}:
             continue
@@ -1026,6 +1026,7 @@ def literal_tenant_inserts_using_request_body():
 
 
 TRUSTED_HOUSEHOLD_ROW_NAMES = {"user", "actor", "invitation", "schedule", "job", "subscription"}
+REQUEST_BODY_NAMES = {"data", "payload", "body", "request_data", "request_body"}
 TRUSTED_TENANT_INSERT_HELPERS = {
     ("app/accounts.py", "_verify_parent_pin", "household_id"),
     ("app/documents.py", "_link", "household"),
@@ -1056,6 +1057,7 @@ def _trusted_household_source(expression, assignments, depth=0, visited=None):
             isinstance(key, ast.Constant) and key.value == "household_id"
             and isinstance(expression.value, ast.Name)
             and expression.value.id in TRUSTED_HOUSEHOLD_ROW_NAMES
+            and not binding_expression_uses_request_body(expression, assignments, REQUEST_BODY_NAMES)
         )
     return False
 
@@ -1570,6 +1572,23 @@ def save(user, invitation, data):
         self.assertTrue(detector(ast.Name(id="trusted_user", ctx=ast.Load()), assignments))
         self.assertTrue(detector(ast.Name(id="trusted_invitation", ctx=ast.Load()), assignments))
         self.assertFalse(detector(ast.Name(id="requested", ctx=ast.Load()), assignments))
+
+    def test_trusted_scope_source_detector_rejects_request_rebound_actor_rows(self):
+        source = ast.parse('''
+def save(data):
+    user = data
+    household = user["household_id"]
+''')
+        function = source.body[0]
+        assignments = {
+            node.targets[0].id: node.value
+            for node in function.body
+            if isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        }
+        detector = globals().get("_trusted_household_source")
+        self.assertIsNotNone(detector, "trusted household source detector is missing")
+        self.assertFalse(detector(ast.Name(id="household", ctx=ast.Load()), assignments))
 
     def test_named_calendar_sql_constant_is_visible_to_the_query_guard(self):
         statements = [(call, sql) for call, sql in sql_calls("app/calendar_service.py")
