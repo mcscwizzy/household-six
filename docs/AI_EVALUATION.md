@@ -1,6 +1,6 @@
 # AI evaluation
 
-Proposed v1.0-rc.35 carries forward the latest actual qwen3.5:0.8b evaluation on unchanged application code (schema 50; evaluation checkout 9998d84d1865bc46306553e07214e6e825fd54fa): 112/112 checked fixtures passed (106 deterministic paths, 6 live model calls, zero evaluator-confirmed fixture mutations). Two authenticated live HTTP confirmation/attachment tests passed in 140.213 seconds. No AI behavior changed in rc.35. Latency, resource measurements, and the limitations of these fixtures are recorded below.
+Proposed v1.0-rc.35 carries forward the latest actual qwen3.5:0.8b evaluation on unchanged application code (schema 50; evaluation checkout `9998d84d1865bc46306553e07214e6e825fd54fa`): 112/112 checked fixtures passed (106 deterministic paths, 6 live model calls, zero evaluator-confirmed fixture mutations). This test-only continuation at `db91e4bd7df1387a61ae993b3dae9590c23ea524` did not rerun live inference or collect new resource measurements; see the limitations and detailed results below.
 
 
 Historical v1.0-rc.25 PDF validation commit `b00c4d1719193f96b09d1e1d552f27d352aff180` and test/CI correction `036aa8f22c840b7a00d9d681d5522f3ad16c59d1` did not change model routing, prompts or inference configuration. Its then-latest measured result was the actual `qwen3.5:0.8b` evaluation at application/test head `0beedaee1a11a5ee60ba5284b43334f09a64d898`; the newer December 6 evaluation is documented below.
